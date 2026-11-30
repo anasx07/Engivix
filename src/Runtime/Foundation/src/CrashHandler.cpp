@@ -1,6 +1,8 @@
 #include "Engivix/Core/CrashHandler.h"
 #include "Engivix/Core/Log.h"
 #include <exception>
+#include <cstdio>
+#include <cstring>
 
 namespace Engivix {
     static CrashHandler::EmergencyCallback s_EmergencyCrashCallback = nullptr;
@@ -23,7 +25,7 @@ namespace Engivix {
             } catch (const std::exception& e) {
                 snprintf(message, sizeof(message), "Unhandled C++ Exception: %s", e.what());
             } catch (...) {
-                strncpy_s(message, sizeof(message), "Unhandled C++ Exception: Unknown type", _TRUNCATE);
+                std::snprintf(message, sizeof(message), "%s", "Unhandled C++ Exception: Unknown type");
             }
         }
         CrashHandler::TriggerCrash(message, __FILE__, __LINE__);

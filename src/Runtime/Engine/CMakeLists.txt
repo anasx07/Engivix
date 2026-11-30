@@ -27,7 +27,6 @@ target_link_libraries(Engivix.VFS PUBLIC
 )
 
 target_compile_definitions(Engivix.VFS PRIVATE 
-    ENG_BUILD_DLL 
     ENG_PLATFORM_WINDOWS 
     _SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING
 )
@@ -212,13 +211,18 @@ target_link_libraries(Engine
         # Implementation-only third-party & RHI backends
         assimp
         lua_lib
+)
+
+if(WIN32)
+    target_link_libraries(Engine PRIVATE
         nvrhi_d3d11
         nvrhi_d3d12
         nvrhi_vk
         dxgi
         d3d11
         d3d12
-)
+    )
+endif()
 
 target_precompile_headers(Engine PRIVATE
     <algorithm>
@@ -251,7 +255,6 @@ set_target_properties(Engine PROPERTIES
 
 # Optional: define macros for DLL export/import
 target_compile_definitions(Engine PRIVATE 
-    ENG_BUILD_DLL 
     ENG_PLATFORM_WINDOWS 
     GLFW_INCLUDE_NONE
     _SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING
@@ -379,7 +382,6 @@ target_link_libraries(Engivix.Physics2D PUBLIC
 )
 
 target_compile_definitions(Engivix.Physics2D PRIVATE 
-    ENG_BUILD_DLL 
     ENG_PLATFORM_WINDOWS 
     _SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING
 )
@@ -413,7 +415,6 @@ target_link_libraries(Engivix.Physics3D PUBLIC
 )
 
 target_compile_definitions(Engivix.Physics3D PRIVATE 
-    ENG_BUILD_DLL 
     ENG_PLATFORM_WINDOWS 
     _SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING
 )

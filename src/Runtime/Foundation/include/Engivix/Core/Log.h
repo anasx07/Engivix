@@ -6,6 +6,7 @@
 #include <spdlog/fmt/ostr.h>
 
 #include <memory>
+#include <cassert>
 
 namespace Engivix {
 
@@ -83,26 +84,29 @@ namespace Engivix {
 
 #define ENG_CHECK(condition, message) \
     do { \
-        if (!(condition)) { \
+        const bool engCheckPassed = static_cast<bool>(condition); \
+        if (!engCheckPassed) { \
             ENG_CORE_ERROR("[CHECK FAILED] {} ({}:{})", message, __FILE__, __LINE__); \
-            assert(condition && message); \
+            assert(engCheckPassed && message); \
         } \
     } while(0)
 
 #define ENG_CHECK_RETURN(condition, message) \
     do { \
-        if (!(condition)) { \
+        const bool engCheckPassed = static_cast<bool>(condition); \
+        if (!engCheckPassed) { \
             ENG_CORE_ERROR("[CHECK FAILED] {} ({}:{})", message, __FILE__, __LINE__); \
-            assert(condition && message); \
+            assert(engCheckPassed && message); \
             return; \
         } \
     } while(0)
 
 #define ENG_CHECK_RETURN_VAL(condition, message, retVal) \
     do { \
-        if (!(condition)) { \
+        const bool engCheckPassed = static_cast<bool>(condition); \
+        if (!engCheckPassed) { \
             ENG_CORE_ERROR("[CHECK FAILED] {} ({}:{})", message, __FILE__, __LINE__); \
-            assert(condition && message); \
+            assert(engCheckPassed && message); \
             return (retVal); \
         } \
     } while(0)

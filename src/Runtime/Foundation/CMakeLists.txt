@@ -15,16 +15,18 @@ target_include_directories(Engivix.Foundation
     PUBLIC include
 )
 
-# On Windows we require dbghelp for the CrashHandler
 target_link_libraries(Engivix.Foundation
     PUBLIC spdlog::spdlog glm
-    PRIVATE dbghelp
 )
 
 target_compile_definitions(Engivix.Foundation
-    PUBLIC ENG_PLATFORM_WINDOWS
     PRIVATE _SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING
 )
+
+if(WIN32)
+    target_compile_definitions(Engivix.Foundation PUBLIC ENG_PLATFORM_WINDOWS)
+    target_link_libraries(Engivix.Foundation PRIVATE dbghelp)
+endif()
 
 set_target_properties(Engivix.Foundation PROPERTIES
     WINDOWS_EXPORT_ALL_SYMBOLS OFF

@@ -13,7 +13,7 @@
 
 namespace Engivix {
 
-    static GLFWcursor* s_Cursors[10] = { nullptr };
+    static GLFWcursor* s_Cursors[9] = { nullptr };
 
     static void SetWindowIcon(GLFWwindow* window)
     {
@@ -109,9 +109,9 @@ namespace Engivix {
         if (!s_GLFWInitialized)
         {
             glfwSetErrorCallback(GLFWErrorCallback);
-            int success = glfwInit();
-            if (!success) {
+            if (glfwInit() != GLFW_TRUE) {
                 ENG_CORE_ERROR("Could not initialize GLFW!");
+                return;
             }
             s_GLFWInitialized = true;
         }
@@ -325,6 +325,20 @@ namespace Engivix {
     {
         if (!m_Window) return;
         CursorType type = static_cast<CursorType>(cursorType);
+        if (type == CursorType::None) {
+            glfwSetInputMode(m_Window, GLFW_CURSOR, GLFW_CURSOR_HIDDEN);
+            m_SystemCursor = nullptr;
+            return;
+        }
+        glfwSetInputMode(m_Window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+        if (type == CursorType::Wait || type == CursorType::Help) {
+            const LPCWSTR cursorResource = type == CursorType::Wait
+                ? MAKEINTRESOURCEW(32514)
+                : MAKEINTRESOURCEW(32651);
+            m_SystemCursor = LoadCursorW(nullptr, cursorResource);
+            return;
+        }
+        m_SystemCursor = nullptr;
         int glfwType = GLFW_ARROW_CURSOR;
         int cacheIndex = 0;
 
@@ -334,8 +348,9 @@ namespace Engivix {
             case CursorType::Crosshair: glfwType = GLFW_CROSSHAIR_CURSOR; cacheIndex = 3; break;
             case CursorType::ResizeHorizontal: glfwType = GLFW_HRESIZE_CURSOR; cacheIndex = 4; break;
             case CursorType::ResizeVertical: glfwType = GLFW_VRESIZE_CURSOR; cacheIndex = 5; break;
-            case CursorType::ResizeNESW: glfwType = 0x00036008; cacheIndex = 6; break;
-            case CursorType::ResizeNWSE: glfwType = 0x00036009; cacheIndex = 7; break;
+            case CursorType::ResizeNESW: glfwType = GLFW_RESIZE_NESW_CURSOR; cacheIndex = 6; break;
+            case CursorType::ResizeNWSE: glfwType = GLFW_RESIZE_NWSE_CURSOR; cacheIndex = 7; break;
+            case CursorType::NotAllowed: glfwType = GLFW_NOT_ALLOWED_CURSOR; cacheIndex = 8; break;
             default: glfwType = GLFW_ARROW_CURSOR; cacheIndex = 0; break;
         }
 
@@ -384,6 +399,9 @@ namespace Engivix {
     void WindowsWindow::ProcessEvents()
     {
         glfwPollEvents();
+        if (m_Window && m_SystemCursor && glfwGetWindowAttrib(m_Window, GLFW_HOVERED)) {
+            ::SetCursor(static_cast<HCURSOR>(m_SystemCursor));
+        }
     }
 
     void WindowsWindow::MakeContextCurrent()
@@ -415,7 +433,9 @@ namespace Engivix {
     void WindowsWindow::SetTitle(const std::string& title)
     {
         m_Data.Title = title;
-        glfwSetWindowTitle(m_Window, m_Data.Title.c_str());
+        if (m_Window) {
+            glfwSetWindowTitle(m_Window, m_Data.Title.c_str());
+        }
     }
 
     bool WindowsWindow::IsVSync() const

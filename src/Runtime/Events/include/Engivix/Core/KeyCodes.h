@@ -217,7 +217,71 @@ namespace Engivix {
         if (key >= KeyCode::D0 && key <= KeyCode::D9) {
             return std::string(1, static_cast<char>(key));
         }
-        return "Key_" + std::to_string(static_cast<int>(key));
+        switch (key) {
+            case KeyCode::Space: return "Space";
+            case KeyCode::Apostrophe: return "'";
+            case KeyCode::Comma: return ",";
+            case KeyCode::Minus: return "-";
+            case KeyCode::Period: return ".";
+            case KeyCode::Slash: return "/";
+            case KeyCode::Semicolon: return ";";
+            case KeyCode::Equal: return "=";
+            case KeyCode::LeftBracket: return "[";
+            case KeyCode::Backslash: return "\\";
+            case KeyCode::RightBracket: return "]";
+            case KeyCode::GraveAccent: return "`";
+            case KeyCode::Escape: return "Escape";
+            case KeyCode::Enter: return "Enter";
+            case KeyCode::Tab: return "Tab";
+            case KeyCode::Backspace: return "Backspace";
+            case KeyCode::Insert: return "Insert";
+            case KeyCode::Delete: return "Delete";
+            case KeyCode::Right: return "Right";
+            case KeyCode::Left: return "Left";
+            case KeyCode::Down: return "Down";
+            case KeyCode::Up: return "Up";
+            case KeyCode::PageUp: return "Page Up";
+            case KeyCode::PageDown: return "Page Down";
+            case KeyCode::Home: return "Home";
+            case KeyCode::End: return "End";
+            case KeyCode::CapsLock: return "Caps Lock";
+            case KeyCode::ScrollLock: return "Scroll Lock";
+            case KeyCode::NumLock: return "Num Lock";
+            case KeyCode::PrintScreen: return "Print Screen";
+            case KeyCode::Pause: return "Pause";
+            case KeyCode::KpDecimal: return "Keypad .";
+            case KeyCode::KpDivide: return "Keypad /";
+            case KeyCode::KpMultiply: return "Keypad *";
+            case KeyCode::KpSubtract: return "Keypad -";
+            case KeyCode::KpAdd: return "Keypad +";
+            case KeyCode::KpEnter: return "Keypad Enter";
+            case KeyCode::KpEqual: return "Keypad =";
+            case KeyCode::LeftShift: return "Left Shift";
+            case KeyCode::LeftControl: return "Left Ctrl";
+            case KeyCode::LeftAlt: return "Left Alt";
+            case KeyCode::LeftSuper: return "Left Super";
+            case KeyCode::RightShift: return "Right Shift";
+            case KeyCode::RightControl: return "Right Ctrl";
+            case KeyCode::RightAlt: return "Right Alt";
+            case KeyCode::RightSuper: return "Right Super";
+            case KeyCode::Menu: return "Menu";
+            default: break;
+        }
+        if (key >= KeyCode::F1 && key <= KeyCode::F25)
+            return "F" + std::to_string(static_cast<int>(key) - static_cast<int>(KeyCode::F1) + 1);
+        if (key >= KeyCode::Kp0 && key <= KeyCode::Kp9)
+            return "Keypad " + std::to_string(static_cast<int>(key) - static_cast<int>(KeyCode::Kp0));
+        if (key >= KeyCode::LeftMouseButton && key <= KeyCode::ThumbMouseButton2) {
+            switch (key) {
+                case KeyCode::LeftMouseButton: return "Mouse Left";
+                case KeyCode::RightMouseButton: return "Mouse Right";
+                case KeyCode::MiddleMouseButton: return "Mouse Middle";
+                case KeyCode::ThumbMouseButton: return "Mouse Back";
+                case KeyCode::ThumbMouseButton2: return "Mouse Forward";
+                default: break;
+            }
+        }
+        return key == KeyCode::Unknown ? "Unknown" : "Key_" + std::to_string(static_cast<int>(key));
     }
 
     using EKeys = KeyCode;

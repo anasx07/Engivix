@@ -48,6 +48,7 @@ namespace Engivix {
     private:
         GLFWwindow* m_Window;
         void* m_HWND = nullptr;
+        void* m_SystemCursor = nullptr;
 
         struct WindowData
         {

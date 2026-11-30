@@ -13,6 +13,7 @@
 #include <vector>
 #include <string>
 #include <functional>
+#include <mutex>
 
 namespace Engivix {
 
@@ -384,6 +385,3 @@ namespace Engivix {
         static_assert(!::Engivix::is_frame_container_v<T>, "PERSISTENCE ERROR: " msg " FrameVector/FrameString cannot be stored in long-lived classes!");
 
 }
-
-// Ensure <mutex> is included after the namespace to avoid ordering issues
-#include <mutex>

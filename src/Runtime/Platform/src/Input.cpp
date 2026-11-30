@@ -228,10 +228,11 @@ namespace Engivix {
         }
     }
 
-    void Input::Init() {
-    }
-
     static bool s_FirstMouseFrame = true;
+
+    void Input::Init() {
+        s_FirstMouseFrame = true;
+    }
 
     void Input::Update() {
         if (!Service<InputManager>::IsRegistered()) return;
