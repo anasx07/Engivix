@@ -1,0 +1,84 @@
+{
+    "Handle": 991100223344557702,
+    "Name": "M_Forcefield",
+    "Parameters": {
+        "AlbedoColor": {
+            "type": "Color",
+            "value": [0.12, 0.92, 0.95, 0.28]
+        },
+        "AlbedoMap": {
+            "type": "Texture",
+            "value": "EngineContent/Textures/DefaultGrid.png"
+        },
+        "EmissiveColor": {
+            "type": "Vector3",
+            "value": [0.15, 2.8, 3.8]
+        },
+        "UVScroll": {
+            "type": "Vector2",
+            "value": [0.18, 0.35]
+        },
+        "FresnelPower": {
+            "type": "Scalar",
+            "value": 2.8
+        },
+        "FresnelIntensity": {
+            "type": "Scalar",
+            "value": 2.1
+        },
+        "PulseSpeed": {
+            "type": "Scalar",
+            "value": 2.4
+        },
+        "WaveStrength": {
+            "type": "Scalar",
+            "value": 0.45
+        },
+        "DistortionStrength": {
+            "type": "Scalar",
+            "value": 0.035
+        },
+        "DistortionSpeed": {
+            "type": "Scalar",
+            "value": 1.9
+        },
+        "DistortionScale": {
+            "type": "Scalar",
+            "value": 8.0
+        },
+        "SwirlStrength": {
+            "type": "Scalar",
+            "value": 0.0
+        },
+        "HitFlashColor": {
+            "type": "Vector3",
+            "value": [0.55, 0.95, 1.0]
+        },
+        "HitFlashAmount": {
+            "type": "Scalar",
+            "value": 0.0
+        },
+        "Metallic": {
+            "type": "Scalar",
+            "value": 0.1
+        },
+        "Opacity": {
+            "type": "Scalar",
+            "value": 0.28
+        },
+        "Roughness": {
+            "type": "Scalar",
+            "value": 0.15
+        }
+    },
+    "Properties": {
+        "BlendMode": 3,
+        "CastRayTracedShadows": false,
+        "Domain": 0,
+        "ShadingModel": 1,
+        "TwoSided": true
+    },
+    "ShaderPath": "assets/shaders/Renderer3D.exsh",
+    "Tags": [],
+    "Type": 6
+}

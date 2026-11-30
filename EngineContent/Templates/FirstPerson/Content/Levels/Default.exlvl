@@ -1,0 +1,68 @@
+{
+  "entities": [
+    {
+      "entity": 1,
+      "TagComponent": { "Tag": "FPSPlayer" },
+      "TransformComponent": { "Translation": [0, 1.7, 6], "Rotation": [0, 0, 0] },
+      "CameraComponent": {
+        "Primary": true,
+        "ProjectionType": 0,
+        "PerspFOV": 1.25,
+        "PerspNear": 0.1,
+        "PerspFar": 1000.0,
+        "AspectRatio": 1.7778
+      },
+      "NativeScriptComponent": { "ScriptName": "Scripts/FPSController.lua" }
+    },
+    {
+      "entity": 2,
+      "TagComponent": { "Tag": "Ground" },
+      "TransformComponent": { "Translation": [0, -0.5, 0], "Scale": [40, 1, 40] },
+      "MeshRendererComponent": { "MeshData": 0 },
+      "BoxColliderComponent": { "Size": [1, 1, 1], "Friction": 0.6, "Restitution": 0.0 }
+    },
+    {
+      "entity": 3,
+      "TagComponent": { "Tag": "CoverBox_A" },
+      "TransformComponent": { "Translation": [-4, 1.0, -2], "Scale": [2, 2, 2] },
+      "MeshRendererComponent": { "MeshData": 0 },
+      "BoxColliderComponent": { "Size": [1, 1, 1] }
+    },
+    {
+      "entity": 4,
+      "TagComponent": { "Tag": "CoverBox_B" },
+      "TransformComponent": { "Translation": [4.5, 1.0, -4], "Scale": [2.2, 2, 2.2] },
+      "MeshRendererComponent": { "MeshData": 0 },
+      "BoxColliderComponent": { "Size": [1, 1, 1] }
+    },
+    {
+      "entity": 5,
+      "TagComponent": { "Tag": "Target_1" },
+      "TransformComponent": { "Translation": [0, 1.7, -8], "Scale": [1.4, 2.0, 0.5] },
+      "MeshRendererComponent": { "MeshData": 0 },
+      "BoxColliderComponent": { "Size": [1, 1, 1] }
+    },
+    {
+      "entity": 6,
+      "TagComponent": { "Tag": "Target_2" },
+      "TransformComponent": { "Translation": [-5, 1.7, -10], "Scale": [1.4, 2.0, 0.5] },
+      "MeshRendererComponent": { "MeshData": 0 },
+      "BoxColliderComponent": { "Size": [1, 1, 1] }
+    },
+    {
+      "entity": 7,
+      "TagComponent": { "Tag": "Target_3" },
+      "TransformComponent": { "Translation": [5, 1.7, -10], "Scale": [1.4, 2.0, 0.5] },
+      "MeshRendererComponent": { "MeshData": 0 },
+      "BoxColliderComponent": { "Size": [1, 1, 1] }
+    },
+    {
+      "entity": 8,
+      "TagComponent": { "Tag": "DirectionalLight" },
+      "TransformComponent": { "Translation": [0, 14, 0], "Rotation": [-0.6, 0.8, 0] },
+      "DirectionalLightComponent": { "Intensity": 1.25 }
+    }
+  ],
+  "type": "Level",
+  "Version": 2
+}

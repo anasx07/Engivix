@@ -1,0 +1,89 @@
+{
+    "Handle": 991100223344557703,
+    "Name": "M_TranslucentEnergy",
+    "Parameters": {
+        "AlbedoColor": {
+            "type": "Color",
+            "value": [0.16, 0.72, 1.0, 0.5]
+        },
+        "AlbedoMap": {
+            "type": "Texture",
+            "value": "EngineContent/Textures/DefaultGrid.png"
+        },
+        "EmissiveColor": {
+            "type": "Vector3",
+            "value": [0.35, 2.8, 6.2]
+        },
+        "UVScroll": {
+            "type": "Vector2",
+            "value": [0.22, -0.34]
+        },
+        "FresnelPower": {
+            "type": "Scalar",
+            "value": 2.4
+        },
+        "FresnelIntensity": {
+            "type": "Scalar",
+            "value": 1.85
+        },
+        "PulseSpeed": {
+            "type": "Scalar",
+            "value": 3.6
+        },
+        "WaveStrength": {
+            "type": "Scalar",
+            "value": 0.9
+        },
+        "RadialSpinSpeed": {
+            "type": "Scalar",
+            "value": 0.35
+        },
+        "DistortionStrength": {
+            "type": "Scalar",
+            "value": 0.055
+        },
+        "DistortionSpeed": {
+            "type": "Scalar",
+            "value": 2.4
+        },
+        "DistortionScale": {
+            "type": "Scalar",
+            "value": 7.0
+        },
+        "SwirlStrength": {
+            "type": "Scalar",
+            "value": 1.4
+        },
+        "HitFlashColor": {
+            "type": "Vector3",
+            "value": [1.0, 1.0, 1.0]
+        },
+        "HitFlashAmount": {
+            "type": "Scalar",
+            "value": 0.0
+        },
+        "Metallic": {
+            "type": "Scalar",
+            "value": 0.15
+        },
+        "Opacity": {
+            "type": "Scalar",
+            "value": 0.5
+        },
+        "Roughness": {
+            "type": "Scalar",
+            "value": 0.1
+        }
+    },
+    "Properties": {
+        "BlendMode": 2,
+        "CastRayTracedShadows": false,
+        "Domain": 0,
+        "IsThinSurface": true,
+        "ShadingModel": 1,
+        "TwoSided": true
+    },
+    "ShaderPath": "assets/shaders/Renderer3D.exsh",
+    "Tags": [],
+    "Type": 6
+}

@@ -1,0 +1,36 @@
+{
+  "Animation": {
+    "Name": "kimodo_unitree_g1_robot_agile_forward_1794667594",
+    "Prompt": "Unitree G1 Robot agile forward walk and scan",
+    "Duration": 2.0,
+    "FPS": 30,
+    "TotalFrames": 60,
+    "TargetSkeleton": "Unitree G1",
+    "InferenceMode": "Procedural Kinematic Diffusion Synthesizer",
+    "CFGScale": 4.5,
+    "Seed": 42,
+    "ModelPath": "",
+    "CompanionBVH": "D:/DEV/Games/Cpp/Engivix/EngineContent/Animations/Kimodo/kimodo_unitree_g1_robot_agile_forward_1794667594.bvh",
+    "Joints": [
+      "Hips",
+      "Spine",
+      "Spine1",
+      "Neck",
+      "Head",
+      "LeftShoulder",
+      "LeftArm",
+      "LeftForeArm",
+      "LeftHand",
+      "RightShoulder",
+      "RightArm",
+      "RightForeArm",
+      "RightHand",
+      "LeftUpLeg",
+      "LeftLeg",
+      "LeftFoot",
+      "RightUpLeg",
+      "RightLeg",
+      "RightFoot"
+    ]
+  }
+}

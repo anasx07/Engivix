@@ -1,0 +1,2891 @@
+{
+    "Version": 3,
+    "entities": [
+        {
+            "AbilitySystemComponent": {},
+            "AttributeSetComponent": {
+                "Health": {
+                    "base": 100.0,
+                    "current": 100.0
+                },
+                "JumpForce": {
+                    "base": 7.5,
+                    "current": 7.5
+                },
+                "MaxHealth": {
+                    "base": 100.0,
+                    "current": 100.0
+                },
+                "MaxStamina": {
+                    "base": 100.0,
+                    "current": 100.0
+                },
+                "SprintSpeed": {
+                    "base": 9.5,
+                    "current": 9.5
+                },
+                "Stamina": {
+                    "base": 100.0,
+                    "current": 100.0
+                },
+                "WalkSpeed": {
+                    "base": 5.5,
+                    "current": 5.5
+                }
+            },
+            "AudioSourceComponent": {
+                "Is3D": true,
+                "IsLooping": false,
+                "IsPlaying": false,
+                "MaxDistance": 25.0,
+                "MinDistance": 1.0,
+                "Pitch": 1.0,
+                "SoundPath": "EngineContent/Sounds/Footstep.wav",
+                "Volume": 0.75
+            },
+            "BlueprintComponent": {
+                "BlueprintAsset": 4755786693399475550,
+                "BlueprintHandle": 4755786693399475550,
+                "BlueprintName": "BP_ThirdPersonCharacter",
+                "BlueprintPath": "Content/Blueprints/BP_ThirdPersonCharacter.exbp"
+            },
+            "CameraSpringArmComponent": {
+                "CameraLagSpeed": 12.0,
+                "DoCollisionTest": true,
+                "EnableCameraLag": true,
+                "InheritPitch": true,
+                "InheritRoll": false,
+                "InheritYaw": true,
+                "MaxPitch": 80.0,
+                "MinPitch": -80.0,
+                "MouseSensitivity": 0.18000000715255737,
+                "Pitch": 15.0,
+                "ProbeSize": 0.25,
+                "SocketOffset": [
+                    0.0,
+                    1.600000023841858,
+                    0.0
+                ],
+                "TargetArmLength": 3.5,
+                "TargetOffset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Yaw": 0.0
+            },
+            "CapsuleColliderComponent": {
+                "Friction": 0.5,
+                "Height": 1.7999999523162842,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.8999999761581421,
+                    0.0
+                ],
+                "Radius": 0.4000000059604645,
+                "Restitution": 0.0
+            },
+            "CharacterControllerComponent": {
+                "EnableInnerRigidBody": true,
+                "EnablePhysicsInteraction": true,
+                "EnableTwoWayPush": true,
+                "InnerBodyFraction": 0.8999999761581421,
+                "Mass": 75.0,
+                "MaxPushImpulse": 500.0,
+                "MaxSlopeAngle": 0.7853981852531433,
+                "MaxStepHeight": 0.44999998807907104,
+                "MinPushImpulse": 2.0,
+                "PushForceFactor": 0.15000000596046448,
+                "PushResistanceFactor": 1.0,
+                "RestitutionAgainstBodies": 0.10000000149011612,
+                "SpeedDown": 0.0,
+                "StickToFloorDistance": 0.5
+            },
+            "CharacterMovementComponent": {
+                "Acceleration": 45.0,
+                "AirControl": 0.3499999940395355,
+                "AirFriction": 0.4000000059604645,
+                "BrakingDeceleration": 12.0,
+                "CapsuleRadius": 0.4000000059604645,
+                "CoyoteTimeDuration": 0.15000000596046448,
+                "CrouchSpeed": 2.5,
+                "CrouchingHeight": 1.0,
+                "DesiredFacingYaw": 0.0,
+                "GravityScale": 1.7999999523162842,
+                "GroundFriction": 8.0,
+                "ImpartPlatformMomentumOnJump": true,
+                "ImpartPlatformVelocity": true,
+                "JumpBufferDuration": 0.11999999731779099,
+                "JumpCutOffMultiplier": 0.5,
+                "JumpZVelocity": 7.5,
+                "MaxJumpCount": 1,
+                "MaxPlatformInheritedVelocity": 25.0,
+                "MaxSlideSpeed": 14.0,
+                "MaxSlopeAngle": 0.7853981852531433,
+                "MaxStepHeight": 0.44999998807907104,
+                "MinSlideSpeed": 3.5,
+                "OrientRotationToMovement": true,
+                "SlideDuration": 1.2000000476837158,
+                "SlideFriction": 1.2000000476837158,
+                "SlideImpulseBoost": 2.0,
+                "SlideSlopeThresholdAngle": 0.3141592741012573,
+                "SlopeSlideFriction": 0.800000011920929,
+                "SlopeSlideGravityBoost": 1.25,
+                "SprintSpeed": 9.5,
+                "StandingHeight": 1.7999999523162842,
+                "StickToFloorDistance": 0.5,
+                "TerminalFallSpeed": 50.0,
+                "TurnSmoothing": 14.0,
+                "UseControllerDesiredRotation": false,
+                "WalkSpeed": 5.5
+            },
+            "GameplayTagComponent": {
+                "Tags": [
+                    "State.Grounded",
+                    "Character.ThirdPerson"
+                ]
+            },
+            "IDComponent": {
+                "ID": 35108060500648429
+            },
+            "NativeScriptComponent": {
+                "ScriptName": "ThirdPersonCharacterScript"
+            },
+            "RelationshipComponent": {
+                "FirstChild": 18446744073709551615,
+                "NextSibling": 18446744073709551615,
+                "Parent": 18446744073709551615,
+                "PrevSibling": 18446744073709551615
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "BP_ThirdPersonCharacter"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "Translation": [
+                    0.0,
+                    1.2000000476837158,
+                    0.0
+                ]
+            },
+            "UIComponent": {
+                "AssetPath": "Content/UI/PlayerHUD.exui",
+                "Billboard": true,
+                "MatchWidthOrHeight": 0.5,
+                "ReferenceResolution": [
+                    1920.0,
+                    1080.0
+                ],
+                "RenderTargetResolution": [
+                    512.0,
+                    256.0
+                ],
+                "ScaleMode": 1,
+                "ScreenMatchMode": 0,
+                "SerializedUI": "{\n    \"Type\": \"CanvasPanel\",\n    \"Name\": \"PlayerHUD\",\n    \"Children\": [\n        {\n            \"Type\": \"Text\",\n            \"Name\": \"HealthLabel\",\n            \"Text\": \"HEALTH\",\n            \"FontSize\": 12.0,\n            \"Anchor\": \"BottomLeft\",\n            \"Offset\": [30.0, -85.0],\n            \"Size\": [100.0, 18.0],\n            \"Color\": [1.0, 0.35, 0.35, 1.0]\n        },\n        {\n            \"Type\": \"ProgressBar\",\n            \"Name\": \"HealthBar\",\n            \"Value\": 1.0,\n            \"BindPath\": \"Player.HealthRatio\",\n            \"Anchor\": \"BottomLeft\",\n            \"Offset\": [30.0, -65.0],\n            \"Size\": [260.0, 16.0],\n            \"Color\": [0.9, 0.2, 0.2, 1.0]\n        },\n        {\n            \"Type\": \"Text\",\n            \"Name\": \"StaminaLabel\",\n            \"Text\": \"STAMINA\",\n            \"FontSize\": 12.0,\n            \"Anchor\": \"BottomLeft\",\n            \"Offset\": [30.0, -42.0],\n            \"Size\": [100.0, 18.0],\n            \"Color\": [0.35, 0.95, 0.45, 1.0]\n        },\n        {\n            \"Type\": \"ProgressBar\",\n            \"Name\": \"StaminaBar\",\n            \"Value\": 1.0,\n            \"BindPath\": \"Player.StaminaRatio\",\n            \"Anchor\": \"BottomLeft\",\n            \"Offset\": [30.0, -22.0],\n            \"Size\": [220.0, 12.0],\n            \"Color\": [0.25, 0.85, 0.35, 1.0]\n        },\n        {\n            \"Type\": \"Image\",\n            \"Name\": \"Crosshair\",\n            \"TexturePath\": \"crosshair\",\n            \"Anchor\": \"Center\",\n            \"Offset\": [-12.0, -12.0],\n            \"Size\": [24.0, 24.0],\n            \"TintColor\": [1.0, 1.0, 1.0, 0.85]\n        }\n    ]\n}",
+                "Space": 0,
+                "WorldOffset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "WorldSize": [
+                    2.0,
+                    1.0
+                ]
+            },
+            "entity": 35108060500648429
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    0.15000000596046448,
+                    0.6499999761581421,
+                    2.0
+                ]
+            },
+            "IDComponent": {
+                "ID": 12255696468402845077
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 2
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Crouch_Tunnel_Wall_R"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    0.30000001192092896,
+                    1.2999999523162842,
+                    4.0
+                ],
+                "Translation": [
+                    1.75,
+                    0.8500000238418579,
+                    -4.5
+                ]
+            },
+            "entity": 12255696468402845077
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    0.15000000596046448,
+                    0.6499999761581421,
+                    2.0
+                ]
+            },
+            "IDComponent": {
+                "ID": 1676778818490370460
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 2
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Crouch_Tunnel_Wall_L"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    0.30000001192092896,
+                    1.2999999523162842,
+                    4.0
+                ],
+                "Translation": [
+                    -1.75,
+                    0.8500000238418579,
+                    -4.5
+                ]
+            },
+            "entity": 1676778818490370460
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    1.600000023841858,
+                    0.15000000596046448,
+                    2.0
+                ]
+            },
+            "IDComponent": {
+                "ID": 465536633441291805
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 2
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Crouch_Tunnel_Ceiling"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    3.200000047683716,
+                    0.30000001192092896,
+                    4.0
+                ],
+                "Translation": [
+                    0.0,
+                    1.5499999523162842,
+                    -4.5
+                ]
+            },
+            "entity": 465536633441291805
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.8500000238418579,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    1.2000000476837158,
+                    0.17499999701976776,
+                    1.2000000476837158
+                ]
+            },
+            "IDComponent": {
+                "ID": 12190871168794092026
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "NativeScriptComponent": {
+                "ScriptName": "MovingPlatformScript"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.8500000238418579,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 3
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 1,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Moving_Shuttle_Platform"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    2.4000000953674316,
+                    0.3499999940395355,
+                    2.4000000953674316
+                ],
+                "Translation": [
+                    4.5,
+                    2.200000047683716,
+                    -1.0
+                ]
+            },
+            "entity": 12190871168794092026
+        },
+        {
+            "AudioSourceComponent": {
+                "Is3D": true,
+                "IsLooping": false,
+                "IsPlaying": false,
+                "MaxDistance": 25.0,
+                "MinDistance": 1.0,
+                "Pitch": 1.0,
+                "SoundPath": "EngineContent/Sounds/Impact_Wood.wav",
+                "Volume": 0.8500000238418579
+            },
+            "BoxColliderComponent": {
+                "Friction": 0.8500000238418579,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.20000000298023224,
+                "Size": [
+                    0.44999998807907104,
+                    0.44999998807907104,
+                    0.44999998807907104
+                ]
+            },
+            "IDComponent": {
+                "ID": 15846566670875069904
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 150.0,
+                "Friction": 0.8500000238418579,
+                "MaterialName": "Default",
+                "Restitution": 0.20000000298023224,
+                "SurfaceType": 1
+            },
+            "PhysicsImpactSoundComponent": {
+                "Cooldown": 0.11999999731779099,
+                "MaxImpactVelocity": 15.0,
+                "MinImpactVelocity": 0.800000011920929,
+                "SoundPath": "EngineContent/Sounds/Impact_Wood.wav",
+                "SurfaceType": 1,
+                "VolumeScale": 1.0
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.4000000059604645,
+                "FixedRotation": false,
+                "GravityEnabled": true,
+                "LinearDamping": 0.20000000298023224,
+                "Mass": 12.0,
+                "Type": 2,
+                "UseCCD": true
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Elevator_Cargo_Crate"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    0.8999999761581421,
+                    0.8999999761581421,
+                    0.8999999761581421
+                ],
+                "Translation": [
+                    -4.5,
+                    2.299999952316284,
+                    14.5
+                ]
+            },
+            "entity": 15846566670875069904
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.8500000238418579,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    1.399999976158142,
+                    0.17499999701976776,
+                    1.399999976158142
+                ]
+            },
+            "IDComponent": {
+                "ID": 10349284403772078613
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "NativeScriptComponent": {
+                "ScriptName": "MovingPlatformScript"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.8500000238418579,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 3
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 1,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Elevator_Platform"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    2.799999952316284,
+                    0.3499999940395355,
+                    2.799999952316284
+                ],
+                "Translation": [
+                    -4.5,
+                    1.5499999523162842,
+                    14.5
+                ]
+            },
+            "entity": 10349284403772078613
+        },
+        {
+            "AudioSourceComponent": {
+                "Is3D": true,
+                "IsLooping": false,
+                "IsPlaying": false,
+                "MaxDistance": 20.0,
+                "MinDistance": 1.0,
+                "Pitch": 1.0,
+                "SoundPath": "EngineContent/Sounds/Impact_Wood.wav",
+                "Volume": 0.800000011920929
+            },
+            "BehaviorTreeComponent": {},
+            "BlackboardComponent": {},
+            "CapsuleColliderComponent": {
+                "Friction": 0.5,
+                "Height": 1.7999999523162842,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.8999999761581421,
+                    0.0
+                ],
+                "Radius": 0.4000000059604645,
+                "Restitution": 0.10000000149011612
+            },
+            "CombatComponent": {
+                "BlockDamageMitigation": 0.699999988079071,
+                "BlockMaxAngle": 120.0,
+                "BlockPoiseCostMultiplier": 1.0,
+                "CounterStaggerDuration": 1.600000023841858,
+                "Health": 120.0,
+                "IsBlocking": false,
+                "IsDead": false,
+                "IsStaggered": false,
+                "MaxHealth": 120.0,
+                "MaxPoise": 60.0,
+                "ParryCooldownDuration": 0.44999998807907104,
+                "ParryWindowDuration": 0.2199999988079071,
+                "Poise": 60.0,
+                "PoiseRecoveryDelay": 2.5,
+                "PoiseRecoveryRate": 20.0,
+                "StaggerDuration": 0.8500000238418579
+            },
+            "FloatingHealthBarComponent": {
+                "BarHeight": 0.07999999821186066,
+                "BarWidth": 1.0,
+                "BillboardToCamera": true,
+                "Enabled": true,
+                "HeightOffset": 2.0999999046325684,
+                "HideWhenFull": false,
+                "ShowPoise": true
+            },
+            "HurtboxComponent": {
+                "Enabled": true
+            },
+            "IDComponent": {
+                "ID": 9602430588432338250
+            },
+            "MeleeWeaponTracerComponent": {
+                "AttackDuration": 0.4000000059604645,
+                "BaseDamage": 20.0,
+                "BaseOffset": [
+                    0.0,
+                    0.10000000149011612,
+                    0.0
+                ],
+                "BasePoiseDamage": 35.0,
+                "IntermediateSamples": 3,
+                "IsActive": false,
+                "KnockbackForce": 6.5,
+                "SocketBoneName": "RightHand",
+                "TipOffset": [
+                    0.0,
+                    1.149999976158142,
+                    0.0
+                ],
+                "TracerRadius": 0.11999999731779099
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 3472184086515924084,
+                "MeshHandle": 3472184086515924084,
+                "MeshPath": "enginecontent/models/cylinder.glb"
+            },
+            "NativeScriptComponent": {
+                "ScriptName": "CombatEnemyScript"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.5,
+                "MaterialName": "Default",
+                "Restitution": 0.10000000149011612,
+                "SurfaceType": 1
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.5,
+                "FixedRotation": true,
+                "GravityEnabled": true,
+                "LinearDamping": 0.30000001192092896,
+                "Mass": 75.0,
+                "Type": 2,
+                "UseCCD": true
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "CombatGuardAI"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "Translation": [
+                    1.5,
+                    4.099999904632568,
+                    11.5
+                ]
+            },
+            "entity": 9602430588432338250
+        },
+        {
+            "AudioSourceComponent": {
+                "Is3D": true,
+                "IsLooping": false,
+                "IsPlaying": false,
+                "MaxDistance": 20.0,
+                "MinDistance": 1.0,
+                "Pitch": 1.0,
+                "SoundPath": "EngineContent/Sounds/Impact_Wood.wav",
+                "Volume": 0.800000011920929
+            },
+            "CapsuleColliderComponent": {
+                "Friction": 0.5,
+                "Height": 1.7999999523162842,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.8999999761581421,
+                    0.0
+                ],
+                "Radius": 0.4000000059604645,
+                "Restitution": 0.10000000149011612
+            },
+            "CombatComponent": {
+                "BlockDamageMitigation": 0.699999988079071,
+                "BlockMaxAngle": 120.0,
+                "BlockPoiseCostMultiplier": 1.0,
+                "CounterStaggerDuration": 1.600000023841858,
+                "Health": 150.0,
+                "IsBlocking": false,
+                "IsDead": false,
+                "IsStaggered": false,
+                "MaxHealth": 150.0,
+                "MaxPoise": 70.0,
+                "ParryCooldownDuration": 0.44999998807907104,
+                "ParryWindowDuration": 0.2199999988079071,
+                "Poise": 70.0,
+                "PoiseRecoveryDelay": 2.5,
+                "PoiseRecoveryRate": 20.0,
+                "StaggerDuration": 0.8500000238418579
+            },
+            "FloatingHealthBarComponent": {
+                "BarHeight": 0.07999999821186066,
+                "BarWidth": 1.0,
+                "BillboardToCamera": true,
+                "Enabled": true,
+                "HeightOffset": 2.0999999046325684,
+                "HideWhenFull": false,
+                "ShowPoise": true
+            },
+            "HurtboxComponent": {
+                "Enabled": true
+            },
+            "IDComponent": {
+                "ID": 13623927279613452134
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 3472184086515924084,
+                "MeshHandle": 3472184086515924084,
+                "MeshPath": "enginecontent/models/cylinder.glb"
+            },
+            "NativeScriptComponent": {
+                "ScriptName": "TargetDummyScript"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.5,
+                "MaterialName": "Default",
+                "Restitution": 0.10000000149011612,
+                "SurfaceType": 1
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.5,
+                "FixedRotation": true,
+                "GravityEnabled": true,
+                "LinearDamping": 0.30000001192092896,
+                "Mass": 75.0,
+                "Type": 2,
+                "UseCCD": true
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "InteractiveTargetDummy"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "Translation": [
+                    -2.5,
+                    2.0,
+                    9.5
+                ]
+            },
+            "entity": 13623927279613452134
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    0.30000001192092896,
+                    1.0,
+                    0.30000001192092896
+                ]
+            },
+            "IDComponent": {
+                "ID": 1487566938557867200
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 2
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Slalom_Pillar_3"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    0.6000000238418579,
+                    2.0,
+                    0.6000000238418579
+                ],
+                "Translation": [
+                    -6.0,
+                    2.5,
+                    13.0
+                ]
+            },
+            "entity": 1487566938557867200
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    0.30000001192092896,
+                    1.0,
+                    0.30000001192092896
+                ]
+            },
+            "IDComponent": {
+                "ID": 7715472956073366748
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 2
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Slalom_Pillar_2"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    0.6000000238418579,
+                    2.0,
+                    0.6000000238418579
+                ],
+                "Translation": [
+                    -4.5,
+                    2.5,
+                    10.5
+                ]
+            },
+            "entity": 7715472956073366748
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    0.30000001192092896,
+                    1.0,
+                    0.30000001192092896
+                ]
+            },
+            "IDComponent": {
+                "ID": 1913069222958540214
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 2
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Slalom_Pillar_1"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    0.6000000238418579,
+                    2.0,
+                    0.6000000238418579
+                ],
+                "Translation": [
+                    -6.0,
+                    2.5,
+                    8.0
+                ]
+            },
+            "entity": 1913069222958540214
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    1.5,
+                    0.3499999940395355,
+                    0.15000000596046448
+                ]
+            },
+            "IDComponent": {
+                "ID": 5614348051960437695
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 2
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Hurdle_Barrier_2"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    3.0,
+                    0.699999988079071,
+                    0.30000001192092896
+                ],
+                "Translation": [
+                    -6.0,
+                    1.850000023841858,
+                    4.5
+                ]
+            },
+            "entity": 5614348051960437695
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    1.5,
+                    0.3499999940395355,
+                    0.15000000596046448
+                ]
+            },
+            "IDComponent": {
+                "ID": 1761786375087592003
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 2
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Hurdle_Barrier_1"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    3.0,
+                    0.699999988079071,
+                    0.30000001192092896
+                ],
+                "Translation": [
+                    -6.0,
+                    1.850000023841858,
+                    1.0
+                ]
+            },
+            "entity": 1761786375087592003
+        },
+        {
+            "AudioSourceComponent": {
+                "Is3D": true,
+                "IsLooping": false,
+                "IsPlaying": false,
+                "MaxDistance": 25.0,
+                "MinDistance": 1.0,
+                "Pitch": 1.0,
+                "SoundPath": "EngineContent/Sounds/Impact_Wood.wav",
+                "Volume": 0.8500000238418579
+            },
+            "BoxColliderComponent": {
+                "Friction": 0.5,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.20000000298023224,
+                "Size": [
+                    0.5,
+                    0.5,
+                    0.5
+                ]
+            },
+            "IDComponent": {
+                "ID": 3515496820664290479
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 150.0,
+                "Friction": 0.5,
+                "MaterialName": "Default",
+                "Restitution": 0.20000000298023224,
+                "SurfaceType": 1
+            },
+            "PhysicsImpactSoundComponent": {
+                "Cooldown": 0.11999999731779099,
+                "MaxImpactVelocity": 15.0,
+                "MinImpactVelocity": 0.800000011920929,
+                "SoundPath": "EngineContent/Sounds/Impact_Wood.wav",
+                "SurfaceType": 1,
+                "VolumeScale": 1.0
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.4000000059604645,
+                "FixedRotation": false,
+                "GravityEnabled": true,
+                "LinearDamping": 0.20000000298023224,
+                "Mass": 15.0,
+                "Type": 2,
+                "UseCCD": true
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Pushable_Crate_Terrace"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "Translation": [
+                    0.0,
+                    4.050000190734863,
+                    11.5
+                ]
+            },
+            "entity": 3515496820664290479
+        },
+        {
+            "AudioSourceComponent": {
+                "Is3D": true,
+                "IsLooping": false,
+                "IsPlaying": false,
+                "MaxDistance": 25.0,
+                "MinDistance": 1.0,
+                "Pitch": 1.0,
+                "SoundPath": "EngineContent/Sounds/Impact_Wood.wav",
+                "Volume": 0.8500000238418579
+            },
+            "BoxColliderComponent": {
+                "Friction": 0.5,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.20000000298023224,
+                "Size": [
+                    0.699999988079071,
+                    0.699999988079071,
+                    0.699999988079071
+                ]
+            },
+            "IDComponent": {
+                "ID": 16248067228403439358
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 150.0,
+                "Friction": 0.5,
+                "MaterialName": "Default",
+                "Restitution": 0.20000000298023224,
+                "SurfaceType": 1
+            },
+            "PhysicsImpactSoundComponent": {
+                "Cooldown": 0.11999999731779099,
+                "MaxImpactVelocity": 15.0,
+                "MinImpactVelocity": 0.800000011920929,
+                "SoundPath": "EngineContent/Sounds/Impact_Wood.wav",
+                "SurfaceType": 1,
+                "VolumeScale": 1.0
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.4000000059604645,
+                "FixedRotation": false,
+                "GravityEnabled": true,
+                "LinearDamping": 0.20000000298023224,
+                "Mass": 45.0,
+                "Type": 2,
+                "UseCCD": true
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Pushable_Crate_Heavy"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    1.399999976158142,
+                    1.399999976158142,
+                    1.399999976158142
+                ],
+                "Translation": [
+                    -2.5,
+                    2.200000047683716,
+                    7.0
+                ]
+            },
+            "entity": 16248067228403439358
+        },
+        {
+            "AudioSourceComponent": {
+                "Is3D": true,
+                "IsLooping": false,
+                "IsPlaying": false,
+                "MaxDistance": 25.0,
+                "MinDistance": 1.0,
+                "Pitch": 1.0,
+                "SoundPath": "EngineContent/Sounds/Impact_Wood.wav",
+                "Volume": 0.8500000238418579
+            },
+            "BoxColliderComponent": {
+                "Friction": 0.5,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.20000000298023224,
+                "Size": [
+                    0.4749999940395355,
+                    0.4749999940395355,
+                    0.4749999940395355
+                ]
+            },
+            "IDComponent": {
+                "ID": 2505159424933423165
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 150.0,
+                "Friction": 0.5,
+                "MaterialName": "Default",
+                "Restitution": 0.20000000298023224,
+                "SurfaceType": 1
+            },
+            "PhysicsImpactSoundComponent": {
+                "Cooldown": 0.11999999731779099,
+                "MaxImpactVelocity": 15.0,
+                "MinImpactVelocity": 0.800000011920929,
+                "SoundPath": "EngineContent/Sounds/Impact_Wood.wav",
+                "SurfaceType": 1,
+                "VolumeScale": 1.0
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.4000000059604645,
+                "FixedRotation": false,
+                "GravityEnabled": true,
+                "LinearDamping": 0.20000000298023224,
+                "Mass": 12.0,
+                "Type": 2,
+                "UseCCD": true
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Pushable_Crate_Tower_Top"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    0.949999988079071,
+                    0.949999988079071,
+                    0.949999988079071
+                ],
+                "Translation": [
+                    -2.5,
+                    3.049999952316284,
+                    4.0
+                ]
+            },
+            "entity": 2505159424933423165
+        },
+        {
+            "AudioSourceComponent": {
+                "Is3D": true,
+                "IsLooping": false,
+                "IsPlaying": false,
+                "MaxDistance": 25.0,
+                "MinDistance": 1.0,
+                "Pitch": 1.0,
+                "SoundPath": "EngineContent/Sounds/Impact_Wood.wav",
+                "Volume": 0.8500000238418579
+            },
+            "BoxColliderComponent": {
+                "Friction": 0.5,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.20000000298023224,
+                "Size": [
+                    0.550000011920929,
+                    0.5,
+                    0.550000011920929
+                ]
+            },
+            "IDComponent": {
+                "ID": 4643900883674612520
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 150.0,
+                "Friction": 0.5,
+                "MaterialName": "Default",
+                "Restitution": 0.20000000298023224,
+                "SurfaceType": 1
+            },
+            "PhysicsImpactSoundComponent": {
+                "Cooldown": 0.11999999731779099,
+                "MaxImpactVelocity": 15.0,
+                "MinImpactVelocity": 0.800000011920929,
+                "SoundPath": "EngineContent/Sounds/Impact_Wood.wav",
+                "SurfaceType": 1,
+                "VolumeScale": 1.0
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.4000000059604645,
+                "FixedRotation": false,
+                "GravityEnabled": true,
+                "LinearDamping": 0.20000000298023224,
+                "Mass": 18.0,
+                "Type": 2,
+                "UseCCD": true
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Pushable_Crate_Tower_Base"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    1.100000023841858,
+                    1.0,
+                    1.100000023841858
+                ],
+                "Translation": [
+                    -2.5,
+                    2.0,
+                    4.0
+                ]
+            },
+            "entity": 4643900883674612520
+        },
+        {
+            "AudioSourceComponent": {
+                "Is3D": true,
+                "IsLooping": false,
+                "IsPlaying": false,
+                "MaxDistance": 25.0,
+                "MinDistance": 1.0,
+                "Pitch": 1.0,
+                "SoundPath": "EngineContent/Sounds/Impact_Wood.wav",
+                "Volume": 0.8500000238418579
+            },
+            "BoxColliderComponent": {
+                "Friction": 0.5,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.20000000298023224,
+                "Size": [
+                    0.5,
+                    0.5,
+                    0.5
+                ]
+            },
+            "IDComponent": {
+                "ID": 6907291663608959191
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 150.0,
+                "Friction": 0.5,
+                "MaterialName": "Default",
+                "Restitution": 0.20000000298023224,
+                "SurfaceType": 1
+            },
+            "PhysicsImpactSoundComponent": {
+                "Cooldown": 0.11999999731779099,
+                "MaxImpactVelocity": 15.0,
+                "MinImpactVelocity": 0.800000011920929,
+                "SoundPath": "EngineContent/Sounds/Impact_Wood.wav",
+                "SurfaceType": 1,
+                "VolumeScale": 1.0
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.4000000059604645,
+                "FixedRotation": false,
+                "GravityEnabled": true,
+                "LinearDamping": 0.20000000298023224,
+                "Mass": 15.0,
+                "Type": 2,
+                "UseCCD": true
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Pushable_Crate_Ground"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "Translation": [
+                    -2.5,
+                    2.0,
+                    1.0
+                ]
+            },
+            "entity": 6907291663608959191
+        },
+        {
+            "IDComponent": {
+                "ID": 15316453257205262848
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 3472184086515924084,
+                "MeshHandle": 3472184086515924084,
+                "MeshPath": "enginecontent/models/cylinder.glb"
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Summit_Beacon"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    0.6000000238418579,
+                    1.5,
+                    0.6000000238418579
+                ],
+                "Translation": [
+                    24.5,
+                    5.599999904632568,
+                    -1.0
+                ]
+            },
+            "entity": 15316453257205262848
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    1.75,
+                    0.25,
+                    1.75
+                ]
+            },
+            "IDComponent": {
+                "ID": 16980031730006501080
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 1
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Jump_Platform_Goal"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    3.5,
+                    0.5,
+                    3.5
+                ],
+                "Translation": [
+                    24.5,
+                    4.599999904632568,
+                    -1.0
+                ]
+            },
+            "entity": 16980031730006501080
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    1.100000023841858,
+                    0.20000000298023224,
+                    1.100000023841858
+                ]
+            },
+            "IDComponent": {
+                "ID": 4447943622270272659
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 1
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Jump_Platform_3"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    2.200000047683716,
+                    0.4000000059604645,
+                    2.200000047683716
+                ],
+                "Translation": [
+                    18.5,
+                    3.700000047683716,
+                    -1.0
+                ]
+            },
+            "entity": 4447943622270272659
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    1.25,
+                    0.20000000298023224,
+                    1.25
+                ]
+            },
+            "IDComponent": {
+                "ID": 2599473801630642322
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 1
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Jump_Platform_2"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    2.5,
+                    0.4000000059604645,
+                    2.5
+                ],
+                "Translation": [
+                    13.0,
+                    2.9000000953674316,
+                    -1.0
+                ]
+            },
+            "entity": 2599473801630642322
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    1.5,
+                    0.20000000298023224,
+                    1.5
+                ]
+            },
+            "IDComponent": {
+                "ID": 7864029113659340446
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 1
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Jump_Platform_1"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    3.0,
+                    0.4000000059604645,
+                    3.0
+                ],
+                "Translation": [
+                    8.5,
+                    2.200000047683716,
+                    -1.0
+                ]
+            },
+            "entity": 7864029113659340446
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    1.25,
+                    0.125,
+                    2.692500114440918
+                ]
+            },
+            "IDComponent": {
+                "ID": 16546471461511556520
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 3
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Incline_Ramp"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    -0.3804999887943268,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    2.5,
+                    0.25,
+                    5.385000228881836
+                ],
+                "Translation": [
+                    4.5,
+                    2.5,
+                    6.0
+                ]
+            },
+            "entity": 16546471461511556520
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    4.0,
+                    0.20000000298023224,
+                    3.0
+                ]
+            },
+            "IDComponent": {
+                "ID": 4795224744504898950
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 2
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Elevated_Terrace"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    8.0,
+                    0.4000000059604645,
+                    6.0
+                ],
+                "Translation": [
+                    0.0,
+                    3.299999952316284,
+                    11.5
+                ]
+            },
+            "entity": 4795224744504898950
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    2.0,
+                    0.125,
+                    0.30000001192092896
+                ]
+            },
+            "IDComponent": {
+                "ID": 12277174786241460183
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 2
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Stair_Step_8"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    4.0,
+                    0.25,
+                    0.6000000238418579
+                ],
+                "Translation": [
+                    0.0,
+                    3.375,
+                    8.200000762939453
+                ]
+            },
+            "entity": 12277174786241460183
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    2.0,
+                    0.125,
+                    0.30000001192092896
+                ]
+            },
+            "IDComponent": {
+                "ID": 14883296381699948348
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 2
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Stair_Step_7"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    4.0,
+                    0.25,
+                    0.6000000238418579
+                ],
+                "Translation": [
+                    0.0,
+                    3.125,
+                    7.600000381469727
+                ]
+            },
+            "entity": 14883296381699948348
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    2.0,
+                    0.125,
+                    0.30000001192092896
+                ]
+            },
+            "IDComponent": {
+                "ID": 16707431598235927172
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 2
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Stair_Step_6"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    4.0,
+                    0.25,
+                    0.6000000238418579
+                ],
+                "Translation": [
+                    0.0,
+                    2.875,
+                    7.0
+                ]
+            },
+            "entity": 16707431598235927172
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    2.0,
+                    0.125,
+                    0.30000001192092896
+                ]
+            },
+            "IDComponent": {
+                "ID": 12130864906101768848
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 2
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Stair_Step_5"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    4.0,
+                    0.25,
+                    0.6000000238418579
+                ],
+                "Translation": [
+                    0.0,
+                    2.625,
+                    6.400000095367432
+                ]
+            },
+            "entity": 12130864906101768848
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    2.0,
+                    0.125,
+                    0.30000001192092896
+                ]
+            },
+            "IDComponent": {
+                "ID": 12749105317507613475
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 2
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Stair_Step_4"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    4.0,
+                    0.25,
+                    0.6000000238418579
+                ],
+                "Translation": [
+                    0.0,
+                    2.375,
+                    5.800000190734863
+                ]
+            },
+            "entity": 12749105317507613475
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    2.0,
+                    0.125,
+                    0.30000001192092896
+                ]
+            },
+            "IDComponent": {
+                "ID": 5527946275505058831
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 2
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Stair_Step_3"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    4.0,
+                    0.25,
+                    0.6000000238418579
+                ],
+                "Translation": [
+                    0.0,
+                    2.125,
+                    5.199999809265137
+                ]
+            },
+            "entity": 5527946275505058831
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    2.0,
+                    0.125,
+                    0.30000001192092896
+                ]
+            },
+            "IDComponent": {
+                "ID": 5909745857108486762
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 2
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Stair_Step_2"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    4.0,
+                    0.25,
+                    0.6000000238418579
+                ],
+                "Translation": [
+                    0.0,
+                    1.875,
+                    4.599999904632568
+                ]
+            },
+            "entity": 5909745857108486762
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    2.0,
+                    0.125,
+                    0.30000001192092896
+                ]
+            },
+            "IDComponent": {
+                "ID": 10235304772151717945
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 2
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Stair_Step_1"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    4.0,
+                    0.25,
+                    0.6000000238418579
+                ],
+                "Translation": [
+                    0.0,
+                    1.625,
+                    4.0
+                ]
+            },
+            "entity": 10235304772151717945
+        },
+        {
+            "BoxColliderComponent": {
+                "Friction": 0.699999988079071,
+                "IsTrigger": false,
+                "Offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Restitution": 0.0,
+                "Size": [
+                    30.0,
+                    0.20000000298023224,
+                    30.0
+                ]
+            },
+            "IDComponent": {
+                "ID": 5130198709991059033
+            },
+            "MeshRendererComponent": {
+                "LODDistances": [],
+                "LODHandles": [],
+                "LODMeshes": [],
+                "LODPaths": [],
+                "Material": 13672363256002870878,
+                "MaterialHandle": 13672363256002870878,
+                "MaterialPath": "enginecontent/materials/default.exmat",
+                "Materials": [],
+                "MeshData": 10851204508662875640,
+                "MeshHandle": 10851204508662875640,
+                "MeshPath": "enginecontent/models/cube.glb"
+            },
+            "PhysicalMaterialComponent": {
+                "Density": 1000.0,
+                "Friction": 0.699999988079071,
+                "MaterialName": "Default",
+                "Restitution": 0.0,
+                "SurfaceType": 4
+            },
+            "RigidbodyComponent": {
+                "AngularDamping": 0.05000000074505806,
+                "FixedRotation": false,
+                "GravityEnabled": false,
+                "LinearDamping": 0.05000000074505806,
+                "Mass": 0.0,
+                "Type": 0,
+                "UseCCD": false
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Playground_Ground_Floor"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "Scale": [
+                    60.0,
+                    0.4000000059604645,
+                    60.0
+                ],
+                "Translation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ]
+            },
+            "entity": 5130198709991059033
+        },
+        {
+            "DirectionalLightComponent": {
+                "CascadeSplitLambda": 0.75,
+                "CastLightShafts": true,
+                "Color": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "Intensity": 1.25,
+                "LightShaftDecay": 0.9700000286102295,
+                "LightShaftDensity": 0.8399999737739563,
+                "LightShaftExposure": 0.4000000059604645,
+                "LightShaftWeight": 0.5799999833106995,
+                "SpecularScale": 1.0,
+                "VolumetricFogScattering": 1.0
+            },
+            "IDComponent": {
+                "ID": 14230159806028744392
+            },
+            "TagComponent": {
+                "IsLocked": false,
+                "IsVisible": true,
+                "Tag": "Sun_DirectionalLight"
+            },
+            "TransformComponent": {
+                "Rotation": [
+                    -0.6499999761581421,
+                    0.75,
+                    0.0
+                ],
+                "Scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "Translation": [
+                    0.0,
+                    12.0,
+                    0.0
+                ]
+            },
+            "entity": 14230159806028744392
+        }
+    ],
+    "skyEnabled": true,
+    "type": "Level"
+}

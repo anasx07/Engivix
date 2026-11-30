@@ -1,0 +1,69 @@
+{
+    "Handle": 18216292994814946692,
+    "Name": "FrostedGlass",
+    "Parameters": {
+        "AOMap": {
+            "type": "Texture",
+            "value": null
+        },
+        "AlbedoColor": {
+            "type": "Color",
+            "value": [
+                0.95,
+                0.97,
+                0.97,
+                1.0
+            ]
+        },
+        "AlbedoMap": {
+            "type": "Texture",
+            "value": null
+        },
+        "EmissiveColor": {
+            "type": "Vector3",
+            "value": [
+                0.0,
+                0.0,
+                0.0
+            ]
+        },
+        "Metallic": {
+            "type": "Scalar",
+            "value": 0.0
+        },
+        "MetallicMap": {
+            "type": "Texture",
+            "value": null
+        },
+        "NormalMap": {
+            "type": "Texture",
+            "value": null
+        },
+        "Opacity": {
+            "type": "Scalar",
+            "value": 0.4
+        },
+        "Roughness": {
+            "type": "Scalar",
+            "value": 0.15
+        },
+        "RoughnessMap": {
+            "type": "Texture",
+            "value": null
+        }
+    },
+    "Properties": {
+        "BlendMode": 2,
+        "CastRayTracedShadows": false,
+        "Domain": 0,
+        "EnableGPWire": false,
+        "IsThinSurface": true,
+        "ShadingModel": 0,
+        "TwoSided": true,
+        "UseMaterialAttributes": false
+    },
+    "ShaderPath": "assets/shaders/Renderer3D.exsh",
+    "Tags": [],
+    "ThumbnailPath": "",
+    "Type": 6
+}

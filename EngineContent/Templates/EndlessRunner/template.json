@@ -1,0 +1,5 @@
+{
+  "name": "Endless Runner",
+  "description": "3-lane Subway Surfers style Lua starter kit with auto-run, lane switching, jumping, obstacles, coins, and HUD bindings",
+  "mode": "3D"
+}

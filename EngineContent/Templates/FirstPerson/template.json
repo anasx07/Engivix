@@ -1,0 +1,5 @@
+{
+  "name": "First Person",
+  "description": "COD-style Lua FPS starter kit with WASD+Sprint+Jump, mouse look, hitscan shooting, reload, targets, and HUD bindings",
+  "mode": "3D"
+}

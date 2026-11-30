@@ -1,0 +1,81 @@
+{
+    "Handle": 1428570001002003004,
+    "Name": "M_Master_PBR",
+    "Parameters": {
+        "BaseColor": {
+            "type": "Color",
+            "value": [1.0, 1.0, 1.0, 1.0]
+        },
+        "AlbedoColor": {
+            "type": "Color",
+            "value": [1.0, 1.0, 1.0, 1.0]
+        },
+        "AlbedoMap": {
+            "type": "Texture",
+            "value": "EngineContent/Textures/DefaultGrid.png"
+        },
+        "NormalMap": {
+            "type": "Texture",
+            "value": null
+        },
+        "NormalIntensity": {
+            "type": "Scalar",
+            "value": 1.0
+        },
+        "Roughness": {
+            "type": "Scalar",
+            "value": 0.5
+        },
+        "RoughnessMap": {
+            "type": "Texture",
+            "value": null
+        },
+        "Metallic": {
+            "type": "Scalar",
+            "value": 0.0
+        },
+        "MetallicMap": {
+            "type": "Texture",
+            "value": null
+        },
+        "Specular": {
+            "type": "Scalar",
+            "value": 0.5
+        },
+        "AmbientOcclusion": {
+            "type": "Scalar",
+            "value": 1.0
+        },
+        "AOMap": {
+            "type": "Texture",
+            "value": null
+        },
+        "EmissiveColor": {
+            "type": "Vector3",
+            "value": [0.0, 0.0, 0.0]
+        },
+        "EmissiveIntensity": {
+            "type": "Scalar",
+            "value": 1.0
+        },
+        "EmissiveMap": {
+            "type": "Texture",
+            "value": null
+        },
+        "Opacity": {
+            "type": "Scalar",
+            "value": 1.0
+        },
+        "Tiling": {
+            "type": "Vector2",
+            "value": [1.0, 1.0]
+        }
+    },
+    "Properties": {
+        "BlendMode": "Opaque",
+        "Domain": "Surface",
+        "ShadingModel": "DefaultLit",
+        "TwoSided": false,
+        "CastRayTracedShadows": true
+    }
+}

@@ -1,0 +1,655 @@
+#include "Engivix/Renderer/Texture.h"
+#include "Engivix/Renderer/TextureCompression.h"
+#include "Engivix/Renderer/GraphicsAPI.h"
+#include <stb_image.h>
+#include "Engivix/Core/Log.h"
+#include "Engivix/Core/TaskScheduler.h"
+#include "Engivix/Core/VFS.h"
+#include <cmath>
+#include <algorithm>
+#include <fstream>
+#include <filesystem>
+#include <nlohmann/json.hpp>
+
+namespace Engivix {
+
+    namespace {
+        bool IsPixelArtOrUIPath(const std::string& path) {
+            if (path.empty()) return false;
+
+            // Check for .meta file (disk or VFS/pak)
+            std::string metaPath = path + ".meta";
+            std::error_code ec;
+            nlohmann::json metaJson;
+            bool hasMeta = false;
+            if (std::filesystem::exists(metaPath, ec)) {
+                try {
+                    std::ifstream metaFile(metaPath);
+                    if (metaFile.is_open()) {
+                        metaJson = nlohmann::json::parse(metaFile);
+                        hasMeta = true;
+                    }
+                } catch (...) {}
+            } else if (VFS::Exists(metaPath)) {
+                try {
+                    auto bytes = VFS::ReadFile(metaPath);
+                    if (!bytes.empty()) {
+                        metaJson = nlohmann::json::parse(bytes.begin(), bytes.end());
+                        hasMeta = true;
+                    }
+                } catch (...) {}
+            }
+            if (hasMeta) {
+                if (metaJson.contains("FilterMode") && metaJson["FilterMode"] == "Nearest") return true;
+                if (metaJson.contains("GenerateMipmaps") && metaJson["GenerateMipmaps"].is_boolean()) {
+                    if (!metaJson["GenerateMipmaps"].get<bool>()) return true;
+                    else return false;
+                }
+                if (metaJson.contains("Type")) {
+                    std::string t = metaJson["Type"].get<std::string>();
+                    if (t == "UI" || t == "PixelArt" || t == "Sprite") return true;
+                }
+            }
+
+            // Fallback: check path string
+            std::string lowerPath = path;
+            std::transform(lowerPath.begin(), lowerPath.end(), lowerPath.begin(), ::tolower);
+            if (lowerPath.find("/ui/") != std::string::npos || lowerPath.find("\\ui\\") != std::string::npos ||
+                lowerPath.find("pixelart") != std::string::npos || lowerPath.find("pixel_art") != std::string::npos ||
+                lowerPath.find("/sprites/") != std::string::npos || lowerPath.find("\\sprites\\") != std::string::npos) {
+                return true;
+            }
+
+            return false;
+        }
+
+        stbi_uc* LoadStbiPixelsFromPathOrVFS(const std::string& path, int& width, int& height, int& channels) {
+            if (TextureCompression::IsDDSFile(path)) {
+                std::vector<uint8_t> ddsRgba;
+                uint32_t dw = 0, dh = 0;
+                if (TextureCompression::LoadDDSAsRGBA(path, ddsRgba, dw, dh) && !ddsRgba.empty()) {
+                    width = static_cast<int>(dw);
+                    height = static_cast<int>(dh);
+                    channels = 4;
+                    stbi_uc* outBuf = static_cast<stbi_uc*>(std::malloc(ddsRgba.size()));
+                    if (outBuf) {
+                        std::memcpy(outBuf, ddsRgba.data(), ddsRgba.size());
+                        return outBuf;
+                    }
+                }
+            }
+
+            std::error_code ec;
+            if (std::filesystem::exists(path, ec)) {
+                return stbi_load(path.c_str(), &width, &height, &channels, 0);
+            }
+            std::string resolved = VFS::Resolve(path);
+            if (!resolved.empty() && std::filesystem::exists(resolved, ec)) {
+                return stbi_load(resolved.c_str(), &width, &height, &channels, 0);
+            }
+            std::vector<uint8_t> bytes = VFS::ReadFile(path);
+            if (bytes.empty() && !resolved.empty()) {
+                bytes = VFS::ReadFile(resolved);
+            }
+            if (!bytes.empty()) {
+                return stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, &channels, 0);
+            }
+            return nullptr;
+        }
+    }
+
+    Texture2D::Texture2D(const std::string& path)
+        : m_Path(path)
+    {
+        m_Alive = std::make_shared<bool>(true);
+
+        TaskScheduler::Get().Enqueue([this, path, alive = m_Alive]() {
+            int width = 0, height = 0, channels = 0;
+            stbi_uc* data = LoadStbiPixelsFromPathOrVFS(path, width, height, channels);
+
+            if (!*alive) {
+                if (data) stbi_image_free(data);
+                return;
+            }
+
+            if (!data) {
+                ENG_CORE_ERROR("Failed to load image asynchronously! Path: {0}", path);
+                return;
+            }
+
+            if (channels != 3 && channels != 4) {
+                ENG_CORE_ERROR("Unsupported texture channel count asynchronously: {0} for image: {1}", channels, path);
+                stbi_image_free(data);
+                return;
+            }
+
+            // Manual flip to be thread-safe
+            int rowSize = width * channels;
+            for (int y = 0; y < height / 2; ++y) {
+                stbi_uc* row1 = data + y * rowSize;
+                stbi_uc* row2 = data + (height - 1 - y) * rowSize;
+                for (int x = 0; x < rowSize; ++x) std::swap(row1[x], row2[x]);
+            }
+
+            TaskScheduler::Get().EnqueueMainThread([this, data, width, height, channels, alive, path = m_Path]() {
+                if (!*alive) {
+                    stbi_image_free(data);
+                    return;
+                }
+
+                m_Width = width;
+                m_Height = height;
+
+                uint32_t internalFormat = 0, dataFormat = 0;
+                if (channels == 4) {
+                    internalFormat = GraphicsAPI::CompressedRGBA;
+                    dataFormat = GraphicsAPI::RGBA;
+                } else if (channels == 3) {
+                    internalFormat = GraphicsAPI::CompressedRGB;
+                    dataFormat = GraphicsAPI::RGB;
+                }
+
+                m_InternalFormat = internalFormat;
+                m_DataFormat = dataFormat;
+
+                bool isPixelArtOrUI = IsPixelArtOrUIPath(path);
+                m_MipLevels = 1;
+                if (!isPixelArtOrUI && m_Width > 0 && m_Height > 0) {
+                    m_MipLevels = static_cast<uint32_t>(std::floor(std::log2(std::max(m_Width, m_Height)))) + 1;
+                    if (m_MipLevels == 0) m_MipLevels = 1;
+                }
+
+                GraphicsAPI::CreateTextures(GraphicsAPI::Texture2D, 1, &m_RendererID);
+                GraphicsAPI::TextureStorage2D(m_RendererID, m_MipLevels, internalFormat, m_Width, m_Height);
+
+                if (isPixelArtOrUI) {
+                    GraphicsAPI::TextureParameteri(m_RendererID, GraphicsAPI::TextureMinFilter, GraphicsAPI::Nearest);
+                    GraphicsAPI::TextureParameteri(m_RendererID, GraphicsAPI::TextureMagFilter, GraphicsAPI::Nearest);
+                } else {
+                    GraphicsAPI::TextureParameteri(m_RendererID, GraphicsAPI::TextureMinFilter, m_MipLevels > 1 ? GL_LINEAR_MIPMAP_LINEAR : GraphicsAPI::Linear);
+                    GraphicsAPI::TextureParameteri(m_RendererID, GraphicsAPI::TextureMagFilter, GraphicsAPI::Linear);
+                }
+
+                GraphicsAPI::TextureParameteri(m_RendererID, GraphicsAPI::TextureWrapS, GraphicsAPI::Repeat);
+                GraphicsAPI::TextureParameteri(m_RendererID, GraphicsAPI::TextureWrapT, GraphicsAPI::Repeat);
+
+                GraphicsAPI::TextureSubImage2D(m_RendererID, 0, 0, 0, m_Width, m_Height, dataFormat, GraphicsAPI::UnsignedByte, data);
+
+                if (m_MipLevels > 1) {
+                    GraphicsAPI::GenerateTextureMipmap(m_RendererID);
+                }
+
+                stbi_image_free(data);
+                m_IsLoaded = true;
+            });
+        });
+    }
+
+    Texture2D::Texture2D(uint32_t width, uint32_t height)
+        : m_Width(width), m_Height(height)
+    {
+        GLint maxTexSize = 16384;
+        if (glGetIntegerv)
+        {
+            glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
+            if (maxTexSize <= 0) maxTexSize = 16384;
+        }
+        if (width > (uint32_t)maxTexSize || height > (uint32_t)maxTexSize || width == 0 || height == 0)
+        {
+            ENG_CORE_ERROR("Invalid texture size ({0}x{1}) or exceeds GL_MAX_TEXTURE_SIZE ({2})!", width, height, maxTexSize);
+            m_Width = 0;
+            m_Height = 0;
+            return;
+        }
+
+        m_InternalFormat = GL_RGBA8;
+        m_DataFormat = GL_RGBA;
+
+        m_MipLevels = static_cast<uint32_t>(std::floor(std::log2(std::max(m_Width, m_Height)))) + 1;
+        if (m_MipLevels == 0) m_MipLevels = 1;
+
+        if (!GraphicsAPI::GetImpl()) return;
+
+        GraphicsAPI::CreateTextures(GL_TEXTURE_2D, 1, &m_RendererID);
+        GraphicsAPI::TextureStorage2D(m_RendererID, m_MipLevels, m_InternalFormat, m_Width, m_Height);
+
+        GraphicsAPI::TextureParameteri(m_RendererID, GL_TEXTURE_MIN_FILTER, m_MipLevels > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+        GraphicsAPI::TextureParameteri(m_RendererID, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+        GraphicsAPI::TextureParameteri(m_RendererID, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        GraphicsAPI::TextureParameteri(m_RendererID, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    }
+
+    Texture2D::Texture2D(uint32_t width, uint32_t height, void* data, uint32_t channels)
+        : m_Width(width), m_Height(height)
+    {
+        if (channels != 3 && channels != 4)
+        {
+            ENG_CORE_ERROR("Unsupported texture channel count: {0} in buffer constructor", channels);
+            m_Width = 0;
+            m_Height = 0;
+            return;
+        }
+
+        GLint maxTexSize = 16384;
+        if (glGetIntegerv)
+        {
+            glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
+            if (maxTexSize <= 0) maxTexSize = 16384;
+        }
+        if (width > (uint32_t)maxTexSize || height > (uint32_t)maxTexSize || width == 0 || height == 0)
+        {
+            ENG_CORE_ERROR("Invalid texture size ({0}x{1}) or exceeds GL_MAX_TEXTURE_SIZE ({2})!", width, height, maxTexSize);
+            m_Width = 0;
+            m_Height = 0;
+            return;
+        }
+
+        m_IsLoaded = true;
+
+        if (channels == 4)
+        {
+            m_InternalFormat = GL_RGBA8;
+            m_DataFormat = GL_RGBA;
+        }
+        else if (channels == 3)
+        {
+            m_InternalFormat = GL_RGB8;
+            m_DataFormat = GL_RGB;
+        }
+
+        m_MipLevels = static_cast<uint32_t>(std::floor(std::log2(std::max(m_Width, m_Height)))) + 1;
+        if (m_MipLevels == 0) m_MipLevels = 1;
+
+        if (!GraphicsAPI::GetImpl()) return;
+
+        GraphicsAPI::CreateTextures(GL_TEXTURE_2D, 1, &m_RendererID);
+        GraphicsAPI::TextureStorage2D(m_RendererID, m_MipLevels, m_InternalFormat, m_Width, m_Height);
+
+        GraphicsAPI::TextureParameteri(m_RendererID, GL_TEXTURE_MIN_FILTER, m_MipLevels > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+        GraphicsAPI::TextureParameteri(m_RendererID, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+        GraphicsAPI::TextureParameteri(m_RendererID, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        GraphicsAPI::TextureParameteri(m_RendererID, GL_TEXTURE_WRAP_T, GL_REPEAT);
+
+        if (data)
+        {
+            GraphicsAPI::TextureSubImage2D(m_RendererID, 0, 0, 0, m_Width, m_Height, m_DataFormat, GL_UNSIGNED_BYTE, data);
+            if (m_MipLevels > 1)
+            {
+                GraphicsAPI::GenerateTextureMipmap(m_RendererID);
+            }
+        }
+    }
+
+    Texture2D::~Texture2D()
+    {
+        if (m_Alive) {
+            *m_Alive = false;
+        }
+        if (m_RendererID && GraphicsAPI::GetImpl())
+            GraphicsAPI::DeleteTextures(1, &m_RendererID);
+    }
+
+    void Texture2D::Bind(uint32_t slot) const
+    {
+        GraphicsAPI::BindTextureUnit(slot, m_RendererID);
+    }
+
+    void Texture2D::SetData(void* data, uint32_t size)
+    {
+        uint32_t bpp = m_DataFormat == GL_RGBA ? 4 : 3;
+        // In a complete implementation we would verify size == m_Width * m_Height * bpp
+        GraphicsAPI::TextureSubImage2D(m_RendererID, 0, 0, 0, m_Width, m_Height, m_DataFormat, GL_UNSIGNED_BYTE, data);
+        if (m_MipLevels > 1)
+        {
+            GraphicsAPI::GenerateTextureMipmap(m_RendererID);
+        }
+    }
+
+    uint64_t Texture2D::GetBindlessHandle() const {
+        if (!m_RendererID || !GraphicsAPI::GetImpl()) return 0;
+        return GraphicsAPI::GetTextureHandle(m_RendererID);
+    }
+
+    void Texture2D::MakeResident() const {
+        if (!m_RendererID || !GraphicsAPI::GetImpl()) return;
+        uint64_t handle = GraphicsAPI::GetTextureHandle(m_RendererID);
+        if (handle) GraphicsAPI::MakeTextureHandleResident(handle);
+    }
+
+    void Texture2D::MakeNonResident() const {
+        if (!m_RendererID || !GraphicsAPI::GetImpl()) return;
+        uint64_t handle = GraphicsAPI::GetTextureHandle(m_RendererID);
+        if (handle) GraphicsAPI::MakeTextureHandleNonResident(handle);
+    }
+
+    // --- TextureCube ---
+
+    TextureCube::TextureCube(const std::vector<std::string>& paths)
+        : m_Paths(paths)
+    {
+        m_Alive = std::make_shared<bool>(true);
+
+        TaskScheduler::Get().Enqueue([this, paths, alive = m_Alive]() {
+            struct FaceData {
+                stbi_uc* Data = nullptr;
+                int Width = 0;
+                int Height = 0;
+                int Channels = 0;
+            };
+            std::vector<FaceData> faces(paths.size());
+
+            for (size_t i = 0; i < paths.size(); ++i) {
+                int w = 0, h = 0, ch = 0;
+                stbi_uc* d = LoadStbiPixelsFromPathOrVFS(paths[i], w, h, ch);
+                if (d) {
+                    faces[i] = { d, w, h, ch };
+                }
+            }
+
+            if (!*alive) {
+                for (auto& face : faces) {
+                    if (face.Data) stbi_image_free(face.Data);
+                }
+                return;
+            }
+
+            TaskScheduler::Get().EnqueueMainThread([this, faces = std::move(faces), alive]() mutable {
+                if (!*alive) {
+                    for (auto& face : faces) {
+                        if (face.Data) stbi_image_free(face.Data);
+                    }
+                    return;
+                }
+
+                GLint maxTexSize = 16384;
+                if (glGetIntegerv) {
+                    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
+                    if (maxTexSize <= 0) maxTexSize = 16384;
+                }
+
+                // Validate all 6 faces before proceeding with OpenGL cubemap upload
+                bool valid = (faces.size() == 6);
+                for (size_t i = 0; i < faces.size(); ++i) {
+                    if (!faces[i].Data) {
+                        ENG_CORE_ERROR("Failed to load cubemap face asynchronously: {0}", i < m_Paths.size() ? m_Paths[i] : "");
+                        valid = false;
+                    } else if (faces[i].Channels != 3 && faces[i].Channels != 4) {
+                        ENG_CORE_ERROR("Unsupported texture channel count ({0}) for cubemap face: {1}", faces[i].Channels, i < m_Paths.size() ? m_Paths[i] : "");
+                        valid = false;
+                    } else if (faces[i].Width > maxTexSize || faces[i].Height > maxTexSize || faces[i].Width == 0 || faces[i].Height == 0) {
+                        ENG_CORE_ERROR("Cubemap face '{0}' size ({1}x{2}) invalid or exceeds GL_MAX_TEXTURE_SIZE ({3})!", i < m_Paths.size() ? m_Paths[i] : "", faces[i].Width, faces[i].Height, maxTexSize);
+                        valid = false;
+                    }
+                }
+
+                if (!valid) {
+                    ENG_CORE_ERROR("TextureCube: Aborting cubemap upload due to missing or invalid faces.");
+                    for (auto& face : faces) {
+                        if (face.Data) stbi_image_free(face.Data);
+                    }
+                    return;
+                }
+
+                m_Resolution = faces[0].Width;
+
+                GraphicsAPI::GenTextures(1, &m_RendererID);
+                GraphicsAPI::BindTexture(GL_TEXTURE_CUBE_MAP, m_RendererID);
+
+                for (uint32_t i = 0; i < faces.size(); ++i) {
+                    auto& face = faces[i];
+                    GLenum format = (face.Channels == 4) ? GL_RGBA : GL_RGB;
+                    GLenum internalFormat = (face.Channels == 4) ? GL_COMPRESSED_RGBA : GL_COMPRESSED_RGB;
+                    GraphicsAPI::TexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, internalFormat, face.Width, face.Height, 0, format, GL_UNSIGNED_BYTE, face.Data);
+                    stbi_image_free(face.Data);
+                    face.Data = nullptr;
+                }
+
+                GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+            });
+        });
+    }
+
+    TextureCube::TextureCube(uint32_t resolution, bool isDepth)
+        : m_Resolution(resolution)
+    {
+        GLint maxTexSize = 16384;
+        if (glGetIntegerv)
+        {
+            glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
+            if (maxTexSize <= 0) maxTexSize = 16384;
+        }
+        if (resolution > (uint32_t)maxTexSize || resolution == 0)
+        {
+            ENG_CORE_ERROR("Invalid cubemap resolution ({0}) or exceeds GL_MAX_TEXTURE_SIZE ({1})!", resolution, maxTexSize);
+            m_Resolution = 0;
+            return;
+        }
+
+        GraphicsAPI::GenTextures(1, &m_RendererID);
+        GraphicsAPI::BindTexture(GL_TEXTURE_CUBE_MAP, m_RendererID);
+
+        for (uint32_t i = 0; i < 6; ++i)
+        {
+            if (isDepth) {
+                GraphicsAPI::TexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, GL_DEPTH_COMPONENT, resolution, resolution, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+            } else {
+                GraphicsAPI::TexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, GL_RGBA16F, resolution, resolution, 0, GL_RGBA, GL_FLOAT, nullptr);
+            }
+        }
+
+        if (isDepth) {
+            GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+        } else {
+            GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+            // Important: pre-generate mipmaps so the texture is "complete" for sampling later
+            if (glGenerateMipmap)
+                glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+        }
+    }
+
+    TextureCube::~TextureCube()
+    {
+        if (m_Alive) {
+            *m_Alive = false;
+        }
+        if (m_RendererID && GraphicsAPI::GetImpl())
+            GraphicsAPI::DeleteTextures(1, &m_RendererID);
+    }
+
+    void TextureCube::Bind(uint32_t slot) const
+    {
+        GraphicsAPI::BindTextureUnit(slot, m_RendererID);
+    }
+
+    uint64_t TextureCube::GetBindlessHandle() const {
+        if (!m_RendererID || !GraphicsAPI::GetImpl()) return 0;
+        return GraphicsAPI::GetTextureHandle(m_RendererID);
+    }
+
+    void TextureCube::MakeResident() const {
+        if (!m_RendererID || !GraphicsAPI::GetImpl()) return;
+        uint64_t handle = GraphicsAPI::GetTextureHandle(m_RendererID);
+        if (handle) GraphicsAPI::MakeTextureHandleResident(handle);
+    }
+
+    void TextureCube::MakeNonResident() const {
+        if (!m_RendererID || !GraphicsAPI::GetImpl()) return;
+        uint64_t handle = GraphicsAPI::GetTextureHandle(m_RendererID);
+        if (handle) GraphicsAPI::MakeTextureHandleNonResident(handle);
+    }
+
+    // TextureCube streaming constructor — from 6 pre-decoded face buffers
+    TextureCube::TextureCube(uint32_t resolution, const std::vector<void*>& faceData, uint32_t channels)
+        : m_Resolution(resolution)
+    {
+        if (resolution == 0 || faceData.size() != 6 || (channels != 3 && channels != 4))
+        {
+            ENG_CORE_ERROR("TextureCube streaming constructor: invalid arguments (res={0}, faces={1}, ch={2})",
+                resolution, (uint32_t)faceData.size(), channels);
+            return;
+        }
+
+        GLenum format         = (channels == 4) ? GL_RGBA : GL_RGB;
+        GLenum internalFormat = (channels == 4) ? GL_COMPRESSED_RGBA : GL_COMPRESSED_RGB;
+
+        GraphicsAPI::GenTextures(1, &m_RendererID);
+        GraphicsAPI::BindTexture(GL_TEXTURE_CUBE_MAP, m_RendererID);
+
+        for (uint32_t i = 0; i < 6; ++i)
+        {
+            GraphicsAPI::TexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, internalFormat,
+                resolution, resolution, 0, format, GL_UNSIGNED_BYTE, faceData[i]);
+        }
+
+        GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        GraphicsAPI::TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    }
+
+    // --- Texture3D ---
+
+    Texture3D::Texture3D(uint32_t width, uint32_t height, uint32_t depth, void* data, uint32_t channels)
+        : m_Width(width), m_Height(height), m_Depth(depth)
+    {
+        if (width == 0 || height == 0 || depth == 0 || (channels != 3 && channels != 4))
+        {
+            ENG_CORE_ERROR("Texture3D: invalid dimensions ({0}x{1}x{2}) or channel count ({3})",
+                width, height, depth, channels);
+            m_Width = m_Height = m_Depth = 0;
+            return;
+        }
+
+        GLenum format         = (channels == 4) ? GL_RGBA : GL_RGB;
+        GLenum internalFormat = (channels == 4) ? GL_RGBA8 : GL_RGB8;
+
+        GraphicsAPI::GenTextures(1, &m_RendererID);
+        GraphicsAPI::BindTexture(GL_TEXTURE_3D, m_RendererID);
+        GraphicsAPI::TexImage3D(GL_TEXTURE_3D, 0, internalFormat, width, height, depth, 0, format, GL_UNSIGNED_BYTE, data);
+        GraphicsAPI::TexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        GraphicsAPI::TexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        GraphicsAPI::TexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        GraphicsAPI::TexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        GraphicsAPI::TexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    }
+
+    Texture3D::Texture3D(const std::string& path, uint32_t depth)
+        : m_Path(path), m_Depth(depth)
+    {
+        if (depth == 0)
+        {
+            ENG_CORE_ERROR("Texture3D: depth must be > 0 for path constructor");
+            return;
+        }
+
+        m_Alive = std::make_shared<bool>(true);
+
+        TaskScheduler::Get().Enqueue([this, path, depth, alive = m_Alive]() {
+            int stripWidth, stripHeight, channels;
+            stbi_uc* data = stbi_load(path.c_str(), &stripWidth, &stripHeight, &channels, 0);
+            if (!data) {
+                ENG_CORE_ERROR("Texture3D: failed to load strip image asynchronously: {0}", path);
+                return;
+            }
+
+            if (!*alive) {
+                stbi_image_free(data);
+                return;
+            }
+
+            if (channels != 3 && channels != 4) {
+                ENG_CORE_ERROR("Texture3D: unsupported channel count asynchronously ({0}) in: {1}", channels, path);
+                stbi_image_free(data);
+                return;
+            }
+
+            if (stripWidth % (int)depth != 0) {
+                ENG_CORE_ERROR("Texture3D: strip width ({0}) not evenly divisible by depth ({1})", stripWidth, depth);
+                stbi_image_free(data);
+                return;
+            }
+
+            uint32_t sliceW = (uint32_t)(stripWidth / (int)depth);
+            uint32_t sliceH = (uint32_t)stripHeight;
+
+            uint32_t slicePixels = sliceW * sliceH * (uint32_t)channels;
+            std::vector<stbi_uc> packed(slicePixels * depth);
+            for (uint32_t z = 0; z < depth; ++z) {
+                for (uint32_t row = 0; row < sliceH; ++row) {
+                    const stbi_uc* src = data + (row * stripWidth + z * sliceW) * channels;
+                    stbi_uc*       dst = packed.data() + (z * sliceH + row) * sliceW * channels;
+                    std::memcpy(dst, src, sliceW * channels);
+                }
+            }
+            stbi_image_free(data);
+
+            TaskScheduler::Get().EnqueueMainThread([this, packed = std::move(packed), sliceW, sliceH, depth, channels, alive]() {
+                if (!*alive) {
+                    return;
+                }
+
+                m_Width  = sliceW;
+                m_Height = sliceH;
+
+                GLenum format         = (channels == 4) ? GL_RGBA : GL_RGB;
+                GLenum internalFormat = (channels == 4) ? GL_RGBA8 : GL_RGB8;
+
+                GraphicsAPI::GenTextures(1, &m_RendererID);
+                GraphicsAPI::BindTexture(GL_TEXTURE_3D, m_RendererID);
+                GraphicsAPI::TexImage3D(GL_TEXTURE_3D, 0, internalFormat, sliceW, sliceH, depth, 0, format, GL_UNSIGNED_BYTE, packed.data());
+                GraphicsAPI::TexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                GraphicsAPI::TexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                GraphicsAPI::TexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                GraphicsAPI::TexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                GraphicsAPI::TexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+            });
+        });
+    }
+
+    Texture3D::~Texture3D()
+    {
+        if (m_Alive) {
+            *m_Alive = false;
+        }
+        if (m_RendererID && GraphicsAPI::GetImpl())
+            GraphicsAPI::DeleteTextures(1, &m_RendererID);
+    }
+
+    void Texture3D::Bind(uint32_t slot) const
+    {
+        GraphicsAPI::BindTextureUnit(slot, m_RendererID);
+    }
+
+    uint64_t Texture3D::GetBindlessHandle() const {
+        if (!m_RendererID || !GraphicsAPI::GetImpl()) return 0;
+        return GraphicsAPI::GetTextureHandle(m_RendererID);
+    }
+
+    void Texture3D::MakeResident() const {
+        if (!m_RendererID || !GraphicsAPI::GetImpl()) return;
+        uint64_t handle = GraphicsAPI::GetTextureHandle(m_RendererID);
+        if (handle) GraphicsAPI::MakeTextureHandleResident(handle);
+    }
+
+    void Texture3D::MakeNonResident() const {
+        if (!m_RendererID || !GraphicsAPI::GetImpl()) return;
+        uint64_t handle = GraphicsAPI::GetTextureHandle(m_RendererID);
+        if (handle) GraphicsAPI::MakeTextureHandleNonResident(handle);
+    }
+
+}

@@ -1,0 +1,5 @@
+{
+    "name": "Platformer 2D",
+    "description": "2D sprite, physics, and side-scrolling camera setup",
+    "mode": "2D"
+}

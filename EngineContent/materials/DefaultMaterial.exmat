@@ -1,0 +1,69 @@
+{
+    "Handle": 14293420136852294499,
+    "Name": "DefaultMaterial",
+    "Parameters": {
+        "AOMap": {
+            "type": "Texture",
+            "value": null
+        },
+        "AlbedoColor": {
+            "type": "Color",
+            "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+            ]
+        },
+        "AlbedoMap": {
+            "type": "Texture",
+            "value": "EngineContent/Textures/DefaultGrid.png"
+        },
+        "EmissiveColor": {
+            "type": "Vector3",
+            "value": [
+                0.0,
+                0.0,
+                0.0
+            ]
+        },
+        "Metallic": {
+            "type": "Scalar",
+            "value": 0.0
+        },
+        "MetallicMap": {
+            "type": "Texture",
+            "value": null
+        },
+        "NormalMap": {
+            "type": "Texture",
+            "value": null
+        },
+        "Opacity": {
+            "type": "Scalar",
+            "value": 1.0
+        },
+        "Roughness": {
+            "type": "Scalar",
+            "value": 0.6
+        },
+        "RoughnessMap": {
+            "type": "Texture",
+            "value": null
+        }
+    },
+    "Properties": {
+        "BlendMode": 0,
+        "CastRayTracedShadows": true,
+        "Domain": 0,
+        "EnableGPWire": false,
+        "IsThinSurface": false,
+        "ShadingModel": 0,
+        "TwoSided": false,
+        "UseMaterialAttributes": false
+    },
+    "ShaderPath": "assets/shaders/Renderer3D.exsh",
+    "Tags": [],
+    "ThumbnailPath": "",
+    "Type": 6
+}

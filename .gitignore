@@ -1,0 +1,35 @@
+/build
+/cache
+/CopyFrom
+/engivix_projects.json
+/GameProjects for Test in Dev
+.vscode
+/out
+.vs
+/src/Engine/Assets/shaders/cache/
+/src/Runtime/Engine/Assets/shaders/cache/
+/Shaders/cache/
+*.lnk
+/FreeGameAssets
+/ThirdParty/Python3/
+/EngineContent/models/AI/
+
+# Logs & Runtime Saves
+*.log
+EngivixCrashLog.txt
+/Saved/
+
+# CMake Test Discovery
+cmake_test_discovery_*.json
+
+# Python Cache
+__pycache__/
+*.pyc
+
+# Temp / Scratch
+/scratch/
+
+# Windows OS
+Thumbs.db
+Desktop.ini
+

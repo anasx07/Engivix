@@ -1,0 +1,16 @@
+{
+    "AlbedoColor": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+    ],
+    "Handle": 12960294795536316784,
+    "Metallic": 0.0,
+    "Name": "Default_1",
+    "Roughness": 0.5,
+    "ShaderPath": "assets/shaders/Renderer3D.exsh",
+    "Tags": [],
+    "ThumbnailPath": "",
+    "Type": 6
+}
