@@ -10,4 +10,5 @@ target_include_directories(Engivix.Events INTERFACE
 # Depends on Engivix.Foundation
 target_link_libraries(Engivix.Events INTERFACE
     Engivix.Foundation
+    EnTT::EnTT
 )

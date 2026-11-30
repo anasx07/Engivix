@@ -5,6 +5,9 @@
 #include <cassert>
 #include <new>
 #include <type_traits>
+#include <limits>
+#include <memory>
+#include <algorithm>
 #include <utility>
 #include <atomic>
 #include <vector>
@@ -98,8 +101,11 @@ namespace Engivix {
 
         template<typename T>
         static T* NewArray(size_t count) {
-            void* mem = Alloc(sizeof(T) * count, alignof(T));
-            return static_cast<T*>(mem);
+            if (count == 0 || count > std::numeric_limits<size_t>::max() / sizeof(T)) return nullptr;
+            T* items = static_cast<T*>(Alloc(sizeof(T) * count, alignof(T)));
+            if (!items) return nullptr;
+            std::uninitialized_value_construct_n(items, count);
+            return items;
         }
 
         // SIMD-aware allocation helpers (guarantees alignment for AVX/AVX-512).
@@ -115,8 +121,11 @@ namespace Engivix {
 
         template<typename T>
         static T* SimdNewArray(size_t count) {
-            void* mem = Alloc(sizeof(T) * count, kSimdAlign64);
-            return static_cast<T*>(mem);
+            if (count == 0 || count > std::numeric_limits<size_t>::max() / sizeof(T)) return nullptr;
+            T* items = static_cast<T*>(Alloc(sizeof(T) * count, std::max(alignof(T), kSimdAlign64)));
+            if (!items) return nullptr;
+            std::uninitialized_value_construct_n(items, count);
+            return items;
         }
 
         static bool IsInitialized() { return s_Initialized.load(std::memory_order_acquire); }

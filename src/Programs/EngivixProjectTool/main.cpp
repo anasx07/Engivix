@@ -179,21 +179,21 @@ int main(int argc, char** argv) {
 
         nlohmann::json results = nlohmann::json::array();
         bool ok = true;
+        auto appendBackendResult = [&](NVRHIBackend backend, const char* label) {
+            auto result = runBackend(backend, label);
+            ok = ok && result["failedCount"].get<size_t>() == 0;
+            results.push_back(std::move(result));
+        };
         if (lowerB == "all") {
-            results.push_back(runBackend(NVRHIBackend::D3D11, "D3D11"));
-            results.push_back(runBackend(NVRHIBackend::D3D12, "D3D12"));
+            appendBackendResult(NVRHIBackend::D3D11, "D3D11");
+            appendBackendResult(NVRHIBackend::D3D12, "D3D12");
+            appendBackendResult(NVRHIBackend::Vulkan, "Vulkan");
         } else if (lowerB == "d3d12" || lowerB == "dx12") {
-            auto j = runBackend(NVRHIBackend::D3D12, "D3D12");
-            ok = j["failedCount"].get<size_t>() == 0;
-            results.push_back(std::move(j));
+            appendBackendResult(NVRHIBackend::D3D12, "D3D12");
         } else if (lowerB == "vulkan" || lowerB == "vk") {
-            auto j = runBackend(NVRHIBackend::Vulkan, "Vulkan");
-            ok = j["failedCount"].get<size_t>() == 0;
-            results.push_back(std::move(j));
+            appendBackendResult(NVRHIBackend::Vulkan, "Vulkan");
         } else {
-            auto j = runBackend(NVRHIBackend::D3D11, "D3D11");
-            ok = j["failedCount"].get<size_t>() == 0;
-            results.push_back(std::move(j));
+            appendBackendResult(NVRHIBackend::D3D11, "D3D11");
         }
 
         nlohmann::json rep = {

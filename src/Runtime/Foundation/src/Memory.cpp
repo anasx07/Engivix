@@ -56,6 +56,7 @@ namespace Engivix {
     void* LinearAllocator::Allocate(size_t size, size_t alignment) {
         if (!m_Buffer || size == 0 || size > m_Capacity) return nullptr;
         if (alignment == 0) alignment = 1;
+        if ((alignment & (alignment - 1)) != 0) return nullptr;
         if (alignment > m_Capacity) return nullptr;
 
         size_t currentOffset = m_Offset.load(std::memory_order_relaxed);
@@ -63,10 +64,14 @@ namespace Engivix {
         size_t nextOffset = 0;
 
         do {
-            if (currentOffset > std::numeric_limits<size_t>::max() - alignment) {
+            const uintptr_t baseAddress = reinterpret_cast<uintptr_t>(m_Buffer);
+            if (currentOffset > std::numeric_limits<size_t>::max() - baseAddress ||
+                baseAddress + currentOffset > std::numeric_limits<uintptr_t>::max() - (alignment - 1)) {
                 return nullptr;
             }
-            aligned = (currentOffset + alignment - 1) & ~(alignment - 1);
+            const uintptr_t currentAddress = baseAddress + currentOffset;
+            const uintptr_t alignedAddress = (currentAddress + alignment - 1) & ~(static_cast<uintptr_t>(alignment) - 1);
+            aligned = static_cast<size_t>(alignedAddress - baseAddress);
             if (aligned > m_Capacity || size > m_Capacity - aligned) {
                 ENG_CORE_WARN("LinearAllocator: Out of memory ({} / {} bytes, {} allocs)",
                     currentOffset, m_Capacity, m_AllocCount.load(std::memory_order_relaxed));

@@ -6,12 +6,14 @@
 #include <string>
 #include <filesystem>
 #include <shellapi.h>
+#include <utility>
 
 #pragma comment(lib, "comctl32.lib")
 
 static std::string s_CrashData;
 static HWND s_Edit = nullptr;
-static std::string s_ReportFilePath;
+static std::wstring s_ReportFilePath;
+static std::wstring s_CrashLogFolderPath;
 
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
@@ -40,16 +42,17 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             CloseClipboard();MessageBoxA(h,"Crash details copied to clipboard.","Copied",MB_OK|MB_ICONINFORMATION);}break;
         case 102: PostQuitMessage(0); break;
         case 103: // Open folder
-            if(!s_ReportFilePath.empty()){auto p=std::filesystem::path(s_ReportFilePath).parent_path().string();
-            ShellExecuteA(h,"open",p.c_str(),nullptr,nullptr,SW_SHOW);}break;
+            if(!s_CrashLogFolderPath.empty())
+                ShellExecuteW(h,L"open",s_CrashLogFolderPath.c_str(),nullptr,nullptr,SW_SHOW);
+            break;
         }return 0;
     case WM_CLOSE: PostQuitMessage(0); return 0;
     }
     return DefWindowProc(h,m,w,l);
 }
 
-int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR cmdLine, int) {
-    std::string reportPath;
+int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int) {
+    std::wstring reportPath;
     int argc;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) {
@@ -57,8 +60,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR cmdLine, int) {
             std::wstring arg = argv[i];
             if (arg == L"--crash-report" && i + 1 < argc) {
                 std::wstring wpath = argv[i + 1];
-                // Simple conversion to string
-                reportPath = std::string(wpath.begin(), wpath.end());
+                reportPath = std::move(wpath);
                 break;
             }
         }
@@ -78,17 +80,22 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR cmdLine, int) {
     s_ReportFilePath = reportPath;
 
     // Read crash data
-    std::ifstream in(reportPath);
+    std::ifstream in(std::filesystem::path(reportPath), std::ios::binary);
     if (in.is_open()) {
         std::stringstream ss;
         ss << in.rdbuf();
         s_CrashData = ss.str();
         in.close();
         // Delete the temp file after reading
-        DeleteFileA(reportPath.c_str());
+        DeleteFileW(reportPath.c_str());
     } else {
-        s_CrashData = "Failed to read crash report file.\nPath: " + reportPath;
+        s_CrashData = "Failed to read crash report file.";
     }
+
+    wchar_t crashLogPath[MAX_PATH] = {};
+    DWORD crashLogPathLength = GetFullPathNameW(L"EngivixCrashLog.txt", MAX_PATH, crashLogPath, nullptr);
+    if (crashLogPathLength > 0 && crashLogPathLength < MAX_PATH)
+        s_CrashLogFolderPath = std::filesystem::path(crashLogPath).parent_path().wstring();
 
     // Register window class
     WNDCLASSA wc = {};

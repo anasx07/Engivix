@@ -57,20 +57,28 @@ namespace Engivix {
 
         void Dispatch(Event& e) {
             EventDispatcher dispatcher(e);
-            dispatcher.Dispatch<WindowCloseEvent>([this](WindowCloseEvent& ev) { Publish(ev); return true; });
-            dispatcher.Dispatch<WindowResizeEvent>([this](WindowResizeEvent& ev) { Publish(ev); return true; });
-            dispatcher.Dispatch<WindowDropEvent>([this](WindowDropEvent& ev) { Publish(ev); return true; });
-            dispatcher.Dispatch<KeyPressedEvent>([this](KeyPressedEvent& ev) { Publish(ev); return true; });
-            dispatcher.Dispatch<KeyReleasedEvent>([this](KeyReleasedEvent& ev) { Publish(ev); return true; });
-            dispatcher.Dispatch<KeyTypedEvent>([this](KeyTypedEvent& ev) { Publish(ev); return true; });
-            dispatcher.Dispatch<MouseMovedEvent>([this](MouseMovedEvent& ev) { Publish(ev); return true; });
-            dispatcher.Dispatch<MouseButtonPressedEvent>([this](MouseButtonPressedEvent& ev) { Publish(ev); return true; });
-            dispatcher.Dispatch<MouseButtonReleasedEvent>([this](MouseButtonReleasedEvent& ev) { Publish(ev); return true; });
-            dispatcher.Dispatch<MouseScrolledEvent>([this](MouseScrolledEvent& ev) { Publish(ev); return true; });
-            dispatcher.Dispatch<UIWidgetEvent>([this](UIWidgetEvent& ev) { Publish(ev); return true; });
-            dispatcher.Dispatch<UIValueChangedEvent>([this](UIValueChangedEvent& ev) { Publish(ev); return true; });
-            dispatcher.Dispatch<UISelectionChangedEvent>([this](UISelectionChangedEvent& ev) { Publish(ev); return true; });
-            dispatcher.Dispatch<CommandHistoryChangedEvent>([this](CommandHistoryChangedEvent& ev) { Publish(ev); return true; });
+            auto publishIfObserved = [this](auto& ev) {
+                using EventType = std::decay_t<decltype(ev)>;
+                std::lock_guard<std::recursive_mutex> lock(m_DispatchMutex);
+                auto sink = m_Dispatcher.sink<EventType>();
+                if (sink.empty()) return false;
+                Publish(ev);
+                return true;
+            };
+            dispatcher.Dispatch<WindowCloseEvent>(publishIfObserved);
+            dispatcher.Dispatch<WindowResizeEvent>(publishIfObserved);
+            dispatcher.Dispatch<WindowDropEvent>(publishIfObserved);
+            dispatcher.Dispatch<KeyPressedEvent>(publishIfObserved);
+            dispatcher.Dispatch<KeyReleasedEvent>(publishIfObserved);
+            dispatcher.Dispatch<KeyTypedEvent>(publishIfObserved);
+            dispatcher.Dispatch<MouseMovedEvent>(publishIfObserved);
+            dispatcher.Dispatch<MouseButtonPressedEvent>(publishIfObserved);
+            dispatcher.Dispatch<MouseButtonReleasedEvent>(publishIfObserved);
+            dispatcher.Dispatch<MouseScrolledEvent>(publishIfObserved);
+            dispatcher.Dispatch<UIWidgetEvent>(publishIfObserved);
+            dispatcher.Dispatch<UIValueChangedEvent>(publishIfObserved);
+            dispatcher.Dispatch<UISelectionChangedEvent>(publishIfObserved);
+            dispatcher.Dispatch<CommandHistoryChangedEvent>(publishIfObserved);
         }
 
         // Dispatches all queued events in priority and stable FIFO order. Safe to call from any thread.
@@ -134,6 +142,12 @@ namespace Engivix {
         }
 
         entt::dispatcher& GetDispatcher() { return m_Dispatcher; }
+
+        template<typename F>
+        decltype(auto) WithDispatcher(F&& callback) {
+            std::lock_guard<std::recursive_mutex> lock(m_DispatchMutex);
+            return std::forward<F>(callback)(m_Dispatcher);
+        }
 
     private:
         entt::dispatcher m_Dispatcher;

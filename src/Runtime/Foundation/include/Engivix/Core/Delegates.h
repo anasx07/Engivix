@@ -5,6 +5,7 @@
 #include <memory>
 #include <cstdint>
 #include <utility>
+#include "Ref.h"
 
 namespace Engivix {
 
@@ -153,7 +154,12 @@ namespace Engivix {
         [[nodiscard]] size_t Size() const { return m_Bindings.size(); }
 
         void Clear() {
-            m_Bindings.clear();
+            if (m_BroadcastDepth != 0) {
+                for (auto& binding : m_Bindings) binding.Active = false;
+                m_PendingCompact = true;
+            } else {
+                m_Bindings.clear();
+            }
         }
 
         // 1. Static Function
@@ -228,6 +234,25 @@ namespace Engivix {
             return handle;
         }
 
+        template<typename UserClass>
+        DelegateHandle AddRef(const Ref<UserClass>& object, void(UserClass::*func)(Args...)) {
+            DelegateHandle handle{ m_NextId++ };
+            m_Bindings.push_back({handle.Id, object.GetPtr(), nullptr,
+                [object, func](Args... args) { (object.GetPtr()->*func)(std::forward<Args>(args)...); }, true});
+            return handle;
+        }
+
+        template<typename UserClass>
+        DelegateHandle AddWeak(const WeakRef<UserClass>& object, void(UserClass::*func)(Args...)) {
+            DelegateHandle handle{ m_NextId++ };
+            m_Bindings.push_back({handle.Id, nullptr,
+                [object]() { return !object.IsExpired(); },
+                [object, func](Args... args) {
+                    if (auto locked = object.Lock()) (locked.GetPtr()->*func)(std::forward<Args>(args)...);
+                }, true});
+            return handle;
+        }
+
         // 4. Lambda / Functor
         template<typename Lambda>
         DelegateHandle AddLambda(Lambda&& lambda) {
@@ -253,6 +278,16 @@ namespace Engivix {
         // Removal
         bool Remove(DelegateHandle handle) {
             if (!handle) return false;
+            if (m_BroadcastDepth != 0) {
+                for (auto& binding : m_Bindings) {
+                    if (binding.Id == handle.Id && binding.Active) {
+                        binding.Active = false;
+                        m_PendingCompact = true;
+                        return true;
+                    }
+                }
+                return false;
+            }
             auto it = std::remove_if(m_Bindings.begin(), m_Bindings.end(), [handle](const Binding& b) {
                 return b.Id == handle.Id;
             });
@@ -270,6 +305,13 @@ namespace Engivix {
         // Remove all listeners bound to a specific receiver object
         void RemoveAll(const void* objectPtr) {
             if (!objectPtr) return;
+            if (m_BroadcastDepth != 0) {
+                for (auto& binding : m_Bindings) {
+                    if (binding.ReceiverPtr == objectPtr) binding.Active = false;
+                }
+                m_PendingCompact = true;
+                return;
+            }
             m_Bindings.erase(std::remove_if(m_Bindings.begin(), m_Bindings.end(), [objectPtr](const Binding& b) {
                 return b.ReceiverPtr == objectPtr;
             }), m_Bindings.end());
@@ -277,23 +319,22 @@ namespace Engivix {
 
         // Invocation (Safe snapshot copy prevents re-entrancy iterator corruption)
         void Broadcast(Args... args) {
-            // Prune expired weak references first
-            m_Bindings.erase(std::remove_if(m_Bindings.begin(), m_Bindings.end(), [](const Binding& b) {
-                return b.IsAliveCheck && !b.IsAliveCheck();
-            }), m_Bindings.end());
-
-            if (m_Bindings.empty()) return;
-
-            // Copy bindings to safely tolerate modification inside callbacks
-            std::vector<Binding> invocationList = m_Bindings;
-            for (const auto& binding : invocationList) {
-                // Verify the binding wasn't removed mid-loop
-                auto stillPresent = std::find_if(m_Bindings.begin(), m_Bindings.end(), [&](const Binding& b) {
-                    return b.Id == binding.Id;
-                });
-                if (stillPresent != m_Bindings.end() && binding.Callback) {
-                    binding.Callback(args...);
+            ++m_BroadcastDepth;
+            const size_t invocationCount = m_Bindings.size();
+            for (size_t i = 0; i < invocationCount; ++i) {
+                if (!m_Bindings[i].Active) continue;
+                if (m_Bindings[i].IsAliveCheck && !m_Bindings[i].IsAliveCheck()) {
+                    m_Bindings[i].Active = false;
+                    m_PendingCompact = true;
+                    continue;
                 }
+                auto callback = m_Bindings[i].Callback;
+                if (callback) callback(args...);
+            }
+            if (--m_BroadcastDepth == 0 && m_PendingCompact) {
+                m_Bindings.erase(std::remove_if(m_Bindings.begin(), m_Bindings.end(),
+                    [](const Binding& binding) { return !binding.Active; }), m_Bindings.end());
+                m_PendingCompact = false;
             }
         }
 
@@ -303,10 +344,13 @@ namespace Engivix {
             const void* ReceiverPtr = nullptr;
             std::function<bool()> IsAliveCheck;
             std::function<void(Args...)> Callback;
+            bool Active = true;
         };
 
         std::vector<Binding> m_Bindings;
         uint64_t m_NextId = 1;
+        size_t m_BroadcastDepth = 0;
+        bool m_PendingCompact = false;
     };
 
     // Backwards compatibility alias

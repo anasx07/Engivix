@@ -284,44 +284,6 @@ namespace Engivix {
         auto window = static_cast<GLFWwindow*>(im.GetWindow().GetNativeWindow());
         if (window && !IsApplicationWindowFocused(window)) return false;
 
-#ifdef _WIN32
-        int vk = 0;
-        int key = static_cast<int>(keycode);
-        if (key >= 'A' && key <= 'Z') {
-            vk = key;
-        } else if (key >= '0' && key <= '9') {
-            vk = key;
-        } else {
-            switch (keycode) {
-                case KeyCode::LeftShift:    vk = VK_SHIFT; break;
-                case KeyCode::RightShift:   vk = VK_SHIFT; break;
-                case KeyCode::LeftControl:  vk = VK_CONTROL; break;
-                case KeyCode::RightControl: vk = VK_CONTROL; break;
-                case KeyCode::LeftAlt:      vk = VK_MENU; break;
-                case KeyCode::RightAlt:     vk = VK_MENU; break;
-                case KeyCode::Space:        vk = VK_SPACE; break;
-                case KeyCode::Escape:       vk = VK_ESCAPE; break;
-                case KeyCode::Enter:        vk = VK_RETURN; break;
-                case KeyCode::Backspace:    vk = VK_BACK; break;
-                case KeyCode::Tab:          vk = VK_TAB; break;
-                case KeyCode::Left:         vk = VK_LEFT; break;
-                case KeyCode::Right:        vk = VK_RIGHT; break;
-                case KeyCode::Up:           vk = VK_UP; break;
-                case KeyCode::Down:         vk = VK_DOWN; break;
-                case KeyCode::Delete:       vk = VK_DELETE; break;
-                default: break;
-            }
-        }
-
-        if (vk != 0) {
-            if (window) {
-                if (!IsApplicationWindowFocused(window)) return false;
-                bool pressed = (GetAsyncKeyState(vk) & 0x8000) != 0;
-                return pressed;
-            }
-        }
-#endif
-
         return im.GetState().IsKeyPressed(keycode);
     }
 

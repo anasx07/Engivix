@@ -49,9 +49,7 @@ struct GamepadState {
 
 struct InputState {
     std::unordered_map<KeyCode, bool> Keys;
-    std::unordered_map<KeyCode, bool> PrevKeys;
     std::unordered_map<KeyCode, bool> MouseButtons;
-    std::unordered_map<KeyCode, bool> PrevMouseButtons;
     glm::vec2 MousePos{0.0f};
     glm::vec2 LastMousePos{0.0f};
     glm::vec2 MouseDelta{0.0f};
@@ -88,8 +86,6 @@ struct InputState {
         JustPressedMouseButtons.clear();
         JustReleasedMouseButtons.clear();
 
-        PrevKeys = Keys;
-        PrevMouseButtons = MouseButtons;
         LastMousePos = MousePos;
         MouseDelta = {0.0f, 0.0f};
         ScrollDelta = 0.0f;
@@ -128,7 +124,7 @@ struct InputState {
     }
 
     void SetScrollDelta(float delta) {
-        ScrollDelta = delta;
+        ScrollDelta += delta;
     }
 
     bool IsKeyPressed(KeyCode key) const {

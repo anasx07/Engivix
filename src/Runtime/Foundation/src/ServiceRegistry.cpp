@@ -1,6 +1,7 @@
 #include "Engivix/Core/Service.h"
 #include "Engivix/Core/Log.h"
 #include <unordered_map>
+#include <array>
 #include <mutex>
 #include <vector>
 
@@ -8,7 +9,8 @@ namespace Engivix {
 
 namespace {
     std::unordered_map<std::string, int> s_TypeNameToIdMap;
-    std::vector<void*> s_Instances;
+    constexpr size_t kMaxServiceTypes = 4096;
+    std::array<std::atomic<void*>, kMaxServiceTypes> s_Instances{};
     std::recursive_mutex s_RegistryMutex;
 }
 
@@ -19,9 +21,12 @@ int ServiceRegistry::RegisterType(const char* typeName)
     if (it != s_TypeNameToIdMap.end()) {
         return it->second;
     }
-    int newId = static_cast<int>(s_Instances.size());
+    if (s_TypeNameToIdMap.size() >= kMaxServiceTypes) {
+        ENG_CORE_ERROR("ServiceRegistry: service type limit ({}) exceeded", kMaxServiceTypes);
+        return -1;
+    }
+    int newId = static_cast<int>(s_TypeNameToIdMap.size());
     s_TypeNameToIdMap[typeName] = newId;
-    s_Instances.push_back(nullptr);
     return newId;
 }
 
@@ -29,15 +34,14 @@ void ServiceRegistry::SetInstance(int typeId, void* instance)
 {
     std::lock_guard lock(s_RegistryMutex);
     if (typeId >= 0 && typeId < static_cast<int>(s_Instances.size())) {
-        s_Instances[typeId] = instance;
+        s_Instances[static_cast<size_t>(typeId)].store(instance, std::memory_order_release);
     }
 }
 
 void* ServiceRegistry::GetInstance(int typeId)
 {
-    std::lock_guard lock(s_RegistryMutex);
-    if (typeId >= 0 && typeId < static_cast<int>(s_Instances.size())) {
-        return s_Instances[typeId];
+    if (typeId >= 0 && typeId < static_cast<int>(kMaxServiceTypes)) {
+        return s_Instances[static_cast<size_t>(typeId)].load(std::memory_order_acquire);
     }
     return nullptr;
 }
