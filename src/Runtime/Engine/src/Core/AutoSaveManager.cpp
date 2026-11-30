@@ -1,6 +1,5 @@
 #include "Engivix/Core/AutoSaveManager.h"
 #include "Engivix/Core/Log.h"
-#include "Engivix/Core/CrashHandler.h"
 #include "Engivix/Core/SceneManager.h"
 #include "Engivix/Scene/Scene.h"
 #include "Engivix/Scene/SceneSerializer.h"
@@ -39,9 +38,6 @@ namespace Engivix {
         std::error_code ec;
         std::filesystem::create_directories(m_AutosaveDir, ec);
 
-        // Register crash signal callback with CrashHandler
-        CrashHandler::SetEmergencyCrashCallback(&AutoSaveManager::OnEmergencyCrashSignal);
-
         // Check if an unexpected shutdown occurred in a previous run
         CheckForRecoverySession();
 
@@ -53,8 +49,6 @@ namespace Engivix {
     }
 
     void AutoSaveManager::Shutdown() {
-        CrashHandler::SetEmergencyCrashCallback(nullptr);
-
         if (!m_LockFilePath.empty() && !m_ProjectDir.empty()) {
             std::error_code ec;
             if (std::filesystem::exists(std::filesystem::path(m_LockFilePath).parent_path(), ec)) {
@@ -142,10 +136,6 @@ namespace Engivix {
         }
 
         return false;
-    }
-
-    void AutoSaveManager::OnEmergencyCrashSignal() {
-        AutoSaveManager::Get().PerformEmergencyCrashSave();
     }
 
     void AutoSaveManager::PerformEmergencyCrashSave() {

@@ -91,12 +91,26 @@ namespace Engivix {
                                           TaskPriority priority = TaskPriority::Normal,
                                           std::vector<TaskId> dependencies = {}) {
             auto promise = std::make_shared<std::promise<T>>();
+            auto promiseCompleted = std::make_shared<std::atomic<bool>>(false);
             auto future = promise->get_future();
-            TaskId id = Enqueue([promise, work = std::move(work)]() {
+            auto setBrokenPromise = [promise, promiseCompleted]() {
+                bool expected = false;
+                if (promiseCompleted->compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+                    promise->set_exception(std::make_exception_ptr(std::future_error(std::future_errc::broken_promise)));
+                }
+            };
+            TaskId id = Enqueue([promise, promiseCompleted, work = std::move(work)]() {
                 try {
-                    promise->set_value(work());
+                    T value = work();
+                    bool expected = false;
+                    if (promiseCompleted->compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+                        promise->set_value(std::move(value));
+                    }
                 } catch (...) {
-                    promise->set_exception(std::current_exception());
+                    bool expected = false;
+                    if (promiseCompleted->compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+                        promise->set_exception(std::current_exception());
+                    }
                 }
             }, priority, nullptr, std::move(dependencies));
 
@@ -108,16 +122,14 @@ namespace Engivix {
                     if (stateIt != m_taskStates.end() && stateIt->second) {
                         uint8_t s = stateIt->second->load(std::memory_order_acquire) & 0x03;
                         if (s == 0) {
-                            m_cancelCallbacks[id] = [promise]() {
-                                promise->set_exception(std::make_exception_ptr(std::future_error(std::future_errc::broken_promise)));
-                            };
+                            m_cancelCallbacks[id] = setBrokenPromise;
                         } else if (s == 3) {
                             alreadyAborted = true;
                         }
                     }
                 }
                 if (alreadyAborted) {
-                    promise->set_exception(std::make_exception_ptr(std::future_error(std::future_errc::broken_promise)));
+                    setBrokenPromise();
                 }
             }
             return future;
@@ -134,12 +146,26 @@ namespace Engivix {
                                                   TaskPriority priority = TaskPriority::Normal,
                                                   std::vector<TaskId> dependencies = {}) {
             auto promise = std::make_shared<std::promise<T>>();
+            auto promiseCompleted = std::make_shared<std::atomic<bool>>(false);
             auto future = promise->get_future();
-            TaskId id = EnqueueFrameTask([promise, work = std::move(work)]() {
+            auto setBrokenPromise = [promise, promiseCompleted]() {
+                bool expected = false;
+                if (promiseCompleted->compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+                    promise->set_exception(std::make_exception_ptr(std::future_error(std::future_errc::broken_promise)));
+                }
+            };
+            TaskId id = EnqueueFrameTask([promise, promiseCompleted, work = std::move(work)]() {
                 try {
-                    promise->set_value(work());
+                    T value = work();
+                    bool expected = false;
+                    if (promiseCompleted->compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+                        promise->set_value(std::move(value));
+                    }
                 } catch (...) {
-                    promise->set_exception(std::current_exception());
+                    bool expected = false;
+                    if (promiseCompleted->compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+                        promise->set_exception(std::current_exception());
+                    }
                 }
             }, priority, nullptr, std::move(dependencies));
 
@@ -151,16 +177,14 @@ namespace Engivix {
                     if (stateIt != m_taskStates.end() && stateIt->second) {
                         uint8_t s = stateIt->second->load(std::memory_order_acquire) & 0x03;
                         if (s == 0) {
-                            m_cancelCallbacks[id] = [promise]() {
-                                promise->set_exception(std::make_exception_ptr(std::future_error(std::future_errc::broken_promise)));
-                            };
+                            m_cancelCallbacks[id] = setBrokenPromise;
                         } else if (s == 3) {
                             alreadyAborted = true;
                         }
                     }
                 }
                 if (alreadyAborted) {
-                    promise->set_exception(std::make_exception_ptr(std::future_error(std::future_errc::broken_promise)));
+                    setBrokenPromise();
                 }
             }
             return future;
@@ -201,15 +225,28 @@ namespace Engivix {
             static constexpr int64_t Capacity = 16384;
             std::unique_ptr<Task[]> m_taskStorage;
             std::unique_ptr<std::atomic<bool>[]> m_hasTask;
+            std::unique_ptr<std::atomic_flag[]> m_slotLocks;
             std::atomic<int64_t> m_top{0};
             std::atomic<int64_t> m_bottom{0};
 
             WorkerQueue()
                 : m_taskStorage(std::make_unique<Task[]>(Capacity)),
-                  m_hasTask(std::make_unique<std::atomic<bool>[]>(Capacity)) {
+                  m_hasTask(std::make_unique<std::atomic<bool>[]>(Capacity)),
+                  m_slotLocks(std::make_unique<std::atomic_flag[]>(Capacity)) {
                 for (int64_t i = 0; i < Capacity; ++i) {
                     m_hasTask[i].store(false, std::memory_order_relaxed);
+                    m_slotLocks[i].clear(std::memory_order_relaxed);
                 }
+            }
+
+            void LockSlot(int64_t slot) {
+                while (m_slotLocks[slot].test_and_set(std::memory_order_acquire)) {
+                    std::this_thread::yield();
+                }
+            }
+
+            void UnlockSlot(int64_t slot) {
+                m_slotLocks[slot].clear(std::memory_order_release);
             }
 
             ~WorkerQueue() {
@@ -228,9 +265,15 @@ namespace Engivix {
                     return false;
                 }
                 int64_t slot = b % Capacity;
+                LockSlot(slot);
+                if (m_hasTask[slot].load(std::memory_order_acquire)) {
+                    UnlockSlot(slot);
+                    return false;
+                }
                 m_taskStorage[slot] = std::move(task);
                 m_hasTask[slot].store(true, std::memory_order_release);
                 m_bottom.store(b + 1, std::memory_order_release);
+                UnlockSlot(slot);
                 return true;
             }
 
@@ -241,9 +284,15 @@ namespace Engivix {
                     return false;
                 }
                 int64_t slot = b % Capacity;
+                LockSlot(slot);
+                if (m_hasTask[slot].load(std::memory_order_acquire)) {
+                    UnlockSlot(slot);
+                    return false;
+                }
                 m_taskStorage[slot] = task;
                 m_hasTask[slot].store(true, std::memory_order_release);
                 m_bottom.store(b + 1, std::memory_order_release);
+                UnlockSlot(slot);
                 return true;
             }
 
@@ -266,12 +315,15 @@ namespace Engivix {
                     }
                     
                     int64_t slot = b % Capacity;
+                    LockSlot(slot);
                     bool expected = true;
                     if (m_hasTask[slot].compare_exchange_strong(expected, false, std::memory_order_seq_cst)) {
                         outTask = std::move(m_taskStorage[slot]);
                         m_taskStorage[slot] = Task{};
+                        UnlockSlot(slot);
                         return true;
                     }
+                    UnlockSlot(slot);
                     if (!isLast) {
                         m_bottom.store(b + 1, std::memory_order_relaxed);
                     }
@@ -292,13 +344,15 @@ namespace Engivix {
                                                        std::memory_order_seq_cst,
                                                        std::memory_order_relaxed)) {
                         int64_t slot = t % Capacity;
+                        LockSlot(slot);
                         bool expected = true;
-                        while (!m_hasTask[slot].compare_exchange_weak(expected, false, std::memory_order_seq_cst, std::memory_order_relaxed)) {
-                            expected = true;
-                            std::this_thread::yield();
+                        if (!m_hasTask[slot].compare_exchange_strong(expected, false, std::memory_order_seq_cst, std::memory_order_relaxed)) {
+                            UnlockSlot(slot);
+                            return false;
                         }
                         outTask = std::move(m_taskStorage[slot]);
                         m_taskStorage[slot] = Task{};
+                        UnlockSlot(slot);
                         return true;
                     }
                 }

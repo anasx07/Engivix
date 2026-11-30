@@ -270,7 +270,26 @@ namespace Engivix {
                 return;
             } else if constexpr (std::is_same_v<T, RelationshipComponent>) {
                 if (runtimeEntity.HasComponent<RelationshipComponent>()) {
-                    editorEntity.AddOrReplaceComponent<RelationshipComponent>(runtimeEntity.GetComponent<RelationshipComponent>());
+                    RelationshipComponent relationship = runtimeEntity.GetComponent<RelationshipComponent>();
+                    const auto& runtimeRegistry = m_ActiveScene->GetRegistry();
+                    auto remapRuntimeHandle = [&](entt::entity runtimeHandle) -> entt::entity {
+                        if (runtimeHandle == entt::null || !runtimeRegistry.valid(runtimeHandle) ||
+                            !runtimeRegistry.all_of<IDComponent>(runtimeHandle)) {
+                            return entt::null;
+                        }
+
+                        const UUID relatedUUID = runtimeRegistry.get<IDComponent>(runtimeHandle).ID;
+                        if (static_cast<uint64_t>(relatedUUID) == 0) return entt::null;
+
+                        Entity editorRelatedEntity = m_EditorScene->FindEntityByUUID(relatedUUID);
+                        return editorRelatedEntity ? editorRelatedEntity.GetHandle() : entt::null;
+                    };
+
+                    relationship.Parent = remapRuntimeHandle(relationship.Parent);
+                    relationship.FirstChild = remapRuntimeHandle(relationship.FirstChild);
+                    relationship.PrevSibling = remapRuntimeHandle(relationship.PrevSibling);
+                    relationship.NextSibling = remapRuntimeHandle(relationship.NextSibling);
+                    editorEntity.AddOrReplaceComponent<RelationshipComponent>(relationship);
                 }
             } else if constexpr (std::is_same_v<T, NativeScriptComponent>) {
                 if (runtimeEntity.HasComponent<NativeScriptComponent>()) {
@@ -403,7 +422,7 @@ namespace Engivix {
         ENG_CORE_INFO("SceneManager: Cleared scene stack.");
     }
 
-    const std::vector<SceneStackEntry>& SceneManager::GetSceneStack() const {
+    std::vector<SceneStackEntry> SceneManager::GetSceneStack() const {
         std::lock_guard lock(m_Mutex);
         return m_SceneStack;
     }

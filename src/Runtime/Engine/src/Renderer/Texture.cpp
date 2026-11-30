@@ -7,13 +7,73 @@
 #include "Engivix/Core/VFS.h"
 #include <cmath>
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <filesystem>
 #include <nlohmann/json.hpp>
+#define STB_IMAGE_RESIZE_IMPLEMENTATION
+#include <stb_image_resize2.h>
 
 namespace Engivix {
 
     namespace {
+        uint32_t GetMaxResolutionFromMeta(const std::string& path) {
+            if (path.empty()) return 0;
+            const std::string metaPath = path + ".meta";
+            nlohmann::json meta;
+            std::error_code ec;
+            if (std::filesystem::exists(metaPath, ec)) {
+                try {
+                    std::ifstream file(metaPath);
+                    if (file.is_open()) file >> meta;
+                } catch (...) { return 0; }
+            } else if (VFS::Exists(metaPath)) {
+                try {
+                    auto bytes = VFS::ReadFile(metaPath);
+                    if (!bytes.empty()) meta = nlohmann::json::parse(bytes.begin(), bytes.end());
+                } catch (...) { return 0; }
+            }
+            if (meta.contains("MaxResolution") && meta["MaxResolution"].is_number_unsigned()) {
+                return meta["MaxResolution"].get<uint32_t>();
+            }
+            if (meta.contains("MaxResolution") && meta["MaxResolution"].is_number_integer()) {
+                const auto value = meta["MaxResolution"].get<int64_t>();
+                return value > 0 ? static_cast<uint32_t>(value) : 0;
+            }
+            return 0;
+        }
+
+        stbi_uc* ResizePixelsToMaxDimension(stbi_uc* sourcePixels, int& width, int& height,
+                                            int channels, uint32_t maxDimension) {
+            if (!sourcePixels || width <= 0 || height <= 0 || (channels != 3 && channels != 4) ||
+                maxDimension == 0 || (static_cast<uint32_t>(width) <= maxDimension &&
+                                     static_cast<uint32_t>(height) <= maxDimension)) {
+                return sourcePixels;
+            }
+            const double scale = static_cast<double>(maxDimension) / static_cast<double>(std::max(width, height));
+            const int resizedWidth = std::max(1, static_cast<int>(std::lround(width * scale)));
+            const int resizedHeight = std::max(1, static_cast<int>(std::lround(height * scale)));
+            const size_t byteCount = static_cast<size_t>(resizedWidth) * resizedHeight * channels;
+            std::vector<stbi_uc> resized(static_cast<size_t>(byteCount));
+            const stbir_pixel_layout layout = channels == 4 ? STBIR_RGBA : STBIR_RGB;
+            if (!stbir_resize_uint8_srgb(sourcePixels, width, height, 0, resized.data(), resizedWidth,
+                                         resizedHeight, 0, layout)) {
+                stbi_image_free(sourcePixels);
+                return nullptr;
+            }
+            auto* result = static_cast<stbi_uc*>(std::malloc(byteCount));
+            if (!result) {
+                stbi_image_free(sourcePixels);
+                return nullptr;
+            }
+            std::memcpy(result, resized.data(), byteCount);
+            stbi_image_free(sourcePixels);
+            width = resizedWidth;
+            height = resizedHeight;
+            return result;
+        }
+
         bool IsPixelArtOrUIPath(const std::string& path) {
             if (path.empty()) return false;
 
@@ -115,6 +175,16 @@ namespace Engivix {
             if (!data) {
                 ENG_CORE_ERROR("Failed to load image asynchronously! Path: {0}", path);
                 return;
+            }
+
+            const uint32_t maxResolution = GetMaxResolutionFromMeta(path);
+            if (maxResolution > 0 && (static_cast<uint32_t>(width) > maxResolution ||
+                                      static_cast<uint32_t>(height) > maxResolution)) {
+                data = ResizePixelsToMaxDimension(data, width, height, channels, maxResolution);
+                if (!data) {
+                    ENG_CORE_ERROR("Failed to resize texture '{}' to max resolution {}", path, maxResolution);
+                    return;
+                }
             }
 
             if (channels != 3 && channels != 4) {
@@ -305,6 +375,72 @@ namespace Engivix {
         {
             GraphicsAPI::GenerateTextureMipmap(m_RendererID);
         }
+    }
+
+    bool Texture2D::ResizeToMaxDimension(uint32_t maxDimension)
+    {
+        if (maxDimension == 0 || m_Path.empty() || !m_IsLoaded || !m_RendererID || !GraphicsAPI::GetImpl()) {
+            return false;
+        }
+        if (m_Width <= maxDimension && m_Height <= maxDimension) {
+            return true;
+        }
+
+        int sourceWidth = 0;
+        int sourceHeight = 0;
+        int channels = 0;
+        stbi_uc* sourcePixels = LoadStbiPixelsFromPathOrVFS(m_Path, sourceWidth, sourceHeight, channels);
+        if (!sourcePixels || sourceWidth <= 0 || sourceHeight <= 0 || (channels != 3 && channels != 4)) {
+            if (sourcePixels) stbi_image_free(sourcePixels);
+            ENG_CORE_ERROR("Texture2D::ResizeToMaxDimension: Failed to load source pixels for '{}'", m_Path);
+            return false;
+        }
+
+        stbi_uc* resizedSource = ResizePixelsToMaxDimension(sourcePixels, sourceWidth, sourceHeight, channels, maxDimension);
+        if (!resizedSource) {
+            ENG_CORE_ERROR("Texture2D::ResizeToMaxDimension: Failed to resize '{}'", m_Path);
+            return false;
+        }
+
+        // Match the vertical flip performed by the normal asynchronous texture loader.
+        const int rowSize = sourceWidth * channels;
+        for (int y = 0; y < sourceHeight / 2; ++y) {
+            stbi_uc* row1 = resizedSource + y * rowSize;
+            stbi_uc* row2 = resizedSource + (sourceHeight - 1 - y) * rowSize;
+            for (int x = 0; x < rowSize; ++x) std::swap(row1[x], row2[x]);
+        }
+
+        const uint32_t resizedWidth = static_cast<uint32_t>(sourceWidth);
+        const uint32_t resizedHeight = static_cast<uint32_t>(sourceHeight);
+        const GLenum resizedDataFormat = channels == 4 ? GraphicsAPI::RGBA : GraphicsAPI::RGB;
+        const GLenum resizedInternalFormat = channels == 4 ? GraphicsAPI::CompressedRGBA : GraphicsAPI::CompressedRGB;
+        const uint32_t resizedMipLevels = static_cast<uint32_t>(
+            std::floor(std::log2(std::max(resizedWidth, resizedHeight)))) + 1;
+
+        GLuint resizedTexture = 0;
+        GraphicsAPI::CreateTextures(GraphicsAPI::Texture2D, 1, &resizedTexture);
+        if (!resizedTexture) return false;
+        GraphicsAPI::TextureStorage2D(resizedTexture, resizedMipLevels, resizedInternalFormat,
+            static_cast<GLsizei>(resizedWidth), static_cast<GLsizei>(resizedHeight));
+        GraphicsAPI::TextureParameteri(resizedTexture, GraphicsAPI::TextureMinFilter,
+            resizedMipLevels > 1 ? GL_LINEAR_MIPMAP_LINEAR : GraphicsAPI::Linear);
+        GraphicsAPI::TextureParameteri(resizedTexture, GraphicsAPI::TextureMagFilter, GraphicsAPI::Linear);
+        GraphicsAPI::TextureParameteri(resizedTexture, GraphicsAPI::TextureWrapS, GraphicsAPI::Repeat);
+        GraphicsAPI::TextureParameteri(resizedTexture, GraphicsAPI::TextureWrapT, GraphicsAPI::Repeat);
+        GraphicsAPI::TextureSubImage2D(resizedTexture, 0, 0, 0,
+            static_cast<GLsizei>(resizedWidth), static_cast<GLsizei>(resizedHeight),
+            resizedDataFormat, GraphicsAPI::UnsignedByte, resizedSource);
+        if (resizedMipLevels > 1) GraphicsAPI::GenerateTextureMipmap(resizedTexture);
+        stbi_image_free(resizedSource);
+
+        GraphicsAPI::DeleteTextures(1, &m_RendererID);
+        m_RendererID = resizedTexture;
+        m_Width = resizedWidth;
+        m_Height = resizedHeight;
+        m_MipLevels = resizedMipLevels;
+        m_InternalFormat = resizedInternalFormat;
+        m_DataFormat = resizedDataFormat;
+        return true;
     }
 
     uint64_t Texture2D::GetBindlessHandle() const {

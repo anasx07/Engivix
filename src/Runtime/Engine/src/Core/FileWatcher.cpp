@@ -3,6 +3,8 @@
 #include "Engivix/Core/TaskScheduler.h"
 #include <filesystem>
 #include <algorithm>
+#include <chrono>
+#include <unordered_map>
 
 #if defined(_WIN32)
     #ifndef WIN32_LEAN_AND_MEAN
@@ -60,29 +62,57 @@ namespace Engivix {
     }
 
     void FileWatcher::Start() {
-        if (m_Running) return;
+        std::lock_guard<std::mutex> lifecycleLock(m_LifecycleMutex);
+        if (m_Running.load()) return;
+
+        // A previous watcher may have exited after an I/O error without Stop()
+        // being called. Reap it before assigning a new std::thread.
+        if (m_Thread.joinable()) {
+            if (m_Thread.get_id() == std::this_thread::get_id()) return;
+            m_Thread.join();
+        }
+
+#if defined(_WIN32)
+        // The shutdown event is manual-reset and remains signaled after Stop().
+        if (m_ShutdownEvent) ResetEvent((HANDLE)m_ShutdownEvent);
+        if (m_OverlappedEvent) ResetEvent((HANDLE)m_OverlappedEvent);
+#endif
+
         m_Running = true;
         m_Thread = std::thread(&FileWatcher::RunWatcher, this);
         ENG_CORE_INFO("FileWatcher started on: {0}", m_DirectoryPath);
     }
 
     void FileWatcher::Stop() {
-        if (!m_Running) return;
-        m_Running = false;
+        std::lock_guard<std::mutex> lifecycleLock(m_LifecycleMutex);
+        const bool wasRunning = m_Running.exchange(false);
 
 #if defined(_WIN32)
-        if (m_ShutdownEvent) {
+        if (wasRunning && m_ShutdownEvent) {
             SetEvent((HANDLE)m_ShutdownEvent);
         }
 #endif
+        m_StopCondition.notify_all();
 
         if (m_Thread.joinable()) {
+            if (m_Thread.get_id() == std::this_thread::get_id()) return;
             m_Thread.join();
         }
-        ENG_CORE_INFO("FileWatcher stopped on: {0}", m_DirectoryPath);
+        if (wasRunning) ENG_CORE_INFO("FileWatcher stopped on: {0}", m_DirectoryPath);
     }
 
     void FileWatcher::RunWatcher() {
+        auto dispatchChange = [this](const std::string& fullPath, const std::string& action) {
+            if (!m_Callback) return;
+            if (Service<TaskScheduler>::IsRegistered()) {
+                TaskScheduler::Get().EnqueueMainThread([cb = m_Callback, fullPath, action]() {
+                    cb(fullPath, action);
+                });
+            } else {
+                m_Callback(fullPath, action);
+            }
+        };
+
 #if defined(_WIN32)
         std::wstring dirWide = Utf8ToWide(m_DirectoryPath);
         HANDLE hDir = CreateFileW(
@@ -160,15 +190,7 @@ namespace Engivix {
                                     break;
                             }
 
-                            if (!actionStr.empty() && m_Callback) {
-                                if (Service<TaskScheduler>::IsRegistered()) {
-                                    TaskScheduler::Get().EnqueueMainThread([cb = m_Callback, fullPath, actionStr]() {
-                                        cb(fullPath, actionStr);
-                                    });
-                                } else {
-                                    m_Callback(fullPath, actionStr);
-                                }
-                            }
+                            if (!actionStr.empty()) dispatchChange(fullPath, actionStr);
                         }
 
                         if (pNotify->NextEntryOffset == 0) break;
@@ -186,11 +208,74 @@ namespace Engivix {
 
         CloseHandle(hDir);
 #else
-        // Non-Windows platform fallback (no-op or simple loop)
+        struct FileState {
+            std::filesystem::file_time_type LastWriteTime{};
+            std::uintmax_t Size = 0;
+        };
+        using FileSnapshot = std::unordered_map<std::string, FileState>;
+
+        auto captureSnapshot = [this]() {
+            FileSnapshot snapshot;
+            std::error_code error;
+            if (!std::filesystem::is_directory(m_DirectoryPath, error)) return snapshot;
+
+            const auto options = std::filesystem::directory_options::skip_permission_denied;
+            std::filesystem::recursive_directory_iterator it(m_DirectoryPath, options, error);
+            const std::filesystem::recursive_directory_iterator end;
+            for (; it != end; it.increment(error)) {
+                if (error) {
+                    error.clear();
+                    continue;
+                }
+
+                const auto entry = *it;
+                if (entry.is_regular_file(error)) {
+                    const std::string relativePath = std::filesystem::relative(entry.path(), m_DirectoryPath, error).generic_string();
+                    if (!error && !relativePath.empty() && !relativePath.starts_with(".") && !relativePath.contains(".tmp")) {
+                        FileState state;
+                        state.LastWriteTime = entry.last_write_time(error);
+                        if (error) error.clear();
+                        state.Size = entry.file_size(error);
+                        if (error) error.clear();
+                        snapshot.emplace(relativePath, state);
+                    }
+                }
+                if (error) error.clear();
+            }
+            return snapshot;
+        };
+
+        FileSnapshot previousSnapshot = captureSnapshot();
         while (m_Running) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            {
+                std::unique_lock<std::mutex> stopLock(m_StopMutex);
+                if (m_StopCondition.wait_for(stopLock, std::chrono::milliseconds(500), [this]() {
+                    return !m_Running.load();
+                })) break;
+            }
+
+            FileSnapshot currentSnapshot = captureSnapshot();
+            for (const auto& [relativePath, currentState] : currentSnapshot) {
+                const auto previous = previousSnapshot.find(relativePath);
+                const std::string fullPath = (std::filesystem::path(m_DirectoryPath) / relativePath).lexically_normal().string();
+                if (previous == previousSnapshot.end()) {
+                    dispatchChange(fullPath, "added");
+                } else if (previous->second.LastWriteTime != currentState.LastWriteTime ||
+                           previous->second.Size != currentState.Size) {
+                    dispatchChange(fullPath, "modified");
+                }
+            }
+            for (const auto& [relativePath, previousState] : previousSnapshot) {
+                (void)previousState;
+                if (!currentSnapshot.contains(relativePath)) {
+                    const std::string fullPath = (std::filesystem::path(m_DirectoryPath) / relativePath).lexically_normal().string();
+                    dispatchChange(fullPath, "removed");
+                }
+            }
+            previousSnapshot = std::move(currentSnapshot);
         }
 #endif
+        m_Running.store(false);
     }
 
 }

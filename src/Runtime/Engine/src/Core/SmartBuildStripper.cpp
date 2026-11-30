@@ -509,7 +509,7 @@ namespace Engivix {
             enqueueContentRefsFromFile(contentDir / currentRel);
         }
 
-        // 3.5. Retain cooked .dds companions for reachable source textures + sidecar .meta files
+        // 3.5. Retain cooked companions for reachable source assets + sidecar .meta files
         std::vector<std::string> reachableSnapshot(reachableRelativePaths.begin(), reachableRelativePaths.end());
         for (const auto& relStr : reachableSnapshot) {
             std::string lowerRel = ToLower(relStr);
@@ -519,6 +519,18 @@ namespace Engivix {
                 auto ddsIt = relativePathMap.find(ddsKey);
                 if (ddsIt != relativePathMap.end()) {
                     reachableRelativePaths.insert(NormalizePath(ddsIt->second.generic_string()));
+                }
+            }
+
+            // Mesh cooking writes the native EXMH payload as a sibling named <source>.cooked.
+            if (lowerRel.ends_with(".obj") || lowerRel.ends_with(".fbx") || lowerRel.ends_with(".gltf") ||
+                lowerRel.ends_with(".glb") || lowerRel.ends_with(".dae") || lowerRel.ends_with(".3ds") ||
+                lowerRel.ends_with(".ply") || lowerRel.ends_with(".stl") || lowerRel.ends_with(".x") ||
+                lowerRel.ends_with(".blend") || lowerRel.ends_with(".exmesh")) {
+                std::string cookedKey = ToLower(NormalizePath(relStr + ".cooked"));
+                auto cookedIt = relativePathMap.find(cookedKey);
+                if (cookedIt != relativePathMap.end()) {
+                    reachableRelativePaths.insert(NormalizePath(cookedIt->second.generic_string()));
                 }
             }
         }

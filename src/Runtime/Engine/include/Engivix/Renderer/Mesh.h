@@ -101,6 +101,7 @@ namespace Engivix {
         ~Mesh();
 
         static bool LoadFromFile(const std::string& filepath, std::vector<Vertex>& outVertices, std::vector<uint32_t>& outIndices, std::vector<Submesh>* outSubmeshes = nullptr);
+        static bool CookToFile(const std::string& sourcePath, const std::string& cookedPath);
         static bool SaveToExMesh(const std::string& filepath, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, const std::vector<Submesh>& submeshes);
         static bool LoadFromExMesh(const std::string& filepath, std::vector<Vertex>& outVertices, std::vector<uint32_t>& outIndices, std::vector<Submesh>* outSubmeshes = nullptr);
         static bool ExtractMaterialsFromFile(const std::string& filepath, std::vector<ExtractedMaterialInfo>& outMaterials, const std::string& embeddedTextureOutDir = "");

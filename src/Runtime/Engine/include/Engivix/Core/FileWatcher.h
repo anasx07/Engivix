@@ -4,6 +4,7 @@
 #include <functional>
 #include <thread>
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <vector>
 
@@ -30,6 +31,9 @@ namespace Engivix {
         ActionCallback m_Callback;
         std::thread m_Thread;
         std::atomic<bool> m_Running{false};
+        std::mutex m_LifecycleMutex;
+        std::mutex m_StopMutex;
+        std::condition_variable m_StopCondition;
 
 #if defined(_WIN32)
         void* m_ShutdownEvent = nullptr;

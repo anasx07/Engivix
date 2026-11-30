@@ -3,14 +3,14 @@
 
 namespace Engivix {
 
-    class IPlugin {
+    class IAppModule {
     public:
-        virtual ~IPlugin() = default;
+        virtual ~IAppModule() = default;
         virtual void Build(AppBuilder& app) = 0;
     };
 
     // Inline implementation of AddPlugin to resolve circular dependencies
-    inline AppBuilder& AppBuilder::AddPlugin(std::shared_ptr<IPlugin> plugin) {
+    inline AppBuilder& AppBuilder::AddPlugin(std::shared_ptr<IAppModule> plugin) {
         if (plugin) {
             m_Plugins.push_back(plugin);
             plugin->Build(*this);

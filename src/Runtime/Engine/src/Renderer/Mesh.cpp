@@ -27,6 +27,13 @@ namespace Engivix {
     static constexpr uint32_t kExMeshVersion = 1u;
     static_assert(std::is_trivially_copyable_v<Vertex>, "Vertex must remain trivially copyable for .exmesh binary serialization.");
 
+    static bool LoadMeshSourceFile(
+        const std::string& filepath,
+        std::vector<Vertex>& outVertices,
+        std::vector<uint32_t>& outIndices,
+        std::vector<Submesh>* outSubmeshes
+    );
+
     static std::string ToLowerExt(const std::string& s) {
         std::string out = s;
         std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -525,6 +532,68 @@ namespace Engivix {
         return out.good();
     }
 
+    bool Mesh::LoadFromFile(
+        const std::string& filepath,
+        std::vector<Vertex>& outVertices,
+        std::vector<uint32_t>& outIndices,
+        std::vector<Submesh>* outSubmeshes
+    ) {
+        if (ToLowerExt(std::filesystem::path(filepath).extension().string()) == ".exmesh") {
+            return LoadFromExMesh(filepath, outVertices, outIndices, outSubmeshes);
+        }
+
+        const std::string cookedPath = filepath + ".cooked";
+        const std::string cookedResolvedPath = ResolveMeshFilePath(cookedPath);
+        std::error_code ec;
+        const bool cookedOnDisk = std::filesystem::exists(cookedResolvedPath, ec);
+        if (cookedOnDisk || VFS::Exists(cookedPath)) {
+            bool cookedIsCurrent = true;
+            const std::string sourceResolvedPath = ResolveMeshFilePath(filepath);
+            ec.clear();
+            if (cookedOnDisk && std::filesystem::exists(sourceResolvedPath, ec)) {
+                const auto cookedTime = std::filesystem::last_write_time(cookedResolvedPath, ec);
+                if (!ec) {
+                    auto isNewerThanCook = [&cookedTime](const std::string& dependencyPath) {
+                        std::error_code dependencyError;
+                        if (!std::filesystem::exists(dependencyPath, dependencyError) || dependencyError) return false;
+                        const auto dependencyTime = std::filesystem::last_write_time(dependencyPath, dependencyError);
+                        return !dependencyError && dependencyTime > cookedTime;
+                    };
+                    cookedIsCurrent = !isNewerThanCook(sourceResolvedPath) &&
+                        !isNewerThanCook(sourceResolvedPath + ".meta");
+                }
+            }
+            if (cookedIsCurrent) {
+                std::vector<Vertex> cookedVertices;
+                std::vector<uint32_t> cookedIndices;
+                std::vector<Submesh> cookedSubmeshes;
+                if (LoadFromExMesh(cookedPath, cookedVertices, cookedIndices, &cookedSubmeshes)) {
+                    outVertices = std::move(cookedVertices);
+                    outIndices = std::move(cookedIndices);
+                    if (outSubmeshes) *outSubmeshes = std::move(cookedSubmeshes);
+                    return true;
+                }
+            }
+        }
+
+        return LoadMeshSourceFile(filepath, outVertices, outIndices, outSubmeshes);
+    }
+
+    bool Mesh::CookToFile(const std::string& sourcePath, const std::string& cookedPath) {
+        std::vector<Vertex> vertices;
+        std::vector<uint32_t> indices;
+        std::vector<Submesh> submeshes;
+        if (!LoadMeshSourceFile(sourcePath, vertices, indices, &submeshes)) {
+            ENG_CORE_ERROR("Mesh::CookToFile: Failed to import source mesh '{}'", sourcePath);
+            return false;
+        }
+        if (vertices.empty() || indices.empty()) {
+            ENG_CORE_ERROR("Mesh::CookToFile: Source mesh '{}' contains no triangle geometry", sourcePath);
+            return false;
+        }
+        return SaveToExMesh(cookedPath, vertices, indices, submeshes);
+    }
+
     bool Mesh::LoadFromExMesh(
         const std::string& filepath,
         std::vector<Vertex>& outVertices,
@@ -617,9 +686,14 @@ namespace Engivix {
         return true;
     }
 
-    bool Mesh::LoadFromFile(const std::string& filepath, std::vector<Vertex>& outVertices, std::vector<uint32_t>& outIndices, std::vector<Submesh>* outSubmeshes) {
+    static bool LoadMeshSourceFile(
+        const std::string& filepath,
+        std::vector<Vertex>& outVertices,
+        std::vector<uint32_t>& outIndices,
+        std::vector<Submesh>* outSubmeshes
+    ) {
         if (ToLowerExt(std::filesystem::path(filepath).extension().string()) == ".exmesh") {
-            return LoadFromExMesh(filepath, outVertices, outIndices, outSubmeshes);
+            return Mesh::LoadFromExMesh(filepath, outVertices, outIndices, outSubmeshes);
         }
 
         float scale = 1.0f;

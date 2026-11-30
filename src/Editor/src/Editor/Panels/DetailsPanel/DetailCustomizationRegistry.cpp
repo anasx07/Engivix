@@ -3,6 +3,7 @@
 #include "DetailCustomizations.h"
 #include "Engivix/Scene/Components.h"
 #include "Engivix/GAS/GAS.h"
+#include "DetailCustomizationIncludes.generated.h"
 
 
 

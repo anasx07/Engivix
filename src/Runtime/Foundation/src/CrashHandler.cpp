@@ -5,18 +5,7 @@
 #include <cstring>
 
 namespace Engivix {
-    static CrashHandler::EmergencyCallback s_EmergencyCrashCallback = nullptr;
-
-    void CrashHandler::SetEmergencyCrashCallback(EmergencyCallback callback) {
-        s_EmergencyCrashCallback = callback;
-    }
-
     static void TerminateHandler() {
-        if (s_EmergencyCrashCallback) {
-            try {
-                s_EmergencyCrashCallback();
-            } catch (...) {}
-        }
         std::exception_ptr exptr = std::current_exception();
         char message[1024] = "std::terminate called due to an unhandled exception.";
         if (exptr) {
@@ -90,12 +79,6 @@ namespace Engivix {
             // sleep indefinitely so we don't clobber the report file or spawn duplicate dialogs.
             Sleep(INFINITE);
             return EXCEPTION_EXECUTE_HANDLER;
-        }
-
-        if (s_EmergencyCrashCallback) {
-            __try {
-                s_EmergencyCrashCallback();
-            } __except (EXCEPTION_EXECUTE_HANDLER) {}
         }
 
         char reportBuffer[8192];
@@ -295,11 +278,6 @@ namespace Engivix {
     void CrashHandler::Shutdown() {
     }
     [[noreturn]] void CrashHandler::TriggerCrash(const char* message, const char* file, int line) {
-        if (s_EmergencyCrashCallback) {
-            try {
-                s_EmergencyCrashCallback();
-            } catch (...) {}
-        }
         ENG_CORE_FATAL("[FATAL ERROR] {} ({}:{})", message, file, line);
         std::abort();
     }

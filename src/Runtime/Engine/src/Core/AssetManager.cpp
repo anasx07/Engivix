@@ -15,17 +15,11 @@
 #include "Engivix/Core/BlueprintSerializer.h"
 #include "Engivix/Core/TaskScheduler.h"
 #include <stb_image.h>
-#include <thread>
+#include <exception>
+#include <memory>
 #include <system_error>
 #include <unordered_set>
 #include <cstring>
-
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
 
 namespace Engivix {
 
@@ -94,6 +88,49 @@ namespace Engivix {
             }
             return nullptr;
         }
+
+        // Heap-backed holders intentionally avoid C++ static destruction. GPU
+        // placeholders stay alive until process exit so no final Ref release can
+        // run after the renderer/device has been shut down.
+        Ref<Texture2D>& Texture2DPlaceholder() {
+            static auto* placeholder = new Ref<Texture2D>();
+            return *placeholder;
+        }
+
+        Ref<TextureCube>& TextureCubePlaceholder() {
+            static auto* placeholder = new Ref<TextureCube>();
+            return *placeholder;
+        }
+
+        Ref<Texture3D>& Texture3DPlaceholder() {
+            static auto* placeholder = new Ref<Texture3D>();
+            return *placeholder;
+        }
+
+        Ref<Mesh>& MeshPlaceholder() {
+            static auto* placeholder = new Ref<Mesh>();
+            return *placeholder;
+        }
+
+        Ref<Mesh>& SpherePlaceholder() {
+            static auto* placeholder = new Ref<Mesh>();
+            return *placeholder;
+        }
+
+        Ref<Mesh>& CylinderPlaceholder() {
+            static auto* placeholder = new Ref<Mesh>();
+            return *placeholder;
+        }
+
+        Ref<Mesh>& TorusPlaceholder() {
+            static auto* placeholder = new Ref<Mesh>();
+            return *placeholder;
+        }
+
+        Ref<Mesh>& ConePlaceholder() {
+            static auto* placeholder = new Ref<Mesh>();
+            return *placeholder;
+        }
     }
 
     static std::unordered_set<AssetHandle> s_LoadingAssets;
@@ -109,6 +146,8 @@ namespace Engivix {
     // ────── Static members ──────
 
     std::unordered_map<AssetHandle, Ref<Asset>> AssetManager::s_Assets;
+    std::unordered_map<AssetHandle, size_t> AssetManager::s_CachedAssetMemoryUsage;
+    size_t AssetManager::s_TotalMemoryUsage = 0;
     std::unordered_map<AssetHandle, std::string> AssetManager::s_Registry;
     static std::unordered_map<std::string, AssetHandle> s_PathToHandle;
     std::unordered_map<AssetHandle, std::vector<std::string>> AssetManager::s_CubeRegistry;
@@ -116,6 +155,35 @@ namespace Engivix {
     std::unordered_map<AssetHandle, std::filesystem::file_time_type> AssetManager::s_LastWriteTimes;
     std::unordered_map<AssetHandle, std::vector<AssetHandle>> AssetManager::s_Dependents;
     std::recursive_mutex AssetManager::s_Mutex;
+
+    void AssetManager::CacheAsset(AssetHandle handle, Ref<Asset> asset) {
+        std::lock_guard<std::recursive_mutex> lock(s_Mutex);
+
+        if (auto usageIt = s_CachedAssetMemoryUsage.find(handle); usageIt != s_CachedAssetMemoryUsage.end()) {
+            s_TotalMemoryUsage -= std::min(s_TotalMemoryUsage, usageIt->second);
+            s_CachedAssetMemoryUsage.erase(usageIt);
+        }
+
+        if (asset) {
+            const size_t memoryUsage = asset->GetMemoryUsage();
+            s_TotalMemoryUsage += memoryUsage;
+            s_CachedAssetMemoryUsage[handle] = memoryUsage;
+        }
+        s_Assets[handle] = std::move(asset);
+    }
+
+    bool AssetManager::EraseCachedAsset(AssetHandle handle) {
+        std::lock_guard<std::recursive_mutex> lock(s_Mutex);
+        auto assetIt = s_Assets.find(handle);
+        if (assetIt == s_Assets.end()) return false;
+
+        if (auto usageIt = s_CachedAssetMemoryUsage.find(handle); usageIt != s_CachedAssetMemoryUsage.end()) {
+            s_TotalMemoryUsage -= std::min(s_TotalMemoryUsage, usageIt->second);
+            s_CachedAssetMemoryUsage.erase(usageIt);
+        }
+        s_Assets.erase(assetIt);
+        return true;
+    }
 
     // Resolves `handle` to a canonical registry path while maintaining strict lock order:
     // AssetManager::s_Mutex is released across AssetRegistry::GetAssetData so it never nests
@@ -184,9 +252,7 @@ namespace Engivix {
 
     static std::vector<AssetHandle> s_Queue;
     static std::atomic<bool> s_IsProcessingQueue{ false };
-    static std::mutex s_WorkerThreadMutex;
-    static std::thread s_WorkerThread;
-    static std::atomic<bool> s_ShutdownWorker{ false };
+    static TaskCounter s_AssetWorkerTasks{ 0 };
 
     struct AssetManagerLifecycle {
         ~AssetManagerLifecycle() {
@@ -238,7 +304,7 @@ namespace Engivix {
 
             auto texture = CreateRef<TextureCube>(resolvedPaths);
             texture->Handle = handle;
-            s_Assets[handle] = texture;
+            CacheAsset(handle, texture);
             s_AssetRevision++;
             RecordAccess(handle);
 
@@ -258,6 +324,35 @@ namespace Engivix {
             case AssetType::Texture2D: {
                 auto tex = CreateRef<Texture2D>(physicalPath);
                 asset = tex;
+                break;
+            }
+            case AssetType::Texture3D: {
+                auto depthIt = s_3DRegistry.find(handle);
+                if (depthIt == s_3DRegistry.end() || depthIt->second == 0) return nullptr;
+
+                int stripWidth = 0;
+                int stripHeight = 0;
+                int channels = 0;
+                using StbiBuffer = std::unique_ptr<stbi_uc, decltype(&stbi_image_free)>;
+                StbiBuffer strip(DecodeStbiImage(virtualPath, physicalPath, stripWidth, stripHeight, channels), &stbi_image_free);
+                if (!strip || (channels != 3 && channels != 4) || stripWidth % static_cast<int>(depthIt->second) != 0) {
+                    ENG_CORE_ERROR("AssetManager: Texture3D load failed: {}", physicalPath);
+                    return nullptr;
+                }
+
+                const uint32_t depth = depthIt->second;
+                const uint32_t sliceWidth = static_cast<uint32_t>(stripWidth) / depth;
+                const uint32_t sliceHeight = static_cast<uint32_t>(stripHeight);
+                const uint32_t channelCount = static_cast<uint32_t>(channels);
+                std::vector<uint8_t> packed(static_cast<size_t>(sliceWidth) * sliceHeight * depth * channelCount);
+                for (uint32_t z = 0; z < depth; ++z) {
+                    for (uint32_t row = 0; row < sliceHeight; ++row) {
+                        const stbi_uc* src = strip.get() + (static_cast<size_t>(row) * stripWidth + z * sliceWidth) * channelCount;
+                        uint8_t* dst = packed.data() + (static_cast<size_t>(z) * sliceHeight + row) * sliceWidth * channelCount;
+                        std::memcpy(dst, src, static_cast<size_t>(sliceWidth) * channelCount);
+                    }
+                }
+                asset = CreateRef<Texture3D>(sliceWidth, sliceHeight, depth, packed.data(), channelCount);
                 break;
             }
             case AssetType::Mesh: {
@@ -317,7 +412,7 @@ namespace Engivix {
         if (!asset) return nullptr;
 
         asset->Handle = handle;
-        s_Assets[handle] = asset;
+        CacheAsset(handle, asset);
         s_AssetRevision++;
         RecordAccess(handle);
 
@@ -360,13 +455,7 @@ namespace Engivix {
 
     size_t AssetManager::GetTotalMemoryUsage() {
         std::lock_guard<std::recursive_mutex> lock(s_Mutex);
-        size_t total = 0;
-        for (const auto& [handle, asset] : s_Assets) {
-            if (asset) {
-                total += asset->GetMemoryUsage();
-            }
-        }
-        return total;
+        return s_TotalMemoryUsage;
     }
 
     size_t AssetManager::GetTotalMemoryUsageMB() {
@@ -420,7 +509,7 @@ namespace Engivix {
                     if (cb) cb(handle);
                 }
 
-                s_Assets.erase(assetIt);
+                EraseCachedAsset(handle);
                 s_LastWriteTimes.erase(handle);
 
                 auto mapIt = s_LruMap.find(handle);
@@ -447,7 +536,7 @@ namespace Engivix {
             for (const auto& cb : s_OnAssetReleasedCallbacks) {
                 if (cb) cb(handle);
             }
-            s_Assets.erase(assetIt);
+            EraseCachedAsset(handle);
         }
         if (auto regItOld = s_Registry.find(handle); regItOld != s_Registry.end()) {
             s_PathToHandle.erase(regItOld->second);
@@ -473,7 +562,7 @@ namespace Engivix {
         s_LruMap[handle] = s_LruList.begin();
 
         // Enforce memory budget threshold (and optional count capacity) via ref-count aware LRU eviction
-        while ((GetTotalMemoryUsage() > s_MemoryBudget || 
+        while ((s_TotalMemoryUsage > s_MemoryBudget ||
                (s_CacheCapacity != std::numeric_limits<size_t>::max() && s_Assets.size() > s_CacheCapacity)) && 
                !s_LruList.empty()) {
             bool evictedAny = false;
@@ -498,7 +587,7 @@ namespace Engivix {
                         if (cb) cb(lruHandle);
                     }
 
-                    s_Assets.erase(assetIt);
+                    EraseCachedAsset(lruHandle);
                     s_LastWriteTimes.erase(lruHandle);
                 }
 
@@ -528,7 +617,7 @@ namespace Engivix {
         asset->Handle = handle;
 
         // Insert into the loaded-assets map — immediately visible to GetMesh / GetMaterial.
-        s_Assets[handle] = std::move(asset);
+        CacheAsset(handle, std::move(asset));
         s_AssetRevision++;
 
         // Cancel any in-flight async load for this handle: if one was already
@@ -625,7 +714,7 @@ namespace Engivix {
     Ref<Texture2D> AssetManager::GetTexture2D(AssetHandle h) {
         if (h == 0) return nullptr;
 
-        std::lock_guard<std::recursive_mutex> lock(s_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(s_Mutex);
 
         // 1. Check cache
         auto it = s_Assets.find(h);
@@ -634,9 +723,13 @@ namespace Engivix {
             return dynamic_pointer_cast<Texture2D>(it->second);
         }
 
-        // 2. Check registry
-        auto regIt = s_Registry.find(h);
-        if (regIt == s_Registry.end()) return nullptr;
+        // 2. Resolve registry path, including metadata-only assets.
+        std::string assetPath = ResolveAndCachePathLocked(lock, h, s_Registry);
+        if (auto postLookupIt = s_Assets.find(h); postLookupIt != s_Assets.end()) {
+            RecordAccess(h);
+            return dynamic_pointer_cast<Texture2D>(postLookupIt->second);
+        }
+        if (assetPath.empty()) return nullptr;
 
         // Fallback to synchronous load if TaskScheduler is not running
         if (TaskScheduler::Get().GetActiveWorkerCount() == 0) {
@@ -652,13 +745,13 @@ namespace Engivix {
         }
 
         // 4. Return shared placeholder
-        static Ref<Texture2D> s_PlaceholderTexture;
-        if (!s_PlaceholderTexture) {
+        auto& placeholder = Texture2DPlaceholder();
+        if (!placeholder) {
             uint8_t grayData[16 * 16 * 4];
             std::fill_n(grayData, 16 * 16 * 4, 128);
-            s_PlaceholderTexture = CreateRef<Texture2D>(16, 16, grayData, 4);
+            placeholder = CreateRef<Texture2D>(16, 16, grayData, 4);
         }
-        return s_PlaceholderTexture;
+        return placeholder;
     }
 
     Ref<TextureCube> AssetManager::GetTextureCube(AssetHandle h) {
@@ -694,19 +787,19 @@ namespace Engivix {
         }
 
         // 4. Return gray placeholder cube (1x1 per face)
-        static Ref<TextureCube> s_PlaceholderCube;
-        if (!s_PlaceholderCube) {
+        auto& placeholder = TextureCubePlaceholder();
+        if (!placeholder) {
             static uint8_t gray[4] = {128, 128, 128, 255};
             std::vector<void*> faces(6, gray);
-            s_PlaceholderCube = CreateRef<TextureCube>(1u, faces, 4u);
+            placeholder = CreateRef<TextureCube>(1u, faces, 4u);
         }
-        return s_PlaceholderCube;
+        return placeholder;
     }
 
     Ref<Texture3D> AssetManager::GetTexture3D(AssetHandle h) {
         if (h == 0) return nullptr;
 
-        std::lock_guard<std::recursive_mutex> lock(s_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(s_Mutex);
 
         // 1. Cache hit
         auto it = s_Assets.find(h);
@@ -715,9 +808,13 @@ namespace Engivix {
             return dynamic_pointer_cast<Texture3D>(it->second);
         }
 
-        // 2. Must have a path in registry + depth in 3D registry
-        if (s_Registry.find(h) == s_Registry.end() || s_3DRegistry.find(h) == s_3DRegistry.end())
-            return nullptr;
+        // 2. Resolve registry path, including metadata-only assets.
+        std::string assetPath = ResolveAndCachePathLocked(lock, h, s_Registry);
+        if (auto postLookupIt = s_Assets.find(h); postLookupIt != s_Assets.end()) {
+            RecordAccess(h);
+            return dynamic_pointer_cast<Texture3D>(postLookupIt->second);
+        }
+        if (assetPath.empty() || s_3DRegistry.find(h) == s_3DRegistry.end()) return nullptr;
 
         // Fallback to synchronous load if TaskScheduler is not running
         if (TaskScheduler::Get().GetActiveWorkerCount() == 0) {
@@ -733,12 +830,12 @@ namespace Engivix {
         }
 
         // 4. Return 1x1x1 gray placeholder
-        static Ref<Texture3D> s_PlaceholderTex3D;
-        if (!s_PlaceholderTex3D) {
+        auto& placeholder = Texture3DPlaceholder();
+        if (!placeholder) {
             uint8_t gray[4] = {128, 128, 128, 255};
-            s_PlaceholderTex3D = CreateRef<Texture3D>(1u, 1u, 1u, gray, 4u);
+            placeholder = CreateRef<Texture3D>(1u, 1u, 1u, gray, 4u);
         }
-        return s_PlaceholderTex3D;
+        return placeholder;
     }
 
     Ref<Mesh> AssetManager::GetMesh(AssetHandle h) {
@@ -778,24 +875,26 @@ namespace Engivix {
         std::string pathLower = assetPath;
         std::transform(pathLower.begin(), pathLower.end(), pathLower.begin(), ::tolower);
         if (pathLower.find("sphere") != std::string::npos) {
-            static Ref<Mesh> s_PlaceholderSphere = Mesh::CreateSphere();
-            return s_PlaceholderSphere;
+            auto& placeholder = SpherePlaceholder();
+            if (!placeholder) placeholder = Mesh::CreateSphere();
+            return placeholder;
         } else if (pathLower.find("cylinder") != std::string::npos || pathLower.find("capsule") != std::string::npos) {
-            static Ref<Mesh> s_PlaceholderCylinder = Mesh::CreateCylinder();
-            return s_PlaceholderCylinder;
+            auto& placeholder = CylinderPlaceholder();
+            if (!placeholder) placeholder = Mesh::CreateCylinder();
+            return placeholder;
         } else if (pathLower.find("torus") != std::string::npos) {
-            static Ref<Mesh> s_PlaceholderTorus = Mesh::CreateTorus();
-            return s_PlaceholderTorus;
+            auto& placeholder = TorusPlaceholder();
+            if (!placeholder) placeholder = Mesh::CreateTorus();
+            return placeholder;
         } else if (pathLower.find("cone") != std::string::npos) {
-            static Ref<Mesh> s_PlaceholderCone = Mesh::CreateCone();
-            return s_PlaceholderCone;
+            auto& placeholder = ConePlaceholder();
+            if (!placeholder) placeholder = Mesh::CreateCone();
+            return placeholder;
         }
 
-        static Ref<Mesh> s_PlaceholderMesh;
-        if (!s_PlaceholderMesh) {
-            s_PlaceholderMesh = Mesh::CreateCube();
-        }
-        return s_PlaceholderMesh;
+        auto& placeholder = MeshPlaceholder();
+        if (!placeholder) placeholder = Mesh::CreateCube();
+        return placeholder;
     }
 
     Ref<Shader>        AssetManager::GetShader(AssetHandle h)       { return GetAsset<AssetType::Shader>(h); }
@@ -870,7 +969,7 @@ namespace Engivix {
     Ref<ScriptableAsset> AssetManager::GetScriptable(AssetHandle h) {
         if (h == 0) return nullptr;
 
-        std::lock_guard<std::recursive_mutex> lock(s_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(s_Mutex);
 
         // 1. Check cache
         auto it = s_Assets.find(h);
@@ -879,9 +978,13 @@ namespace Engivix {
             return dynamic_pointer_cast<ScriptableAsset>(it->second);
         }
 
-        // 2. Check registry
-        auto regIt = s_Registry.find(h);
-        if (regIt == s_Registry.end()) return nullptr;
+        // 2. Resolve registry path, including metadata-only assets.
+        std::string assetPath = ResolveAndCachePathLocked(lock, h, s_Registry);
+        if (auto postLookupIt = s_Assets.find(h); postLookupIt != s_Assets.end()) {
+            RecordAccess(h);
+            return dynamic_pointer_cast<ScriptableAsset>(postLookupIt->second);
+        }
+        if (assetPath.empty()) return nullptr;
 
         // Fallback to synchronous load if TaskScheduler is not running
         if (TaskScheduler::Get().GetActiveWorkerCount() == 0) {
@@ -922,11 +1025,10 @@ namespace Engivix {
         }
     }
 
-    const std::vector<AssetHandle>& AssetManager::GetDependents(AssetHandle handle) {
+    std::vector<AssetHandle> AssetManager::GetDependents(AssetHandle handle) {
         std::lock_guard<std::recursive_mutex> lock(s_Mutex);
-        static std::vector<AssetHandle> empty;
         auto it = s_Dependents.find(handle);
-        return it != s_Dependents.end() ? it->second : empty;
+        return it != s_Dependents.end() ? it->second : std::vector<AssetHandle>{};
     }
 
     std::vector<AssetHandle> AssetManager::GetDependencies(AssetHandle handle) {
@@ -968,23 +1070,26 @@ namespace Engivix {
         // Only start one processing task at a time
         if (s_IsProcessingQueue.exchange(true)) return;
 
-        std::lock_guard<std::mutex> tlock(s_WorkerThreadMutex);
-        if (s_WorkerThread.joinable()) {
-            s_WorkerThread.join();
-        }
-
-        s_WorkerThread = std::thread([]() {
-#ifdef _WIN32
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#endif
-            while (!s_ShutdownWorker.load()) {
+        TaskScheduler::Get().Dispatch([]() {
+            while (true) {
+                try {
                 std::vector<AssetHandle> batch;
                 AssetHandle h;
                 while (PopRequest(h)) {
                     if (h != 0) batch.push_back(h);
                 }
 
-                if (batch.empty()) break;
+                if (batch.empty()) {
+                    // Producers push while holding s_Mutex. Clearing the latch under
+                    // that same lock prevents a request from being stranded between
+                    // the empty check and the worker going idle.
+                    std::lock_guard<std::recursive_mutex> lock(s_Mutex);
+                    if (s_Queue.empty()) {
+                        s_IsProcessingQueue.store(false);
+                        return;
+                    }
+                    continue;
+                }
 
                 // Resolve paths + types under lock
                 struct LoadInfo {
@@ -1051,19 +1156,19 @@ namespace Engivix {
                         }
 
                         // Decode all 6 faces
-                        struct FaceBuffer { stbi_uc* data = nullptr; int w = 0, h = 0, ch = 0; };
+                        using StbiBuffer = std::unique_ptr<stbi_uc, decltype(&stbi_image_free)>;
+                        struct FaceBuffer { StbiBuffer data{ nullptr, &stbi_image_free }; int w = 0, h = 0, ch = 0; };
                         std::vector<FaceBuffer> faces(6);
                         bool allOk = true;
                         uint32_t resolution = 0;
                         uint32_t channels   = 0;
                         for (int i = 0; i < 6; ++i) {
-                            faces[i].data = DecodeStbiImage(info.cubeVirtualPaths[i], info.cubePaths[i], faces[i].w, faces[i].h, faces[i].ch);
+                            faces[i].data.reset(DecodeStbiImage(info.cubeVirtualPaths[i], info.cubePaths[i], faces[i].w, faces[i].h, faces[i].ch));
                             if (!faces[i].data || faces[i].ch < 3) { allOk = false; break; }
                             if (i == 0) { resolution = faces[i].w; channels = faces[i].ch; }
                         }
 
                         if (!allOk) {
-                            for (auto& f : faces) if (f.data) stbi_image_free(f.data);
                             ENG_CORE_ERROR("AssetManager: TextureCube async load failed");
                             AssetHandle hCopy = info.handle;
                             TaskScheduler::Get().EnqueueMainThread([hCopy]() {
@@ -1087,8 +1192,8 @@ namespace Engivix {
                         store->bufs.resize(6);
                         for (int i = 0; i < 6; ++i) {
                             size_t bytes = (size_t)faces[i].w * faces[i].h * faces[i].ch;
-                            store->bufs[i].assign(faces[i].data, faces[i].data + bytes);
-                            stbi_image_free(faces[i].data);
+                            store->bufs[i].assign(faces[i].data.get(), faces[i].data.get() + bytes);
+                            faces[i].data.reset();
                         }
 
                         TaskScheduler::Get().EnqueueMainThread([hCopy, res, ch, store]() {
@@ -1103,7 +1208,7 @@ namespace Engivix {
                                 s_RequestedTypes.erase(hCopy);
                                 return;
                             }
-                            s_Assets[hCopy] = tex;
+                            CacheAsset(hCopy, tex);
                             s_AssetRevision++;
                             RecordAccess(hCopy);
                             s_LoadingAssets.erase(hCopy);
@@ -1129,9 +1234,9 @@ namespace Engivix {
 
                         uint32_t depth = info.depth3D > 0 ? info.depth3D : 1;
                         int stripW, stripH, channels;
-                        stbi_uc* raw = DecodeStbiImage(info.virtualPath, physPath, stripW, stripH, channels);
+                        using StbiBuffer = std::unique_ptr<stbi_uc, decltype(&stbi_image_free)>;
+                        StbiBuffer raw(DecodeStbiImage(info.virtualPath, physPath, stripW, stripH, channels), &stbi_image_free);
                         if (!raw || (channels != 3 && channels != 4) || stripW % (int)depth != 0) {
-                            if (raw) stbi_image_free(raw);
                             ENG_CORE_ERROR("AssetManager: Texture3D async load failed: {}", physPath);
                             AssetHandle hCopy = info.handle;
                             TaskScheduler::Get().EnqueueMainThread([hCopy]() {
@@ -1150,12 +1255,12 @@ namespace Engivix {
                         std::vector<uint8_t> packed(sliceW * sliceH * depth * ch);
                         for (uint32_t z = 0; z < depth; ++z) {
                             for (uint32_t row = 0; row < sliceH; ++row) {
-                                const stbi_uc* src = raw + (row * stripW + z * sliceW) * ch;
+                                const stbi_uc* src = raw.get() + (row * stripW + z * sliceW) * ch;
                                 uint8_t*       dst = packed.data() + (z * sliceH + row) * sliceW * ch;
                                 std::memcpy(dst, src, sliceW * ch);
                             }
                         }
-                        stbi_image_free(raw);
+                        raw.reset();
 
                         AssetHandle hCopy = info.handle;
                         TaskScheduler::Get().EnqueueMainThread([hCopy, sliceW, sliceH, depth, ch, packed = std::move(packed), physPath]() mutable {
@@ -1168,7 +1273,7 @@ namespace Engivix {
                                 s_RequestedTypes.erase(hCopy);
                                 return;
                             }
-                            s_Assets[hCopy] = tex;
+                            CacheAsset(hCopy, tex);
                             s_AssetRevision++;
                             RecordAccess(hCopy);
                             s_LoadingAssets.erase(hCopy);
@@ -1215,7 +1320,7 @@ namespace Engivix {
                                     s_RequestedTypes.erase(hCopy);
                                     return;
                                 }
-                                s_Assets[hCopy] = mesh;
+                                CacheAsset(hCopy, mesh);
                                 s_AssetRevision++;
                                 RecordAccess(hCopy);
                                 s_LoadingAssets.erase(hCopy);
@@ -1265,7 +1370,7 @@ namespace Engivix {
                                     s_RequestedTypes.erase(hCopy);
                                     return;
                                 }
-                                s_Assets[hCopy] = mat;
+                                CacheAsset(hCopy, mat);
                                 s_AssetRevision++;
                                 RecordAccess(hCopy);
                                 s_LoadingAssets.erase(hCopy);
@@ -1314,7 +1419,7 @@ namespace Engivix {
                                     s_RequestedTypes.erase(hCopy);
                                     return;
                                 }
-                                s_Assets[hCopy] = bp;
+                                CacheAsset(hCopy, bp);
                                 s_AssetRevision++;
                                 RecordAccess(hCopy);
                                 s_LoadingAssets.erase(hCopy);
@@ -1334,6 +1439,72 @@ namespace Engivix {
                                 s_RequestedTypes.erase(hCopy);
                             });
                         }
+                        continue;
+                    }
+
+                    // ── Scriptable: deserialize JSON on the worker ──
+                    if (info.type == AssetType::Scriptable) {
+                        std::string physicalPath = ResolveLoadTarget(info.virtualPath);
+                        if (!AssetExistsOnDiskOrVFS(info.virtualPath, physicalPath)) {
+                            AssetHandle hCopy = info.handle;
+                            TaskScheduler::Get().EnqueueMainThread([hCopy]() {
+                                std::lock_guard<std::recursive_mutex> ml(s_Mutex);
+                                s_LoadingAssets.erase(hCopy);
+                                s_RequestedTypes.erase(hCopy);
+                            });
+                            continue;
+                        }
+
+                        nlohmann::json data;
+                        bool loaded = false;
+                        try {
+                            std::ifstream stream(physicalPath);
+                            if (stream.is_open()) {
+                                stream >> data;
+                                loaded = true;
+                            } else {
+                                auto bytes = VFS::ReadFile(info.virtualPath);
+                                if (!bytes.empty()) {
+                                    data = nlohmann::json::parse(bytes.begin(), bytes.end());
+                                    loaded = true;
+                                }
+                            }
+                        } catch (const std::exception& e) {
+                            ENG_CORE_ERROR("AssetManager: Scriptable async load failed for {}: {}", physicalPath, e.what());
+                        }
+                        if (!loaded) {
+                            ENG_CORE_ERROR("AssetManager: Scriptable async load failed: {}", physicalPath);
+                            AssetHandle hCopy = info.handle;
+                            TaskScheduler::Get().EnqueueMainThread([hCopy]() {
+                                std::lock_guard<std::recursive_mutex> ml(s_Mutex);
+                                s_LoadingAssets.erase(hCopy);
+                                s_RequestedTypes.erase(hCopy);
+                            });
+                            continue;
+                        }
+
+                        auto scriptable = CreateRef<ScriptableAsset>();
+                        scriptable->Handle = info.handle;
+                        scriptable->SetData(std::move(data));
+                        AssetHandle hCopy = info.handle;
+                        TaskScheduler::Get().EnqueueMainThread([hCopy, scriptable, physicalPath]() {
+                            std::lock_guard<std::recursive_mutex> ml(s_Mutex);
+                            if (s_Registry.find(hCopy) == s_Registry.end()) {
+                                s_LoadingAssets.erase(hCopy);
+                                s_RequestedTypes.erase(hCopy);
+                                return;
+                            }
+                            CacheAsset(hCopy, scriptable);
+                            s_AssetRevision++;
+                            RecordAccess(hCopy);
+                            s_LoadingAssets.erase(hCopy);
+                            s_RequestedTypes.erase(hCopy);
+                            s_RecentlyLoadedAssets.insert(hCopy);
+                            std::error_code ec;
+                            if (std::filesystem::exists(physicalPath, ec))
+                                s_LastWriteTimes[hCopy] = std::filesystem::last_write_time(physicalPath, ec);
+                            ENG_CORE_INFO("AssetManager: Async loaded Scriptable -> {}", physicalPath);
+                        });
                         continue;
                     }
 
@@ -1362,13 +1533,15 @@ namespace Engivix {
                         info.virtualPath.find(".dds") != std::string::npos ||
                         info.virtualPath.find(".webp") != std::string::npos) {
                         int width, height, channels;
-                        stbi_uc* data = DecodeStbiImage(info.virtualPath, physicalPath, width, height, channels);
-                        if (data) {
+                        using StbiBuffer = std::unique_ptr<stbi_uc, decltype(&stbi_image_free)>;
+                        StbiBuffer decoded(DecodeStbiImage(info.virtualPath, physicalPath, width, height, channels), &stbi_image_free);
+                        auto data = std::make_shared<StbiBuffer>(std::move(decoded));
+                        if (*data) {
                             // Manual flip for thread-safety
                             int rowSize = width * channels;
                             for (int y = 0; y < height / 2; ++y) {
-                                stbi_uc* row1 = data + y * rowSize;
-                                stbi_uc* row2 = data + (height - 1 - y) * rowSize;
+                                stbi_uc* row1 = data->get() + y * rowSize;
+                                stbi_uc* row2 = data->get() + (height - 1 - y) * rowSize;
                                 for (int x = 0; x < rowSize; ++x) std::swap(row1[x], row2[x]);
                             }
 
@@ -1378,9 +1551,8 @@ namespace Engivix {
                                 s_LoadingProgress[h2] = 0.85f;
                             }
                             TaskScheduler::Get().EnqueueMainThread([h2, data, width, height, channels, physicalPath]() {
-                                auto texture = CreateRef<Texture2D>(width, height, data, channels);
+                                auto texture = CreateRef<Texture2D>(width, height, data->get(), channels);
                                 texture->Handle = h2;
-                                stbi_image_free(data);
 
                                 std::lock_guard<std::recursive_mutex> mlock(s_Mutex);
                                 if (s_Registry.find(h2) == s_Registry.end()) {
@@ -1388,7 +1560,7 @@ namespace Engivix {
                                     s_RequestedTypes.erase(h2);
                                     return;
                                 }
-                                s_Assets[h2] = texture;
+                                CacheAsset(h2, texture);
                                 s_AssetRevision++;
                                 RecordAccess(h2);
                                 s_LoadingAssets.erase(h2);
@@ -1418,9 +1590,13 @@ namespace Engivix {
                         });
                     }
                 }
+                } catch (const std::exception& e) {
+                    ENG_CORE_ERROR("AssetManager: Async queue worker failed: {}", e.what());
+                } catch (...) {
+                    ENG_CORE_ERROR("AssetManager: Async queue worker failed with an unknown error");
+                }
             }
-            s_IsProcessingQueue.store(false);
-        });
+        }, &s_AssetWorkerTasks, TaskPriority::Low);
     }
 
     // ────── Per-Frame Update ──────
@@ -1446,7 +1622,7 @@ namespace Engivix {
                 }
             }
 
-            while ((GetTotalMemoryUsage() > s_MemoryBudget || 
+            while ((s_TotalMemoryUsage > s_MemoryBudget ||
                    (s_CacheCapacity != std::numeric_limits<size_t>::max() && unusedCount > s_CacheCapacity)) && 
                    unusedCount > 0) {
                 bool evictedAny = false;
@@ -1464,7 +1640,7 @@ namespace Engivix {
                             if (cb) cb(h);
                         }
 
-                        s_Assets.erase(assetIt);
+                        EraseCachedAsset(h);
                         s_LastWriteTimes.erase(h);
 
                         auto mapIt = s_LruMap.find(h);
@@ -1528,21 +1704,15 @@ namespace Engivix {
     // ────── Cleanup ──────
 
     void AssetManager::Shutdown() {
-        s_ShutdownWorker.store(true);
-        {
-            std::lock_guard<std::mutex> tlock(s_WorkerThreadMutex);
-            if (s_WorkerThread.joinable()) {
-                s_WorkerThread.join();
-            }
-        }
-        s_ShutdownWorker.store(false);
-        s_IsProcessingQueue.store(false);
+        TaskScheduler::Get().WaitForCounter(s_AssetWorkerTasks);
     }
 
     void AssetManager::Clear() {
         Shutdown();
         std::lock_guard<std::recursive_mutex> lock(s_Mutex);
         s_Assets.clear();
+        s_CachedAssetMemoryUsage.clear();
+        s_TotalMemoryUsage = 0;
         s_Registry.clear();
         s_PathToHandle.clear();
         s_CubeRegistry.clear();
@@ -1598,7 +1768,7 @@ namespace Engivix {
                 for (const auto& cb : s_OnAssetReleasedCallbacks) {
                     if (cb) cb(h);
                 }
-                s_Assets.erase(assetIt);
+                EraseCachedAsset(h);
             }
             if (auto regItOld = s_Registry.find(h); regItOld != s_Registry.end()) {
                 s_PathToHandle.erase(regItOld->second);
@@ -1664,12 +1834,10 @@ namespace Engivix {
         ENG_CORE_INFO("AssetManager: Updated path for handle {} -> {}", (uint64_t)handle, canonicalPath);
     }
 
-    const std::vector<std::string>& AssetManager::GetCubePaths(AssetHandle handle) {
+    std::vector<std::string> AssetManager::GetCubePaths(AssetHandle handle) {
         std::lock_guard<std::recursive_mutex> lock(s_Mutex);
         auto it = s_CubeRegistry.find(handle);
-        if (it != s_CubeRegistry.end()) return it->second;
-        static std::vector<std::string> empty;
-        return empty;
+        return it != s_CubeRegistry.end() ? it->second : std::vector<std::string>{};
     }
 
     bool AssetManager::IsLoading(AssetHandle handle) {
@@ -1706,7 +1874,7 @@ namespace Engivix {
             std::lock_guard<std::recursive_mutex> lock(s_Mutex);
 
             auto evictHandle = [&](AssetHandle h) {
-                s_Assets.erase(h);
+                EraseCachedAsset(h);
                 s_LoadingAssets.erase(h);
                 s_LoadingProgress.erase(h);
                 auto mapIt = s_LruMap.find(h);

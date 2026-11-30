@@ -2,5 +2,40 @@
 // ==============================================================================
 
 #ifdef WITH_EDITOR
+        RegisterCustomization<GenericReflectionCustomization<Engivix::VelocityComponent>, Engivix::VelocityComponent>("Velocity Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::CrowdAgentComponent>, Engivix::CrowdAgentComponent>("Crowd Agent Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::CharacterMovementComponent>, Engivix::CharacterMovementComponent>("Character Movement Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::CombatComponent>, Engivix::CombatComponent>("Combat Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::HurtboxComponent>, Engivix::HurtboxComponent>("Hurtbox Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::MeleeWeaponTracerComponent>, Engivix::MeleeWeaponTracerComponent>("Melee Weapon Tracer Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::GameplayTagComponent>, Engivix::GameplayTagComponent>("Gameplay Tag Component");
         RegisterCustomization<GenericReflectionCustomization<Engivix::PlayerControllerComponent>, Engivix::PlayerControllerComponent>("Player Controller Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::IDComponent>, Engivix::IDComponent>("ID Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::SkeletalMeshComponent>, Engivix::SkeletalMeshComponent>("Skeletal Mesh Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::AnimatorComponent>, Engivix::AnimatorComponent>("Animator Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::FootIKComponent>, Engivix::FootIKComponent>("Foot IK Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::SpotLightComponent>, Engivix::SpotLightComponent>("Spot Light Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::BoxCollider2DComponent>, Engivix::BoxCollider2DComponent>("Box Collider2 D Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::MeshColliderComponent>, Engivix::MeshColliderComponent>("Mesh Collider Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::CharacterControllerComponent>, Engivix::CharacterControllerComponent>("Character Controller Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::BlueprintChildComponent>, Engivix::BlueprintChildComponent>("Blueprint Child Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::PrefabComponent>, Engivix::PrefabComponent>("Prefab Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::PrefabChildComponent>, Engivix::PrefabChildComponent>("Prefab Child Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::NodePathCacheComponent>, Engivix::NodePathCacheComponent>("Node Path Cache Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::SignalConnectionComponent>, Engivix::SignalConnectionComponent>("Signal Connection Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::AudioListenerComponent>, Engivix::AudioListenerComponent>("Audio Listener Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::PostProcessVolumeComponent>, Engivix::PostProcessVolumeComponent>("Post Process Volume Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::CameraSpringArmComponent>, Engivix::CameraSpringArmComponent>("Camera Spring Arm Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::PhysicalMaterialComponent>, Engivix::PhysicalMaterialComponent>("Physical Material Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::PhysicsImpactSoundComponent>, Engivix::PhysicsImpactSoundComponent>("Physics Impact Sound Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::NavMeshBoundsComponent>, Engivix::NavMeshBoundsComponent>("Nav Mesh Bounds Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::FloatingHealthBarComponent>, Engivix::FloatingHealthBarComponent>("Floating Health Bar Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::ParticleEmitterComponent>, Engivix::ParticleEmitterComponent>("Particle Emitter Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::TransientVFXComponent>, Engivix::TransientVFXComponent>("Transient VFX Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::DecalComponent>, Engivix::DecalComponent>("Decal Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::VolumetricCloudsComponent>, Engivix::VolumetricCloudsComponent>("Volumetric Clouds Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::DayNightCycleComponent>, Engivix::DayNightCycleComponent>("Day Night Cycle Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::MeshletComponent>, Engivix::MeshletComponent>("Meshlet Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::RayTracingComponent>, Engivix::RayTracingComponent>("Ray Tracing Component");
+        RegisterCustomization<GenericReflectionCustomization<Engivix::SubsurfaceScatteringComponent>, Engivix::SubsurfaceScatteringComponent>("Subsurface Scattering Component");
 #endif

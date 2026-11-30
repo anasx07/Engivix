@@ -91,7 +91,7 @@ namespace Engivix::Reflect {
     }
 
     template<typename T>
-    constexpr uint64_t GetTypeID() {
+    inline uint64_t GetTypeID() {
         return HashTypeName(typeid(T).name());
     }
 
@@ -233,7 +233,7 @@ namespace Engivix::Reflect {
 
     template<typename Owner>
     inline void ReadField(const nlohmann::json& j, const Field<Owner, glm::vec2>& field, glm::vec2& value) {
-        if (j.contains(field.Name) && j[field.Name].is_array()) {
+        if (j.contains(field.Name) && j[field.Name].is_array() && j[field.Name].size() >= 2) {
             auto& v = j[field.Name];
             float x = std::clamp(v[0].get<float>(), field.Min, field.Max);
             float y = std::clamp(v[1].get<float>(), field.Min, field.Max);
@@ -243,7 +243,7 @@ namespace Engivix::Reflect {
 
     template<typename Owner>
     inline void ReadField(const nlohmann::json& j, const Field<Owner, glm::vec3>& field, glm::vec3& value) {
-        if (j.contains(field.Name) && j[field.Name].is_array()) {
+        if (j.contains(field.Name) && j[field.Name].is_array() && j[field.Name].size() >= 3) {
             auto& v = j[field.Name];
             float x = std::clamp(v[0].get<float>(), field.Min, field.Max);
             float y = std::clamp(v[1].get<float>(), field.Min, field.Max);
@@ -254,7 +254,7 @@ namespace Engivix::Reflect {
 
     template<typename Owner>
     inline void ReadField(const nlohmann::json& j, const Field<Owner, glm::vec4>& field, glm::vec4& value) {
-        if (j.contains(field.Name) && j[field.Name].is_array()) {
+        if (j.contains(field.Name) && j[field.Name].is_array() && j[field.Name].size() >= 4) {
             auto& v = j[field.Name];
             float x = std::clamp(v[0].get<float>(), field.Min, field.Max);
             float y = std::clamp(v[1].get<float>(), field.Min, field.Max);

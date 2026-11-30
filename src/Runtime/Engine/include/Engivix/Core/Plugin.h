@@ -121,8 +121,8 @@ namespace Engivix {
 
     private:
         struct PluginEntry {
-            std::shared_ptr<IPlugin> Plugin;
             std::shared_ptr<class DynamicLibrary> Library; // Null for built-in
+            std::shared_ptr<IPlugin> Plugin;
         };
 
         std::map<std::string, PluginEntry> m_Registry;

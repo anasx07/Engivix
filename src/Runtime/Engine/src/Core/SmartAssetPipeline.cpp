@@ -1657,6 +1657,7 @@ namespace Engivix {
         }
 
         // Process 3D Meshes (Zero-Touch: Materials + 4 LODs + Colliders)
+        std::vector<std::string> successfullyImportedMeshes;
         for (const auto& meshPath : meshPaths) {
             std::string targetPath = meshPath;
             if (!config.DestinationPath.empty()) {
@@ -1668,6 +1669,7 @@ namespace Engivix {
             ImportProfile p = hasCustomProfile ? customProfile : ResolveImportProfile(std::filesystem::path(targetPath).parent_path().generic_string());
             if (ImportMeshZeroTouch(targetPath, p)) {
                 result.ProcessedMeshes++;
+                successfullyImportedMeshes.push_back(targetPath);
                 if (p.AutoGenerateLODs) {
                     result.GeneratedLODs += static_cast<int>(p.LODRatios.size());
                 }
@@ -1683,17 +1685,18 @@ namespace Engivix {
         // Optional Asset Cooking
         if (config.CookAssets) {
             ENG_CORE_INFO("[Headless Importer] Cooking & pre-baking processed assets...");
-            for (const auto& m : meshPaths) {
-                std::string cookedPath = m + ".cooked";
-                nlohmann::json cookedMeta;
-                cookedMeta["Status"] = "Ready";
-                cookedMeta["Timestamp"] = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-                std::ofstream outCooked(cookedPath);
-                if (outCooked.is_open()) {
-                    outCooked << cookedMeta.dump(4);
+            for (const auto& meshPath : successfullyImportedMeshes) {
+                const std::string cookedPath = meshPath + ".cooked";
+                if (!Mesh::CookToFile(meshPath, cookedPath)) {
+                    const std::string message = "Failed to cook mesh: " + meshPath;
+                    result.Messages.push_back(message);
+                    result.Errors++;
+                    ENG_CORE_ERROR("[Headless Importer] {}", message);
+                    continue;
                 }
+                ENG_CORE_INFO("[Headless Importer] Cooked '{}' -> '{}'", meshPath, cookedPath);
             }
-            ENG_CORE_INFO("[Headless Importer] Cooking phase completed successfully.");
+            ENG_CORE_INFO("[Headless Importer] Cooking phase finished ({} mesh(es)).", successfullyImportedMeshes.size());
         }
 
         auto endTime = std::chrono::steady_clock::now();

@@ -9,7 +9,7 @@
 
 namespace Engivix {
 
-    class IPlugin;
+    class IAppModule;
 
     class AppBuilder {
     public:
@@ -17,7 +17,7 @@ namespace Engivix {
         ~AppBuilder() = default;
 
         // Register a plugin
-        AppBuilder& AddPlugin(std::shared_ptr<IPlugin> plugin);
+        AppBuilder& AddPlugin(std::shared_ptr<IAppModule> plugin);
 
         // Add systems directly through the app builder
         AppBuilder& AddSystem(const std::string& name, std::unordered_set<std::string> reads, std::unordered_set<std::string> writes, std::function<void()> work) {
@@ -32,7 +32,7 @@ namespace Engivix {
         }
 
     private:
-        std::vector<std::shared_ptr<IPlugin>> m_Plugins;
+        std::vector<std::shared_ptr<IAppModule>> m_Plugins;
         SystemGraph m_SystemGraph;
     };
 

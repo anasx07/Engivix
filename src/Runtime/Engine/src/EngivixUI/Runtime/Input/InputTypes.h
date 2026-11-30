@@ -45,20 +45,27 @@ enum class EFocusCause {
 // Event Reply - Controls event bubbling
 
 struct ENG_UI_CORE_API FReply {
+    FReply() = default;
+    FReply(const FReply&);
+    FReply(FReply&&) noexcept;
+    FReply& operator=(const FReply&);
+    FReply& operator=(FReply&&) noexcept;
+    ~FReply();
+
     bool isHandled = false;
     bool requestFocus = false;
     bool releaseFocus = false;
     bool captureMouse = false;
     bool releaseMouse = false;
-    Ref<class SWidget> focusTarget = nullptr;
+    Ref<class SWidget> focusTarget{};
     
     // Factory methods
-    static FReply Handled() { return FReply{true}; }
-    static FReply Unhandled() { return FReply{false}; }
+    static FReply Handled();
+    static FReply Unhandled();
     
     // Chaining methods (Builder pattern)
     FReply& setFocus() { requestFocus = true; return *this; }
-    FReply& setFocus(Ref<class SWidget> widget) { requestFocus = true; focusTarget = widget; return *this; }
+    FReply& setFocus(Ref<class SWidget> widget);
     FReply& clearFocus() { releaseFocus = true; return *this; }
     FReply& capture() { captureMouse = true; return *this; }
     FReply& release() { releaseMouse = true; return *this; }

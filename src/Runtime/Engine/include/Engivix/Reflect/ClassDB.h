@@ -8,6 +8,7 @@
 #include <utility>
 #include <stdexcept>
 #include <cstring>
+#include <cstdlib>
 #include <glm/glm.hpp>
 #include "Engivix/Core/Variant.h"
 
@@ -98,10 +99,12 @@ namespace Engivix {
         template<typename TClass, typename TInterface>
         static void RegisterInterface(const std::string& className, const std::string& interfaceName) {
             auto& db = Get();
-            // FNV-1a hash of interface name
+            // Cast<TInterface> looks up the runtime type name. Keep the display
+            // name for Implements(), but key the caster with the same type name.
+            const char* interfaceTypeName = typeid(TInterface).name();
             uint64_t hash = 14695981039346656037ULL;
-            for (char c : interfaceName) {
-                hash ^= static_cast<uint64_t>(static_cast<unsigned char>(c));
+            for (const char* c = interfaceTypeName; *c != '\0'; ++c) {
+                hash ^= static_cast<uint64_t>(static_cast<unsigned char>(*c));
                 hash *= 1099511628211ULL;
             }
             db.m_Classes[className].Interfaces.push_back(interfaceName);
@@ -294,26 +297,46 @@ namespace Engivix {
             if (cmdIt == db.m_ConsoleCommands.end()) return false;
 
             const auto& [className, methodName] = cmdIt->second;
+            auto classIt = db.m_Classes.find(className);
+            if (classIt == db.m_Classes.end()) return false;
+            auto methodIt = classIt->second.Methods.find(methodName);
+            if (methodIt == classIt->second.Methods.end()) return false;
+
             std::vector<Variant> args;
             for (size_t i = 1; i < tokens.size(); ++i) {
                 const auto& tok = tokens[i];
-                if (tok == "true" || tok == "1") {
-                    args.emplace_back(true);
-                } else if (tok == "false" || tok == "0") {
-                    args.emplace_back(false);
+                const std::string* expectedType = i - 1 < methodIt->second.ParamTypes.size()
+                    ? &methodIt->second.ParamTypes[i - 1]
+                    : nullptr;
+
+                if (expectedType && *expectedType == typeid(bool).name() &&
+                    (tok == "true" || tok == "false" || tok == "1" || tok == "0")) {
+                    args.emplace_back(tok == "true" || tok == "1");
+                    continue;
+                }
+                if (expectedType && (*expectedType == typeid(std::string).name() ||
+                                     *expectedType == typeid(const char*).name() ||
+                                     *expectedType == typeid(char*).name())) {
+                    args.emplace_back(tok);
+                    continue;
+                }
+
+                // Parse numeric arguments before generic boolean tokens. This
+                // preserves 0/1 as integers unless the parameter is actually bool.
+                char* endp = nullptr;
+                long lVal = std::strtol(tok.c_str(), &endp, 10);
+                if (*endp == '\0' && endp != tok.c_str()) {
+                    args.emplace_back(static_cast<int>(lVal));
+                    continue;
+                }
+
+                float fVal = std::strtof(tok.c_str(), &endp);
+                if (*endp == '\0' && endp != tok.c_str()) {
+                    args.emplace_back(fVal);
+                } else if (tok == "true" || tok == "false") {
+                    args.emplace_back(tok == "true");
                 } else {
-                    char* endp = nullptr;
-                    long lVal = std::strtol(tok.c_str(), &endp, 10);
-                    if (*endp == '\0') {
-                        args.emplace_back(static_cast<int>(lVal));
-                    } else {
-                        float fVal = std::strtof(tok.c_str(), &endp);
-                        if (*endp == '\0') {
-                            args.emplace_back(fVal);
-                        } else {
-                            args.emplace_back(tok);
-                        }
-                    }
+                    args.emplace_back(tok);
                 }
             }
 

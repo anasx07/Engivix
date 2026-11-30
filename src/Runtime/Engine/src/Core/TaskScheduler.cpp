@@ -309,6 +309,26 @@ namespace Engivix {
 
     void TaskScheduler::WaitForCounter(TaskCounter& counter, int32_t targetValue) {
         while (counter.load(std::memory_order_acquire) > targetValue) {
+            if (m_paused.load(std::memory_order_acquire)) {
+                const bool isWorker = t_WorkerIndex >= 0 &&
+                    t_WorkerIndex < static_cast<int>(m_workers.size());
+                std::unique_lock<std::mutex> lock(m_queueMutex);
+                if (m_paused.load(std::memory_order_acquire)) {
+                    if (isWorker) {
+                        m_pausedWorkerCount.fetch_add(1, std::memory_order_relaxed);
+                        m_pauseCv.notify_all();
+                    }
+                    m_pauseCv.wait(lock, [this]() {
+                        return !m_paused.load(std::memory_order_acquire) ||
+                               !m_running.load(std::memory_order_acquire);
+                    });
+                    if (isWorker) {
+                        m_pausedWorkerCount.fetch_sub(1, std::memory_order_relaxed);
+                    }
+                }
+                continue;
+            }
+
             Task task;
             if (!m_paused.load(std::memory_order_relaxed) && TryPopOrStealTask(task, t_WorkerIndex)) {
                 ExecuteTask(task);

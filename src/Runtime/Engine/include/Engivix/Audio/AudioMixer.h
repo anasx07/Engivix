@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <memory>
 
 namespace Engivix {
 
@@ -62,7 +63,10 @@ namespace Engivix {
         static const char* AudioBusToString(AudioBus bus);
 
     private:
-        AudioMixer() = default;
+        AudioMixer();
+        ~AudioMixer();
+
+        struct BackendState;
 
         struct VoiceFadeState {
             float CurrentGain = 1.0f;
@@ -76,7 +80,8 @@ namespace Engivix {
         static constexpr size_t kBusCount = 4;
         std::array<float, kBusCount> m_BusVolumes = { 1.0f, 1.0f, 1.0f, 1.0f };
         std::array<bool, kBusCount>  m_BusMuted   = { false, false, false, false };
-        std::unordered_map<Scene*, std::unordered_map<uint32_t, VoiceFadeState>> m_SceneFades;
+        std::unordered_map<uint64_t, std::unordered_map<uint32_t, VoiceFadeState>> m_SceneFades;
+        std::unique_ptr<BackendState> m_Backend;
     };
 
 }

@@ -211,6 +211,8 @@ target_link_libraries(Engine
         # Implementation-only third-party & RHI backends
         assimp
         lua_lib
+        miniaudio
+        miniaudio_common_options
 )
 
 if(WIN32)

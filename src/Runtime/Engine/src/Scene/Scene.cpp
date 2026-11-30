@@ -44,11 +44,13 @@
 #include "Engivix/Renderer/OcclusionCuller.h"
 #include <unordered_set>
 #include <mutex>
+#include <atomic>
 
 namespace Engivix {
 
     static std::unordered_set<const Scene*> s_ActiveScenes;
     static std::recursive_mutex s_ActiveScenesMutex;
+    static std::atomic<uint64_t> s_NextSceneInstanceId{ 1 };
 
     template<typename Func>
     static void DispatchParallelSceneRange(size_t itemCount, size_t minParallelCount, Func&& batchFn) {
@@ -152,7 +154,7 @@ namespace Engivix {
         void CompileTaskGraphDependencies();
     };
 
-    Scene::Scene() : m_Impl(std::make_unique<Impl>()) {
+    Scene::Scene() : m_Impl(std::make_unique<Impl>()), m_InstanceId(s_NextSceneInstanceId.fetch_add(1, std::memory_order_relaxed)) {
         m_Impl->Owner = this;
         m_Impl->m_AllowSpiralOfDeathClamp = (std::getenv("ENGIVIX_RUNNING_TESTS") == nullptr);
         {
@@ -183,6 +185,7 @@ namespace Engivix {
     }
 
     Scene::~Scene() {
+        AudioMixer::Get().ClearSceneFades(this);
         m_Registry.on_construct<NativeScriptComponent>().disconnect<&Scene::Impl::OnNativeScriptComponentConstruct>(m_Impl.get());
         m_Registry.on_destroy<NativeScriptComponent>().disconnect<&Scene::Impl::OnNativeScriptComponentDestroy>(m_Impl.get());
         m_Registry.on_update<NativeScriptComponent>().disconnect<&Scene::Impl::OnNativeScriptComponentUpdate>(m_Impl.get());

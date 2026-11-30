@@ -10,6 +10,11 @@
 
 namespace Engivix {
 
+    struct VFS::PakFileReader {
+        std::ifstream Stream;
+        std::mutex ReadMutex;
+    };
+
     namespace {
         struct PakHeaderV1Disk {
             char Magic[4];
@@ -95,6 +100,7 @@ namespace Engivix {
     std::unordered_map<std::string, std::string> VFS::s_Mounts;
     std::unordered_map<std::string, std::string> VFS::s_PakMounts;
     std::unordered_map<std::string, std::unordered_map<std::string, PakEntry>> VFS::s_PakEntries;
+    std::unordered_map<std::string, std::shared_ptr<VFS::PakFileReader>> VFS::s_PakReaders;
     std::string VFS::s_ActiveProjectRoot;
     std::mutex VFS::s_Mutex;
 
@@ -149,7 +155,9 @@ namespace Engivix {
     void VFS::MountPak(const std::string& virtualPath, const std::string& pakFilePath) {
         std::lock_guard<std::mutex> lock(s_Mutex);
 
-        std::ifstream in(pakFilePath, std::ios::binary);
+        auto reader = std::make_shared<PakFileReader>();
+        std::ifstream& in = reader->Stream;
+        in.open(pakFilePath, std::ios::binary);
         if (!in) {
             ENG_CORE_ERROR("VFS: Failed to open pak file {0}", pakFilePath);
             return;
@@ -172,7 +180,9 @@ namespace Engivix {
             }
             for (uint32_t i = 0; i < headerV1.FileCount; ++i) {
                 PakEntry entry{};
-                std::memcpy(entry.Path, diskEntries[i].Path, sizeof(entry.Path));
+                const char* pathBegin = diskEntries[i].Path;
+                const char* pathEnd = std::find(pathBegin, pathBegin + sizeof(diskEntries[i].Path), '\0');
+                entry.Path.assign(pathBegin, pathEnd);
                 entry.Offset = diskEntries[i].Offset;
                 entry.Size = diskEntries[i].Size;
                 entry.CompressedSize = diskEntries[i].Size;
@@ -233,7 +243,7 @@ namespace Engivix {
                 cursor += pathLen;
 
                 PakEntry entry{};
-                std::strncpy(entry.Path, relPath.c_str(), sizeof(entry.Path) - 1);
+                entry.Path = relPath;
                 entry.EntryIndex = i;
                 entry.Version = EPAK_VERSION_V2;
                 entry.ArchiveSalt = headerV2.ArchiveSalt;
@@ -255,7 +265,21 @@ namespace Engivix {
             return;
         }
 
+        if (auto mountedIt = s_PakMounts.find(virtualPath);
+            mountedIt != s_PakMounts.end() && mountedIt->second != pakFilePath) {
+            const std::string previousPakPath = mountedIt->second;
+            const bool previousPakStillMounted = std::any_of(s_PakMounts.begin(), s_PakMounts.end(),
+                [&virtualPath, &previousPakPath](const auto& mount) {
+                    return mount.first != virtualPath && mount.second == previousPakPath;
+                });
+            if (!previousPakStillMounted) {
+                s_PakEntries.erase(previousPakPath);
+                s_PakReaders.erase(previousPakPath);
+            }
+        }
+
         s_PakEntries[pakFilePath] = std::move(pakMap);
+        s_PakReaders[pakFilePath] = std::move(reader);
         s_PakMounts[virtualPath] = pakFilePath;
 
         ENG_CORE_INFO("VFS: Mounted Pak {0} (v{1}) to {2} ({3} files)", pakFilePath, headerV1.Version, virtualPath, headerV1.FileCount);
@@ -358,6 +382,7 @@ namespace Engivix {
             }
             if (!inUse) {
                 s_PakEntries.erase(pakPath);
+                s_PakReaders.erase(pakPath);
             }
         }
     }
@@ -683,6 +708,7 @@ namespace Engivix {
         bool foundPak = false;
         std::string pakPathToRead;
         PakEntry pakEntry{};
+        std::shared_ptr<PakFileReader> pakReader;
 
         std::string physicalPathToRead;
         bool foundPhysical = false;
@@ -710,6 +736,9 @@ namespace Engivix {
                             bestLen = vpath.size();
                             pakPathToRead = pakPath;
                             pakEntry = entryIt->second;
+                            if (auto readerIt = s_PakReaders.find(pakPath); readerIt != s_PakReaders.end()) {
+                                pakReader = readerIt->second;
+                            }
                             foundPak = true;
                         }
                     }
@@ -754,10 +783,17 @@ namespace Engivix {
         }
 
         if (foundPak) {
-            std::ifstream in(pakPathToRead, std::ios::binary);
-            if (in) {
+            if (!pakReader) {
+                ENG_CORE_ERROR("VFS: Pak reader is unavailable for '{}'", pakPathToRead);
+                return {};
+            }
+            std::lock_guard<std::mutex> readerLock(pakReader->ReadMutex);
+            std::ifstream& in = pakReader->Stream;
+            in.clear();
+            if (in.is_open()) {
                 if (pakEntry.Version == EPAK_VERSION_V1) {
                     std::vector<uint8_t> buffer(static_cast<size_t>(pakEntry.Size));
+                    in.clear();
                     in.seekg(static_cast<std::streamoff>(pakEntry.Offset), std::ios::beg);
                     if (pakEntry.Size > 0) {
                         in.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(pakEntry.Size));
@@ -766,6 +802,7 @@ namespace Engivix {
                 }
 
                 std::vector<uint8_t> stored(static_cast<size_t>(pakEntry.CompressedSize));
+                in.clear();
                 in.seekg(static_cast<std::streamoff>(pakEntry.Offset), std::ios::beg);
                 if (pakEntry.CompressedSize > 0) {
                     in.read(reinterpret_cast<char*>(stored.data()), static_cast<std::streamsize>(pakEntry.CompressedSize));

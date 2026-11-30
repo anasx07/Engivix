@@ -397,11 +397,7 @@ namespace Engivix {
                                       (alertId.find("tex_") != std::string::npos && alertId.find("tex_oversized") == std::string::npos));
 
                     if (isCompress) {
-                        tex->SetDimensions(1024, 1024);
-                        if (GraphicsAPI::GetImpl() && tex->GetRendererID()) {
-                            GraphicsAPI::TextureParameteri(tex->GetRendererID(), GraphicsAPI::TextureMinFilter, GL_LINEAR_MIPMAP_LINEAR);
-                            GraphicsAPI::GenerateTextureMipmap(tex->GetRendererID());
-                        }
+                        if (!tex->ResizeToMaxDimension(1024)) return;
 
                         if (!tex->GetPath().empty()) {
                             std::string metaPath = tex->GetPath() + ".meta";

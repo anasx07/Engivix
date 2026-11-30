@@ -967,6 +967,8 @@ namespace Engivix {
         Scene();
         ~Scene();
 
+        uint64_t GetInstanceId() const { return m_InstanceId; }
+
         static bool IsSceneActive(const Scene* scene);
 
         static std::shared_ptr<Scene> Copy(std::shared_ptr<Scene> other);
@@ -1097,6 +1099,7 @@ namespace Engivix {
     private:
         struct Impl;
         std::unique_ptr<Impl> m_Impl;
+        uint64_t m_InstanceId = 0;
 
         entt::registry m_Registry;
         mutable std::recursive_mutex m_RegistryMutex;

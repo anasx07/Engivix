@@ -33,8 +33,8 @@ namespace Engivix {
         // Manually trigger an autosave
         bool TriggerAutoSave(SceneManager& sceneManager, const std::string& tag = "AutoSave");
 
-        // Emergency crash handling
-        static void OnEmergencyCrashSignal();
+        // Optional emergency save for normal execution contexts only. Fatal
+        // exception/signal handlers must not call this method.
         void PerformEmergencyCrashSave();
 
         // Recovery queries and actions

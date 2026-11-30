@@ -4,11 +4,12 @@
 #include <unordered_map>
 #include <mutex>
 #include <vector>
+#include <memory>
 
 namespace Engivix {
 
     struct PakEntry {
-        char Path[256];
+        std::string Path;
         uint64_t Offset = 0;
         uint64_t Size = 0;             // Uncompressed size (or v1 size)
         uint64_t CompressedSize = 0;   // Stored payload size in .pak (equals Size if v1 or uncompressed)
@@ -55,9 +56,11 @@ namespace Engivix {
         static void ReadFileAsync(const std::string& path, AsyncFileCallback callback);
         
     private:
+        struct PakFileReader;
         static std::unordered_map<std::string, std::string> s_Mounts;
         static std::unordered_map<std::string, std::string> s_PakMounts; // Virtual Path -> Pak File Path
         static std::unordered_map<std::string, std::unordered_map<std::string, PakEntry>> s_PakEntries; // Pak File Path -> (lowerRelPath -> PakEntry)
+        static std::unordered_map<std::string, std::shared_ptr<PakFileReader>> s_PakReaders;
         static std::string s_ActiveProjectRoot;
         static std::mutex s_Mutex;
     };

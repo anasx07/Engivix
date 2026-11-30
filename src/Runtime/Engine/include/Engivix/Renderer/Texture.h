@@ -21,6 +21,7 @@ namespace Engivix {
 
         virtual void Bind(uint32_t slot = 0) const override;
         virtual void SetData(void* data, uint32_t size) override;
+        bool ResizeToMaxDimension(uint32_t maxDimension);
 
         virtual bool IsLoaded() const override { return m_IsLoaded; }
         uint32_t GetMipLevels() const { return m_MipLevels; }

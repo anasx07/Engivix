@@ -566,15 +566,13 @@ TEST(VFSInfrastructureTests, PakMountAndO1Lookups) {
     std::string content3 = "v 0.0 1.0 0.0\nv 1.0 0.0 0.0\nv 0.0 0.0 1.0";
 
     std::vector<PakEntry> entries(3);
-    std::memset(entries.data(), 0, sizeof(PakEntry) * 3);
-
-    std::strncpy(entries[0].Path, "shaders/test.glsl", sizeof(entries[0].Path) - 1);
+    entries[0].Path = "shaders/test.glsl";
     entries[0].Size = content1.size();
 
-    std::strncpy(entries[1].Path, "textures/test.png", sizeof(entries[1].Path) - 1);
+    entries[1].Path = "textures/test.png";
     entries[1].Size = content2.size();
 
-    std::strncpy(entries[2].Path, "models/triangle.obj", sizeof(entries[2].Path) - 1);
+    entries[2].Path = "models/triangle.obj";
     entries[2].Size = content3.size();
 
     uint64_t dataOffset = sizeof(TestPakHeader) + sizeof(PakEntry) * 3;
@@ -643,8 +641,7 @@ TEST(VFSInfrastructureTests, MultiChunkPakStreamingVerification) {
     }
 
     PakEntry entry;
-    std::memset(&entry, 0, sizeof(PakEntry));
-    std::strncpy(entry.Path, "large_data.bin", sizeof(entry.Path) - 1);
+    entry.Path = "large_data.bin";
     entry.Offset = sizeof(TestPakHeader) + sizeof(PakEntry);
     entry.Size = LargeSize;
 

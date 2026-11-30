@@ -111,8 +111,10 @@ def extract_class_body(text: str, start_pos: int):
 
 
 class ReflectedProperty:
-    def __init__(self, name: str, type_name: str, default_val: str = None, args: dict = None, flags: set = None):
+    def __init__(self, name: str, type_name: str, default_val: str = None, args: dict = None,
+                 flags: set = None, member_name: str = None):
         self.name = name
+        self.member_name = member_name or name
         self.type_name = type_name
         self.default_val = default_val
         self.args = args or {}
@@ -144,6 +146,122 @@ class ReflectedClass:
         self.functions = []
         self.has_generated_include = False
         self.has_generated_body = False
+        self.is_component = False
+
+
+def extract_balanced_block(text: str, open_pos: int, open_char: str = '(', close_char: str = ')'):
+    """Returns the contents and ending position for a balanced delimiter block."""
+    if open_pos < 0 or open_pos >= len(text) or text[open_pos] != open_char:
+        return None, open_pos
+
+    depth = 1
+    pos = open_pos + 1
+    quote = None
+    escaped = False
+    while pos < len(text) and depth > 0:
+        char = text[pos]
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == '\\':
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif char in ('"', "'"):
+            quote = char
+        elif char == open_char:
+            depth += 1
+        elif char == close_char:
+            depth -= 1
+        pos += 1
+
+    if depth != 0:
+        return None, open_pos
+    return text[open_pos + 1:pos - 1], pos
+
+
+def split_top_level_args(text: str) -> list[str]:
+    """Splits macro arguments without splitting nested calls or quoted strings."""
+    args = []
+    start = 0
+    parens = brackets = braces = 0
+    quote = None
+    escaped = False
+    for index, char in enumerate(text):
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == '\\':
+                escaped = True
+            elif char == quote:
+                quote = None
+            continue
+        if char in ('"', "'"):
+            quote = char
+        elif char == '(':
+            parens += 1
+        elif char == ')':
+            parens -= 1
+        elif char == '[':
+            brackets += 1
+        elif char == ']':
+            brackets -= 1
+        elif char == '{':
+            braces += 1
+        elif char == '}':
+            braces -= 1
+        elif char == ',' and parens == 0 and brackets == 0 and braces == 0:
+            args.append(text[start:index].strip())
+            start = index + 1
+    tail = text[start:].strip()
+    if tail:
+        args.append(tail)
+    return args
+
+
+def parse_component_macros(clean_content: str, file_path: str) -> list[ReflectedClass]:
+    """Extracts component metadata already declared through ENG_COMPONENT."""
+    results = []
+    for match in re.finditer(r'\bENG_COMPONENT\s*\(', clean_content):
+        line_start = clean_content.rfind('\n', 0, match.start()) + 1
+        if re.match(r'\s*#\s*define\b', clean_content[line_start:match.start()]):
+            continue
+
+        open_pos = clean_content.find('(', match.start())
+        macro_body, end_pos = extract_balanced_block(clean_content, open_pos)
+        if macro_body is None:
+            continue
+        args = split_top_level_args(macro_body)
+        if len(args) < 2 or not re.fullmatch(r'[A-Za-z_]\w*', args[0]):
+            continue
+
+        type_name = args[0]
+        prefix = clean_content[:match.start()]
+        namespace_matches = list(re.finditer(r'namespace\s+([A-Za-z0-9_:]+)\s*\{', prefix))
+        namespace = namespace_matches[-1].group(1) if namespace_matches else ''
+        refl_class = ReflectedClass(
+            name=type_name,
+            kind='struct',
+            namespace=namespace,
+            header_path=file_path,
+        )
+        refl_class.is_component = True
+
+        for field_arg in args[2:]:
+            field_match = re.search(
+                r'Reflect::MakeField\s*\(\s*"(?P<name>(?:\\.|[^"\\])*)"\s*,\s*&\s*'
+                + re.escape(type_name) + r'::(?P<member>[A-Za-z_]\w*)\s*\)',
+                field_arg,
+            )
+            if field_match:
+                refl_class.properties.append(ReflectedProperty(
+                    name=field_match.group('name'),
+                    type_name='',
+                    member_name=field_match.group('member'),
+                ))
+
+        results.append(refl_class)
+    return results
 
 
 def parse_header_file(file_path: str) -> list[ReflectedClass]:
@@ -152,7 +270,7 @@ def parse_header_file(file_path: str) -> list[ReflectedClass]:
         raw_content = f.read()
 
     # Fast skip if no reflection macro is found
-    if not any(macro in raw_content for macro in ('ENG_CLASS', 'ENG_STRUCT', 'ENG_INTERFACE')):
+    if not any(macro in raw_content for macro in ('ENG_CLASS', 'ENG_STRUCT', 'ENG_INTERFACE', 'ENG_COMPONENT')):
         return []
 
     clean_content = remove_comments(raw_content)
@@ -228,7 +346,8 @@ def parse_header_file(file_path: str) -> list[ReflectedClass]:
                 type_name=type_name,
                 default_val=def_val,
                 args=p_args,
-                flags=p_flags
+                flags=p_flags,
+                member_name=prop_name,
             ))
 
         # 2. Parse functions: ENG_FUNCTION(...) return_type func_name(params) [const]
@@ -270,6 +389,7 @@ def parse_header_file(file_path: str) -> list[ReflectedClass]:
 
         results.append(refl_class)
 
+    results.extend(parse_component_macros(clean_content, file_path))
     return results
 
 
@@ -379,8 +499,12 @@ def generate_reflection_registry(classes: list[ReflectedClass], project_root: st
         reg_lines.append(f'        Engivix::ClassDB::RegisterClass<{full_name}>("{c.name}", 0x{type_id:016x}ULL);')
 
         # Properties
-        for p in c.properties:
-            reg_lines.append(f'        Engivix::ClassDB::RegisterProperty<{full_name}>("{c.name}", "{p.name}", &{full_name}::{p.name});')
+        # ENG_COMPONENT already exposes its complete typed field tuple through GetFields().
+        # Register those component types in ClassDB without forcing every field type through
+        # ClassDB's narrower Variant property API (which does not support vectors/enums yet).
+        if not c.is_component:
+            for p in c.properties:
+                reg_lines.append(f'        Engivix::ClassDB::RegisterProperty<{full_name}>("{c.name}", "{p.name}", &{full_name}::{p.name});')
 
         # Functions
         for f in c.functions:
@@ -394,8 +518,13 @@ def generate_reflection_registry(classes: list[ReflectedClass], project_root: st
                 f'        Engivix::ClassDB::RegisterMethod<{full_name}>("{c.name}", "{f.name}", &{full_name}::{f.name}, {is_callable}, {is_console}, {is_pure}, "{category}", "{desc}");'
             )
 
-        # EnTT meta registration
-        reg_lines.append(f'        entt::meta<{full_name}>().type("{c.name}"_hs);')
+        # Component field tuples are the canonical metadata source and can cover types
+        # beyond ClassDB's Variant property API.
+        meta_registration = f'entt::meta<{full_name}>().type("{c.name}"_hs)'
+        if c.is_component:
+            for p in c.properties:
+                meta_registration += f'.data<&{full_name}::{p.member_name}>("{p.name}"_hs)'
+        reg_lines.append(f'        {meta_registration};')
 
     lines = [
         "// EngivixReflection.generated.h - Automatically generated by UHT",
@@ -461,6 +590,19 @@ def generate_details_customization_registry(classes: list[ReflectedClass]) -> st
     ] + reg_lines + [
         "#endif",
     ]
+    return "\n".join(lines) + "\n"
+
+
+def generate_details_customization_includes(classes: list[ReflectedClass], project_root: str) -> str:
+    """Generates the includes needed by DetailCustomizationRegistry.generated.h."""
+    includes = sorted({get_include_path_for_header(c.header_path, project_root) for c in classes})
+    lines = [
+        "// DetailCustomizationIncludes.generated.h - Automatically generated by UHT",
+        "// ==============================================================================",
+        "#pragma once",
+        "",
+    ]
+    lines.extend(f'#include "{include}"' for include in includes)
     return "\n".join(lines) + "\n"
 
 
@@ -534,6 +676,8 @@ def main():
     changed_count = 0
     generated_outputs = []
     for c in reflected_classes:
+        if c.is_component:
+            continue
         header_dir = os.path.dirname(c.header_path)
         out_path = os.path.join(header_dir, f"{c.name}.generated.h")
         generated_outputs.append(out_path)
@@ -557,6 +701,14 @@ def main():
     generated_outputs.append(details_gen_path)
     details_content = generate_details_customization_registry(reflected_classes)
     if write_file_if_changed(details_gen_path, details_content, args.dry_run):
+        changed_count += 1
+
+    details_includes_path = os.path.join(
+        project_root, "src", "Editor", "src", "Editor", "Panels", "DetailsPanel", "DetailCustomizationIncludes.generated.h"
+    )
+    generated_outputs.append(details_includes_path)
+    details_includes_content = generate_details_customization_includes(reflected_classes, project_root)
+    if write_file_if_changed(details_includes_path, details_includes_content, args.dry_run):
         changed_count += 1
 
     if args.cache and not args.dry_run:

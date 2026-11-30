@@ -114,7 +114,7 @@ namespace Engivix {
         void PushScene(std::shared_ptr<Scene> scene, bool isAdditive = true, bool blockUpdate = true, bool blockInput = true);
         std::shared_ptr<Scene> PopScene();
         void ClearSceneStack();
-        const std::vector<SceneStackEntry>& GetSceneStack() const;
+        std::vector<SceneStackEntry> GetSceneStack() const;
 
         // ────── Ticking Scene & Input Blocking tracking ──────
         static void SetCurrentlyTickingScene(Scene* scene);

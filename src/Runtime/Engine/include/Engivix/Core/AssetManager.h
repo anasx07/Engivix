@@ -116,7 +116,7 @@ namespace Engivix {
 
         static void AddDependency(AssetHandle dependent, AssetHandle dependency);
         static void ClearDependencies(AssetHandle dependent);
-        static const std::vector<AssetHandle>& GetDependents(AssetHandle handle);
+        static std::vector<AssetHandle> GetDependents(AssetHandle handle);
         static std::vector<AssetHandle> GetDependencies(AssetHandle handle);
 
         // ────── Memory Budget, Cleanup & Garbage Collection ──────
@@ -144,7 +144,7 @@ namespace Engivix {
 
         static std::string GetPath(AssetHandle handle);
         static void OnAssetMoved(AssetHandle handle, const std::string& newPath);
-        static const std::vector<std::string>& GetCubePaths(AssetHandle handle);
+        static std::vector<std::string> GetCubePaths(AssetHandle handle);
         static std::recursive_mutex& GetMutex();
         static Ref<MaterialAsset> FindMaterialByName(const std::string& name);
 
@@ -172,6 +172,11 @@ namespace Engivix {
         static void RecordAccess(AssetHandle handle);
 
         static std::unordered_map<AssetHandle, Ref<Asset>> s_Assets;
+        // Snapshot each cached asset's accounted size so total usage stays O(1).
+        static std::unordered_map<AssetHandle, size_t> s_CachedAssetMemoryUsage;
+        static size_t s_TotalMemoryUsage;
+        static void CacheAsset(AssetHandle handle, Ref<Asset> asset);
+        static bool EraseCachedAsset(AssetHandle handle);
         static std::unordered_map<AssetHandle, std::string> s_Registry;
         static std::unordered_map<AssetHandle, std::vector<std::string>> s_CubeRegistry;
         static std::unordered_map<AssetHandle, uint32_t> s_3DRegistry;    // handle -> depth slices

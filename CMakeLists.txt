@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-project(Engivix VERSION 0.1.0 LANGUAGES CXX)
+project(Engivix VERSION 0.1.0 LANGUAGES C CXX)
 include(CTest)
 enable_testing()
 
@@ -198,6 +198,14 @@ set(ASSIMP_BUILD_ASSIMP_TOOLS OFF CACHE BOOL "" FORCE)
 set(INJECT_DEBUG_POSTFIX OFF CACHE BOOL "" FORCE)
 set(ASSIMP_INSTALL OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(assimp)
+
+# Miniaudio (vendored cross-platform audio playback)
+set(MINIAUDIO_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(MINIAUDIO_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(MINIAUDIO_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(MINIAUDIO_NO_EXTRA_NODES ON CACHE BOOL "" FORCE)
+add_subdirectory(ThirdParty/miniaudio EXCLUDE_FROM_ALL)
+set_target_properties(miniaudio PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # Ensure PDB files/debug symbols are NOT generated for Release Mode
 if(MSVC)
     # Remove debug symbol flags from global compiler flags
