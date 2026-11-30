@@ -233,19 +233,41 @@ namespace Engivix {
         };
 
         BackingAllocator* m_Backing = nullptr;
+        uint64_t m_FrameCreatedIndex = 0;
 
-        SimdAlignedAllocator() = default;
-        explicit SimdAlignedAllocator(BackingAllocator& backing) : m_Backing(&backing) {}
+        SimdAlignedAllocator()
+            : m_Backing([]() -> BackingAllocator* {
+                  if constexpr (std::is_same_v<BackingAllocator, LinearAllocator>) {
+                      return FrameAlloc::IsInitialized() ? &FrameAlloc::GetArena() : nullptr;
+                  }
+                  return nullptr;
+              }()),
+              m_FrameCreatedIndex(FrameAlloc::GetFrameIndex()) {}
+        explicit SimdAlignedAllocator(BackingAllocator& backing)
+            : m_Backing(&backing), m_FrameCreatedIndex(FrameAlloc::GetFrameIndex()) {}
 
         template<typename U>
-        SimdAlignedAllocator(const SimdAlignedAllocator<U, BackingAllocator, SimdAlignment>& other) : m_Backing(other.m_Backing) {}
+        SimdAlignedAllocator(const SimdAlignedAllocator<U, BackingAllocator, SimdAlignment>& other)
+            : m_Backing(other.m_Backing), m_FrameCreatedIndex(other.m_FrameCreatedIndex) {}
 
         T* allocate(size_t n) {
+#if defined(ENG_DEBUG) || defined(_DEBUG)
+            if (m_Backing) {
+                ENG_ENSURE(m_FrameCreatedIndex == FrameAlloc::GetFrameIndex(),
+                           "SimdFrameVector/SimdFrameString lifetime error: Container is being reallocated after its frame arena was reset!");
+            }
+#endif
             if (!m_Backing) return static_cast<T*>(AlignedAlloc(n * sizeof(T), SimdAlignment));
             return static_cast<T*>(m_Backing->Allocate(n * sizeof(T), SimdAlignment));
         }
 
         void deallocate(T* p, size_t) {
+#if defined(ENG_DEBUG) || defined(_DEBUG)
+            if (m_Backing) {
+                ENG_ENSURE(m_FrameCreatedIndex == FrameAlloc::GetFrameIndex(),
+                           "SimdFrameVector/SimdFrameString lifetime error: Container is being deallocated after its frame arena was reset!");
+            }
+#endif
             if (!m_Backing) AlignedFree(p);
             // For arena allocators, memory is reclaimed in bulk via Reset().
         }

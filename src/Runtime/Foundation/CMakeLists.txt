@@ -6,6 +6,7 @@ add_library(Engivix.Foundation SHARED
     src/CrashHandler.cpp
     src/Log.cpp
     src/Memory.cpp
+    src/Profiler.cpp
     src/ServiceRegistry.cpp
     src/UUID.cpp
 )

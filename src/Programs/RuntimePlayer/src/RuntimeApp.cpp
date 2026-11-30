@@ -1,4 +1,5 @@
 #include "RuntimeApp.h"
+#include "Engivix/Physics/PhysicsWorld.h"
 #include <Engivix/Core/VFS.h>
 #include <Engivix/Core/AssetRegistry.h>
 #include <Engivix/Physics/PhysicsWorld2D.h>
@@ -78,6 +79,12 @@ RuntimeApp::RuntimeApp(const std::string& projectPath, int maxFrames, CommandLin
 
 RuntimeApp::~RuntimeApp()
 {
+    if (Service<RenderPipeline>::IsRegistered())
+    {
+        Service<RenderPipeline>::Get().Shutdown();
+    }
+    PhysicsWorld::Shutdown();
+
     m_UiOverlay.Reset();
     m_MsgOverlay.Reset();
     m_SceneImage.Reset();

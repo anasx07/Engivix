@@ -1,4 +1,5 @@
 #pragma once
+#include "Engivix/Core.h"
 #include <string>
 #include <chrono>
 #include <algorithm>
@@ -34,10 +35,7 @@ namespace Engivix {
         ~Instrumentor() { EndSession(); }
 
     public:
-        static Instrumentor& Get() {
-            static Instrumentor instance;
-            return instance;
-        }
+        static ENG_FOUNDATION_API Instrumentor& Get();
 
         Instrumentor(const Instrumentor&) = delete;
         Instrumentor& operator=(const Instrumentor&) = delete;
@@ -161,7 +159,9 @@ namespace Engivix {
 #if ENG_PROFILE
     #define ENG_PROFILE_BEGIN_SESSION(name, filepath) ::Engivix::Instrumentor::Get().BeginSession(name, filepath)
     #define ENG_PROFILE_END_SESSION()                 ::Engivix::Instrumentor::Get().EndSession()
-    #define ENG_PROFILE_SCOPE(name)                   ::Engivix::ProfileTimer timer##__LINE__(name)
+    #define ENG_CONCAT_IMPL(a, b) a##b
+    #define ENG_CONCAT(a, b) ENG_CONCAT_IMPL(a, b)
+    #define ENG_PROFILE_SCOPE(name)                   ::Engivix::ProfileTimer ENG_CONCAT(timer, __LINE__)(name)
     #define ENG_PROFILE_FUNCTION()                    ENG_PROFILE_SCOPE(__FUNCTION__)
     #define ENG_PROFILE_FRAME(name)                   ENG_PROFILE_SCOPE(name)
 #else

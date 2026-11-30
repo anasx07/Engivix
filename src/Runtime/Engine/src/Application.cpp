@@ -250,6 +250,9 @@ namespace Engivix {
 
     Application::~Application()
     {
+        if (s_Instance == this) {
+            s_Instance = nullptr;
+        }
         AssetManager::Shutdown();
         GameplayHotReload::Shutdown();
         // Clear all scenes and stack before shutting down rendering pipeline or window manager (OpenGL context)

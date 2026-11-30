@@ -60,6 +60,27 @@ namespace Engivix {
     }
 
     static LONG s_CrashInProgress = 0;
+    static thread_local char s_FatalMessage[1024] = {};
+    static thread_local char s_FatalFile[MAX_PATH] = {};
+    static thread_local int s_FatalLine = 0;
+    static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ei);
+
+    [[noreturn]] static void RaiseFatalAccessViolation() {
+        ULONG_PTR args[2] = {};
+        args[0] = 0; // Read
+        args[1] = 0; // Address
+        RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 2, args);
+        ExitProcess(1);
+    }
+
+    [[noreturn]] static void RaiseFatalAccessViolationWithFilter() {
+        __try {
+            RaiseFatalAccessViolation();
+        } __except(CrashFilter(GetExceptionInformation())) {
+            ExitProcess(1);
+        }
+        ExitProcess(1);
+    }
 
     static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ei) {
         if (InterlockedCompareExchange(&s_CrashInProgress, 1, 0) != 0) {
@@ -100,6 +121,11 @@ namespace Engivix {
             WRITE_REPORT("Exception: Unknown Exception (0x%08lX)\n", code);
         } else {
             WRITE_REPORT("Exception: %s\n", name);
+        }
+
+        if (s_FatalMessage[0]) {
+            WRITE_REPORT("Fatal Error: %s\n", s_FatalMessage);
+            WRITE_REPORT("Source:     %s:%d\n\n", s_FatalFile, s_FatalLine);
         }
 
         WRITE_REPORT("Address:    0x%p\n\n", addr);
@@ -159,7 +185,7 @@ namespace Engivix {
                 WRITE_REPORT("???");
             WRITE_REPORT("  0x%I64x", a);
             if (SymGetLineFromAddr64(p, a, &dispLine, &line))
-                WRITE_REPORT("  %s:%lu", line.FileName, dispLine);
+                WRITE_REPORT("  %s:%lu", line.FileName, line.LineNumber);
             WRITE_REPORT("\n");
         }
 
@@ -249,16 +275,11 @@ namespace Engivix {
     }
 
     [[noreturn]] void CrashHandler::TriggerCrash(const char* message, const char* file, int line) {
+        strncpy_s(s_FatalMessage, sizeof(s_FatalMessage), message ? message : "Fatal error", _TRUNCATE);
+        strncpy_s(s_FatalFile, sizeof(s_FatalFile), file ? file : "<unknown>", _TRUNCATE);
+        s_FatalLine = line;
         ENG_CORE_FATAL("[FATAL ERROR] {} ({}:{})", message, file, line);
-        __try {
-            ULONG_PTR args[2];
-            args[0] = 0; // Read
-            args[1] = 0; // Address
-            RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 2, args);
-        } __except(CrashFilter(GetExceptionInformation())) {
-            ExitProcess(1);
-        }
-        ExitProcess(1);
+        RaiseFatalAccessViolationWithFilter();
     }
 }
 

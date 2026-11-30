@@ -14,9 +14,9 @@ namespace Engivix {
         static void Init();
         static void Shutdown();
 
-        static std::shared_ptr<spdlog::logger>& GetCoreLogger();
-        static std::shared_ptr<spdlog::logger>& GetClientLogger();
-        static std::shared_ptr<spdlog::logger>& GetUILogger();
+        static std::shared_ptr<spdlog::logger> GetCoreLogger();
+        static std::shared_ptr<spdlog::logger> GetClientLogger();
+        static std::shared_ptr<spdlog::logger> GetUILogger();
 
     private:
         static std::shared_ptr<spdlog::logger> s_CoreLogger;

@@ -42,7 +42,7 @@ namespace Engivix {
 
         template<typename U>
         requires std::is_convertible_v<U*, T*>
-        Ref(const std::shared_ptr<U>& sp) : Ref(sp.get()) {}
+        Ref(const std::shared_ptr<U>&) = delete;
 
         ~Ref() {
             Reset();
@@ -70,9 +70,7 @@ namespace Engivix {
 
         template<typename U>
         requires std::is_convertible_v<U*, T*>
-        Ref<T>& operator=(const std::shared_ptr<U>& sp) {
-            return operator=(sp.get());
-        }
+        Ref<T>& operator=(const std::shared_ptr<U>&) = delete;
 
         Ref<T>& operator=(Ref<T>&& other) noexcept {
             if (this != &other) {
@@ -185,6 +183,7 @@ namespace Engivix {
         }
 
         template<typename U>
+        requires std::is_convertible_v<U*, T*>
         WeakRef(const WeakRef<U>& other) : m_Block(other.GetBlock()) {
             if (m_Block) {
                 m_Block->WeakCount.fetch_add(1, std::memory_order_relaxed);
@@ -264,7 +263,7 @@ namespace Engivix {
         Ref<T> Lock() const {
             if (m_Block) {
                 std::lock_guard<std::mutex> lock(m_Block->Mutex);
-                void* target = m_Block->Target.load(std::memory_order_acquire);
+                RefCounted* target = m_Block->Target.load(std::memory_order_acquire);
                 if (target) {
                     T* ptr = static_cast<T*>(target);
                     if (ptr->TryReference()) {

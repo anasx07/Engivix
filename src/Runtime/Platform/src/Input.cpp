@@ -6,6 +6,7 @@
 #include "Engivix/Core/Log.h"
 #include <GLFW/glfw3.h>
 #include <cmath>
+#include <utility>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -153,7 +154,11 @@ namespace Engivix {
     }
 
     void Input::UpdateBindings() {
-        for (auto& binding : s_ActionBindings) {
+        std::vector<ActionBinding> actionSnapshot = s_ActionBindings;
+        std::vector<std::function<void()>> actionCallbacks;
+        actionCallbacks.reserve(actionSnapshot.size());
+        for (size_t bindingIndex = 0; bindingIndex < actionSnapshot.size(); ++bindingIndex) {
+            auto& binding = actionSnapshot[bindingIndex];
             bool isCurrentlyPressed = false;
             for (auto key : binding.Keys) {
                 if (Input::IsKeyPressed(key)) {
@@ -188,14 +193,20 @@ namespace Engivix {
                     break;
             }
 
-            binding.bWasPressed = isCurrentlyPressed;
-
-            if (trigger && binding.Callback) {
-                binding.Callback();
-            }
+            if (bindingIndex < s_ActionBindings.size())
+                s_ActionBindings[bindingIndex].bWasPressed = isCurrentlyPressed;
+            if (trigger) actionCallbacks.push_back(binding.Callback);
+        }
+        for (auto& callback : actionCallbacks) {
+            if (callback) callback();
         }
 
-        for (auto& binding : s_AxisBindings) {
+        std::vector<AxisBinding> axisSnapshot = s_AxisBindings;
+        std::vector<std::function<void(float)>> axisCallbacks;
+        std::vector<float> axisValues;
+        axisCallbacks.reserve(axisSnapshot.size());
+        axisValues.reserve(axisSnapshot.size());
+        for (const auto& binding : axisSnapshot) {
             float totalValue = 0.0f;
             for (const auto& [key, scale] : binding.Keys) {
                 if (Input::IsKeyPressed(key)) {
@@ -209,9 +220,11 @@ namespace Engivix {
                     }
                 }
             }
-            if (binding.Callback) {
-                binding.Callback(totalValue);
-            }
+            axisCallbacks.push_back(binding.Callback);
+            axisValues.push_back(totalValue);
+        }
+        for (size_t i = 0; i < axisCallbacks.size(); ++i) {
+            if (axisCallbacks[i]) axisCallbacks[i](axisValues[i]);
         }
     }
 

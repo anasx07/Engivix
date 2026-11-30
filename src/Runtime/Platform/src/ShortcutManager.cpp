@@ -18,6 +18,9 @@ namespace Engivix {
     }
 
     bool ShortcutManager::HandleShortcut(KeyCode keyCode, InputMod mods) {
+        const auto lockMods = static_cast<uint8_t>(InputMod::CapsLock) |
+                              static_cast<uint8_t>(InputMod::NumLock);
+        mods = static_cast<InputMod>(static_cast<uint8_t>(mods) & static_cast<uint8_t>(~lockMods));
         std::function<void()> callback = nullptr;
         {
             std::lock_guard<std::recursive_mutex> lock(m_Mutex);

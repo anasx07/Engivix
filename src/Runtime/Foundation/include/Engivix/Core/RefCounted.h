@@ -4,9 +4,11 @@
 
 namespace Engivix {
 
+    class RefCounted;
+
     struct WeakRefBlock {
         std::atomic<uint32_t> WeakCount{1};
-        std::atomic<void*> Target{nullptr};
+        std::atomic<RefCounted*> Target{nullptr};
         std::mutex Mutex;
     };
 

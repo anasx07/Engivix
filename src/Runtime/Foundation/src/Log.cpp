@@ -45,17 +45,17 @@ namespace Engivix {
 
         s_CoreLogger = std::make_shared<spdlog::logger>("ENGIVIX", sharedSinks.begin(), sharedSinks.end());
         s_CoreLogger->set_level(globalLevel);
-        s_CoreLogger->flush_on(globalLevel);
+        s_CoreLogger->flush_on(spdlog::level::err);
         spdlog::register_logger(s_CoreLogger);
 
         s_ClientLogger = std::make_shared<spdlog::logger>("APP", sharedSinks.begin(), sharedSinks.end());
         s_ClientLogger->set_level(globalLevel);
-        s_ClientLogger->flush_on(globalLevel);
+        s_ClientLogger->flush_on(spdlog::level::err);
         spdlog::register_logger(s_ClientLogger);
 
         s_UILogger = std::make_shared<spdlog::logger>("UI", sharedSinks.begin(), sharedSinks.end());
         s_UILogger->set_level(globalLevel);
-        s_UILogger->flush_on(globalLevel);
+        s_UILogger->flush_on(spdlog::level::err);
         spdlog::register_logger(s_UILogger);
 
         s_Initialized.store(true, std::memory_order_release);
@@ -78,7 +78,7 @@ namespace Engivix {
         s_Initialized.store(false, std::memory_order_release);
     }
 
-    std::shared_ptr<spdlog::logger>& Log::GetCoreLogger() {
+    std::shared_ptr<spdlog::logger> Log::GetCoreLogger() {
         if (!s_Initialized.load(std::memory_order_acquire)) {
             Init();
         }
@@ -90,7 +90,7 @@ namespace Engivix {
         return s_CoreLogger;
     }
 
-    std::shared_ptr<spdlog::logger>& Log::GetClientLogger() {
+    std::shared_ptr<spdlog::logger> Log::GetClientLogger() {
         if (!s_Initialized.load(std::memory_order_acquire)) {
             Init();
         }
@@ -102,7 +102,7 @@ namespace Engivix {
         return s_ClientLogger;
     }
 
-    std::shared_ptr<spdlog::logger>& Log::GetUILogger() {
+    std::shared_ptr<spdlog::logger> Log::GetUILogger() {
         if (!s_Initialized.load(std::memory_order_acquire)) {
             Init();
         }
