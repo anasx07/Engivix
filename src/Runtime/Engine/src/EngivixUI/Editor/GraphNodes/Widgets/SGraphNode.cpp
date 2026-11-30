@@ -226,7 +226,18 @@ void SGraphNode::syncPins() {
                         // Spacer pushes the input widget to the right edge so all inputs align symmetrically
                         *row << Engivix::UI::hSlot().fill(1.0f)[Engivix::UI::Spacer()];
 
-                        if (pin->type == PinType::String || pin->type == PinType::Float || pin->type == PinType::Integer) {
+                        Ref<SWidget> customDefaultEditor;
+                        if (pin->type == PinType::String && !pin->isConnected() && m_stringPinDefaultValueWidgetFactory) {
+                            customDefaultEditor = m_stringPinDefaultValueWidgetFactory(
+                                m_node,
+                                pin,
+                                [this]() { if (onNodeChanged) onNodeChanged(); });
+                        }
+
+                        if (customDefaultEditor) {
+                            *row << Engivix::UI::hSlot().autoWidth().vCenter().p(4.0f, 0.0f, 4.0f, 0.0f)[customDefaultEditor];
+                        }
+                        else if (pin->type == PinType::String || pin->type == PinType::Float || pin->type == PinType::Integer) {
                             auto edit = CreateRef<SEditableText>();
                             edit->text([p = pin.get()]() { return p->defaultValue; },
                                        [pin, this](const std::string& val) { 

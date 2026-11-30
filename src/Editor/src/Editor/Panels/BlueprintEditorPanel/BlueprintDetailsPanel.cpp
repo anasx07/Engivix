@@ -4,6 +4,8 @@
 #include <filesystem>
 #include "Editor/NativeDialogs.h"
 #include "Engivix/Core/CommandHistory.h"
+#include "BlueprintPinCommands.h"
+#include "Editor/UI/Widgets/SAudioAssetPathPicker.h"
 #include "EngivixUI/Runtime/Widgets/Input/SCheckbox.h"
 
 #include "SBlueprintPreview.h"
@@ -22,6 +24,7 @@
 #include "EngivixUI/Editor/GraphNodes/Core/GraphNode.h"
 #include "EngivixUI/Editor/GraphNodes/Core/GraphPin.h"
 #include "EngivixUI/Editor/GraphNodes/Core/Types/GraphTypes.h"
+#include "EngivixUI/Editor/GraphNodes/Widgets/SGraphPanel.h"
 #include "Editor/UI/Widgets/EditorCommonWidgets.h"
 #include "EngivixUI/Runtime/Widgets/Input/SVectorInput.h"
 #include "EngivixUI/Runtime/Widgets/Visual/SIcon.h"
@@ -61,17 +64,10 @@ static BlueprintVariable* FindLocalVariableById(const std::shared_ptr<BlueprintE
     return nullptr;
 }
 
-class ChangePinDefaultValueCommand : public Engivix::ICommand {
-public:
-    ChangePinDefaultValueCommand(std::shared_ptr<Engivix::UI::GraphPin> pin, const std::string& oldVal, const std::string& newVal)
-        : m_pin(pin), m_oldVal(oldVal), m_newVal(newVal) {}
-    void Execute() override { if (m_pin) m_pin->defaultValue = m_newVal; }
-    void Undo() override { if (m_pin) m_pin->defaultValue = m_oldVal; }
-    std::string GetDescription() const override { return "Change Pin Value"; }
-private:
-    std::shared_ptr<Engivix::UI::GraphPin> m_pin;
-    std::string m_oldVal, m_newVal;
-};
+static bool IsAudioPathNode(const Engivix::UI::GraphNode& node) {
+    return node.nodeType == "audio_play_2d" || node.nodeType == "audio_play_at" ||
+        node.nodeType == "audio_play_music" || node.nodeType == "audio_crossfade_music";
+}
 
 class ChangeComponentPropertyCommand : public Engivix::ICommand {
 public:
@@ -197,7 +193,30 @@ static Ref<Engivix::UI::SWidget> BuildNodePropertiesPanel(const std::shared_ptr<
             auto row = SNew(SHorizontalBox).spacing(8);
             *row << hSlot().basis(100).vCenter()[
                 SNew(STextBlock).text(pin->name).color(glm::vec4(0.7f, 0.7f, 0.7f, 1.0f))];
-            if (pin->type == Engivix::UI::PinType::Float || pin->type == Engivix::UI::PinType::String || pin->type == Engivix::UI::PinType::Integer) {
+            if (pin->name == "SoundPath" && IsAudioPathNode(*node)) {
+                std::weak_ptr<BlueprintEditorPanel::State> weakState = state;
+                auto picker = CreateRef<SAudioAssetPathPicker>();
+                picker->editor(state->Editor).path(pin->defaultValue);
+                WeakRef<SAudioAssetPathPicker> weakPicker(picker);
+                picker->onPathChanged([weakState, weakPicker, pin](const std::string& value) {
+                        if (value == pin->defaultValue) return;
+                        const std::string oldValue = pin->defaultValue;
+                        auto onChanged = [weakState, weakPicker, pin]() {
+                            if (auto currentPicker = weakPicker.lock()) currentPicker->path(pin->defaultValue);
+                            if (auto current = weakState.lock()) {
+                                current->MarkDirty();
+                                if (auto graphPanel = current->GraphPanel.lock()) {
+                                    if (auto graph = graphPanel->getGraph()) graph->notifyStructureChanged();
+                                }
+                            }
+                        };
+                        auto command = std::make_shared<ChangePinDefaultValueCommand>(pin, oldValue, value, std::move(onChanged));
+                        Engivix::CommandHistory::ExecuteCommand(command);
+                    });
+                picker->hFill();
+                picker->heightOverride(25.0f);
+                *row << hSlot().fill().vCenter()[picker];
+            } else if (pin->type == Engivix::UI::PinType::Float || pin->type == Engivix::UI::PinType::String || pin->type == Engivix::UI::PinType::Integer) {
                 auto edit = SNew(SEditableText).text(pin->defaultValue)
                     .onTextCommitted([pin](const std::string& val) {
                         if (val != pin->defaultValue) {

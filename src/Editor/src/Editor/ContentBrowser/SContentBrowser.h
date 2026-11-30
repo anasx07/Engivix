@@ -139,6 +139,7 @@ public:
     // --- Accessors ---
     const std::set<std::filesystem::path>& GetSelectedPaths() const { return m_selectedPaths; }
     std::filesystem::path GetSelectedPath() const { return m_selectedPaths.empty() ? std::filesystem::path() : *m_selectedPaths.begin(); }
+    const std::vector<FContentRoot>& getRoots() const { return m_roots; }
     void createMaterial();
     void createMaterialFromTexture(const std::string& texturePath);
     void createNewFolder();

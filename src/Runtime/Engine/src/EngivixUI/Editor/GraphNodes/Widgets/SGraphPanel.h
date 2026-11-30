@@ -22,6 +22,15 @@ public:
     
     // Set the graph data model
     void setGraph(Ref<Graph> graph);
+
+    using FStringPinDefaultValueWidgetFactory = SGraphNode::FStringPinDefaultValueWidgetFactory;
+    SGraphPanel& stringPinDefaultValueWidgetFactory(FStringPinDefaultValueWidgetFactory factory) {
+        m_stringPinDefaultValueWidgetFactory = std::move(factory);
+        for (auto& nodeWidget : m_nodeWidgets) {
+            nodeWidget->setStringPinDefaultValueWidgetFactory(m_stringPinDefaultValueWidgetFactory);
+        }
+        return *this;
+    }
     
     // Sync node widgets with graph model
     void syncNodeWidgets();
@@ -284,6 +293,7 @@ protected:
     FOnDeleteRequested m_onDeleteRequested;
     FOnDrop m_onDrop;
     FOnGraphChanged m_onGraphChanged;
+    FStringPinDefaultValueWidgetFactory m_stringPinDefaultValueWidgetFactory;
     FOnSelectionChanged m_onSelectionChanged;
     FOnTick m_onTickCallback;
     FOnConnectionDroppedOnCanvas m_onConnectionDroppedOnCanvas;

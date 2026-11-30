@@ -1,5 +1,6 @@
 // Force Recompile BlueprintEditorPanel.cpp
 #include "BlueprintEditorPanel.h"
+#include "BlueprintPinCommands.h"
 #include "BlueprintRecipesPanel.h"
 #include "EditorApp.h"
 #include "Engivix/Application.h"
@@ -50,6 +51,8 @@
 #include "Editor/Viewport/BlueprintViewportClient.h"
 
 #include "Editor/UI/Widgets/EditorCommonWidgets.h"
+#include "Editor/UI/Widgets/SAudioAssetPathPicker.h"
+#include "Engivix/Core/CommandHistory.h"
 
 namespace Engivix {
 
@@ -399,6 +402,36 @@ static Ref<Engivix::UI::SWidget> BuildGraphCanvas(
     if (!targetGraph) targetGraph = CreateRef<Graph>();
     auto graphPanel = SNew(SGraphPanel);
     graphPanel->setGraph(targetGraph);
+    graphPanel->onGraphChanged([weakState = std::weak_ptr<State>(state)]() {
+        if (auto current = weakState.lock()) current->MarkDirty();
+    });
+    graphPanel->stringPinDefaultValueWidgetFactory(
+        [weakState = std::weak_ptr<State>(state)](
+            Ref<GraphNode> node,
+            std::shared_ptr<GraphPin> pin,
+            std::function<void()> notifyGraphChanged) -> Ref<SWidget> {
+            if (!node || !pin || pin->name != "SoundPath") return nullptr;
+            if (node->nodeType != "audio_play_2d" && node->nodeType != "audio_play_at" &&
+                node->nodeType != "audio_play_music" && node->nodeType != "audio_crossfade_music") return nullptr;
+
+            auto current = weakState.lock();
+            if (!current || !current->Editor) return nullptr;
+            auto picker = CreateRef<SAudioAssetPathPicker>();
+            picker->editor(current->Editor).path(pin->defaultValue);
+            WeakRef<SAudioAssetPathPicker> weakPicker(picker);
+            picker->onPathChanged([weakState, weakPicker, pin, notifyGraphChanged](const std::string& value) {
+                    if (!pin || pin->defaultValue == value) return;
+                    auto onChanged = [weakState, weakPicker, pin, notifyGraphChanged]() {
+                        if (auto currentPicker = weakPicker.lock()) currentPicker->path(pin->defaultValue);
+                        if (notifyGraphChanged) notifyGraphChanged();
+                        if (auto state = weakState.lock()) state->MarkDirty();
+                    };
+                    CommandHistory::ExecuteCommand(std::make_shared<ChangePinDefaultValueCommand>(
+                        pin, pin->defaultValue, value, std::move(onChanged)));
+                });
+            picker->widthOverride(150.0f).heightOverride(24.0f);
+            return picker;
+        });
 
     graphPanel->watermarkText(watermarkText);
     graphPanel->watermarkColor({1.0f, 1.0f, 1.0f, 0.04f});

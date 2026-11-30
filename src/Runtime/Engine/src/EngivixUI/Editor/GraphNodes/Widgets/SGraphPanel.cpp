@@ -88,6 +88,7 @@ void SGraphPanel::syncNodeWidgets() {
 
         if (!hasWidget) {
             auto nodeWidget = CreateRef<SGraphNode>(node);
+            nodeWidget->setStringPinDefaultValueWidgetFactory(m_stringPinDefaultValueWidgetFactory);
             nodeWidget->onNodeChanged = [this]() { if (m_onGraphChanged) m_onGraphChanged(); };
             nodeWidget->positionAbsolute();
             m_nodeWidgets.push_back(nodeWidget);

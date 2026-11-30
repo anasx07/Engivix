@@ -32,6 +32,7 @@ enum class ENodeDirtyFlags : uint32_t {
 class ENG_UI_EDITOR_API SGraphNode : public SCompoundWidget {
 public:
     using Ptr = Ref<SGraphNode>;
+    using FStringPinDefaultValueWidgetFactory = std::function<Ref<SWidget>(Ref<GraphNode>, std::shared_ptr<GraphPin>, std::function<void()>)>;
     
     SGraphNode(Ref<GraphNode> node);
     
@@ -48,6 +49,11 @@ public:
     void construct();
     void markDirty(ENodeDirtyFlags flag);
     void refresh();
+    void setStringPinDefaultValueWidgetFactory(FStringPinDefaultValueWidgetFactory factory) {
+        m_stringPinDefaultValueWidgetFactory = std::move(factory);
+        markDirty(ENodeDirtyFlags::Pins);
+        refresh();
+    }
     
     void setSelected(bool selected);
     bool isSelected() const { return m_isSelected; }
@@ -71,6 +77,7 @@ public:
 
 protected:
     Ref<GraphNode> m_node;
+    FStringPinDefaultValueWidgetFactory m_stringPinDefaultValueWidgetFactory;
     
     Ref<SVerticalBox> m_rootLayout;
     Ref<SLabel> m_titleLabel;
