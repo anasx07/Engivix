@@ -21,11 +21,17 @@ concurrency:
 jobs:
   build-and-test-win64:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: win64-ninja-release
+          max-size: 1G
 
       - name: Setup MSVC x64 Developer Environment
         uses: ilammy/msvc-dev-cmd@v1
