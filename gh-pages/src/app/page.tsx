@@ -70,14 +70,37 @@ export default function Home() {
           </div>
 
           <div className="space-y-3">
-            <h3 className="text-white font-semibold text-lg">Quick Start Installation</h3>
-            <p className="text-zinc-400 text-sm">To clone the engine source, package assets, and compile the full debug editor target on Windows:</p>
+            <h3 className="text-white font-semibold text-lg">Quick Start — Standalone Download (Recommended)</h3>
+            <p className="text-zinc-400 text-sm">
+              Download the zero-setup Win64 package (~50 MB) and double-click <code className="text-zinc-200 font-mono">EngivixEditor.exe</code>. No Visual Studio, CMake, Ninja, Vulkan SDK, Python, or VC++ Redistributable required for Lua/Blueprint projects.
+            </p>
+            <div className="flex flex-wrap gap-3">
+              <a
+                href="https://github.com/anasx07/Engivix/releases/latest/download/Engivix-Release-Win64.zip"
+                className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm px-4 py-2 rounded-lg transition-colors"
+              >
+                Download v1.2.0 (Win64 ~50 MB)
+              </a>
+              <a
+                href="https://github.com/anasx07/Engivix/releases/tag/v1.2.0"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 font-medium text-sm px-4 py-2 rounded-lg transition-colors"
+              >
+                Release Notes
+              </a>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <h3 className="text-white font-semibold text-lg">Build from Source (100% Offline)</h3>
+            <p className="text-zinc-400 text-sm">All third-party dependencies are vendored and stripped inside <code className="text-zinc-200 font-mono">ThirdParty/</code> (~88 MB) for zero-internet offline builds:</p>
             <div className="bg-black border border-zinc-800 p-4 rounded-lg relative font-mono text-sm text-zinc-300">
-              <pre>{`git clone https://github.com/engivix/Engivix.git
+              <pre>{`git clone https://github.com/anasx07/Engivix.git
 cd Engivix
-Build_Debug_Editor.bat`}</pre>
+Build_Ninja_Release_Editor.bat`}</pre>
               <button 
-                onClick={() => copyToClipboard(`git clone https://github.com/engivix/Engivix.git\ncd Engivix\nBuild_Debug_Editor.bat`, "clone")}
+                onClick={() => copyToClipboard(`git clone https://github.com/anasx07/Engivix.git\ncd Engivix\nBuild_Ninja_Release_Editor.bat`, "clone")}
                 className="absolute top-3 right-3 text-zinc-500 hover:text-white transition-colors"
               >
                 {copiedText === "clone" ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
@@ -803,15 +826,21 @@ Audio.SetPitch(h, 1.08)`}</pre>
           </div>
           <span className="font-bold tracking-tight text-white text-lg">ENGIVIX</span>
           <span className="text-[10px] uppercase font-mono tracking-widest bg-zinc-800/80 border border-zinc-700/50 px-2 py-0.5 rounded text-emerald-400 font-bold">
-            v1.2.0 Debug
+            v1.2.0 Release
           </span>
         </div>
 
         <div className="flex items-center gap-4 text-zinc-400 text-sm">
           <a href="#docs" className="hover:text-white transition-colors">Documentation</a>
           <span className="text-zinc-800">|</span>
+          <a
+            href="https://github.com/anasx07/Engivix/releases/latest/download/Engivix-Release-Win64.zip"
+            className="flex items-center gap-1.5 hover:bg-emerald-500 transition-colors text-white bg-emerald-600 px-3 py-1.5 rounded-lg font-medium"
+          >
+            Download v1.2.0
+          </a>
           <a 
-            href="https://github.com/engivix/Engivix" 
+            href="https://github.com/anasx07/Engivix" 
             target="_blank" 
             rel="noopener noreferrer"
             className="flex items-center gap-1.5 hover:text-white transition-colors text-zinc-300 bg-zinc-900 border border-zinc-800 px-3 py-1.5 rounded-lg"
