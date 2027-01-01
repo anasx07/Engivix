@@ -1,6 +1,7 @@
 /build
 /build-ninja/
 /build-ninja-debug/
+/dist/
 /cache
 .engivix_ddc/
 *.ddc
