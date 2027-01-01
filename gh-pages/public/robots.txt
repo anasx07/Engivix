@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://anasx07.github.io/Engivix/sitemap.xml
