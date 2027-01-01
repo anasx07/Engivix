@@ -1,6 +1,8 @@
 # Engivix Engine
 
+[![Engivix CI](https://github.com/anasx07/Engivix/actions/workflows/ci.yml/badge.svg)](https://github.com/anasx07/Engivix/actions/workflows/ci.yml)
 [![Download v1.2.0](https://img.shields.io/badge/Download-v1.2.0%20Win64%20(~50%20MB)-10b981?style=for-the-badge&logo=github)](https://github.com/anasx07/Engivix/releases/tag/v1.2.0)
+[![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](./LICENSE)
 [![Vertical Slices](https://img.shields.io/badge/Vertical%20Slices-View%20Roadmap%20%26%20Status-2563eb?style=for-the-badge)](./VERTICAL_SLICES.md)
 
 ## Quick Start (Zero-Setup Standalone)
