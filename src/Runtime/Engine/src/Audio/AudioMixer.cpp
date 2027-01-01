@@ -300,18 +300,11 @@ namespace Engivix {
         }
 
         ~BackendState() {
-            for (auto& slot : PooledVoices) {
-                ReleasePooledSlot(slot);
-            }
-            for (auto& [sceneId, voices] : Voices) {
-                (void)sceneId;
-                for (auto& [entityId, voice] : voices) {
-                    (void)entityId;
-                    ReleaseVoice(*voice);
-                }
-            }
-            SoundCache.clear();
-            if (EngineInitialized) ma_engine_uninit(&Engine);
+            // Note: Do NOT call ma_engine_uninit(&Engine) during static destruction inside
+            // Engine.dll (DLL_PROCESS_DETACH holds the Windows loader lock and joining miniaudio's
+            // WASAPI thread deadlocks on headless VMs with no audio hardware!). The OS reclaims
+            // audio device handles cleanly on process exit.
+            EngineInitialized = false;
         }
     };
 

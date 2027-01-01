@@ -53,6 +53,7 @@ jobs:
         run: cmake --build build-ci --target Engine EngivixProjectTool EngivixRuntimeTests
 
       - name: Run Headless CPU Unit Tests
+        timeout-minutes: 5
         run: >
           .\build-ci\bin\EngivixRuntimeTests.exe
           --gtest_filter="*SkeletalAnimation*:*MotionMatching*:*AudioCue*:*SceneTests*:*LinearAllocator*:*ECSParallel*"
