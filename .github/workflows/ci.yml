@@ -1,0 +1,52 @@
+name: Engivix CI
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'gh-pages/**'
+  pull_request:
+    branches: [ main ]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'gh-pages/**'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test-win64:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Configure CMake (100% Offline Ninja Release)
+        run: >
+          cmake -S . -B build-ci -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+
+      - name: Build Core Runtime, Tooling & Unit Tests
+        run: cmake --build build-ci --target Engine EngivixProjectTool EngivixRuntimeTests
+
+      - name: Run Headless CPU Unit Tests
+        run: >
+          .\build-ci\bin\EngivixRuntimeTests.exe
+          --gtest_filter="*SkeletalAnimation*:*MotionMatching*:*AudioCue*:*SceneTests*:*LinearAllocator*:*ECSParallel*"
