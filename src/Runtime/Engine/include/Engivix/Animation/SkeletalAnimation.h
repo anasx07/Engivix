@@ -7,6 +7,7 @@
 #include "Engivix/Animation/BlendSpace2D.h"
 #include <string>
 #include <vector>
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -61,6 +62,16 @@ namespace Engivix {
         std::string Name;
         glm::mat4 Transformation = glm::mat4(1.0f);
         std::vector<SkeletonNode> Children;
+    };
+
+    // Cache-friendly topologically sorted bone node (ParentIndex < index for all non-root nodes).
+    struct FlatBone {
+        glm::mat4 LocalTransform = glm::mat4(1.0f);
+        glm::mat4 OffsetMatrix = glm::mat4(1.0f);
+        uint16_t ParentIndex = UINT16_MAX;
+        int16_t BoneID = -1;
+        uint8_t AimFlags = 0; // bit 0 = spine, bit 1 = head
+        uint8_t Reserved = 0;
     };
 
     class ENGIVIX_API Skeleton : public Asset {
@@ -180,12 +191,18 @@ namespace Engivix {
 
         static Ref<AnimationClip> LoadFromFile(const std::string& filepath, Ref<Skeleton> skeleton = nullptr);
         static std::vector<Ref<AnimationClip>> LoadAllFromFile(const std::string& filepath, Ref<Skeleton> skeleton = nullptr);
+        static void ClearCache();
+        static void InvalidateCache(const std::string& filepath);
+
+        // Dual-format cooked binary serialization for DerivedDataCache (AI/Editor keeps JSON .exanim)
+        bool SerializeCookedBinary(std::vector<uint8_t>& outBytes) const;
+        bool DeserializeCookedBinary(const uint8_t* data, size_t size);
     };
 
     class ENGIVIX_API Animator : public RefCounted {
     public:
         Animator(Ref<Skeleton> skeleton = nullptr);
-        ~Animator() override = default;
+        ~Animator() override;
 
         void UpdateAnimation(float dt);
         void PlayAnimation(Ref<AnimationClip> anim, bool loop = true);
@@ -218,6 +235,43 @@ namespace Engivix {
 
         // Bone Sockets: Returns the current world/character-space matrix of a bone (e.g. "RightHand")
         bool GetSocketTransform(const std::string& socketBoneName, glm::mat4& outTransform) const;
+
+        // Upper-Body Layered Blending (UE5 Layered Blend Per Bone)
+        // Plays a clip exclusively on the maskRootBone and its descendants (e.g. Spine -> Arms/Head)
+        // while locomotion continues uninterrupted on the lower body!
+        void PlayUpperBodyLayer(Ref<AnimationClip> clip, float weight = 1.0f, bool loop = false, const std::string& maskRootBone = "Spine");
+        void SetUpperBodyLayerWeight(float weight);
+        void ClearUpperBodyLayer();
+        bool IsUpperBodyLayerActive() const;
+
+        // Root Motion Extraction & Consumption (UE5 / Unity Mecanim standard)
+        // Extracts XZ translation delta from the Hips/Root bone each UpdateAnimation(dt) and
+        // removes the XZ offset from the visual pose so gameplay physics drives real movement.
+        void SetRootMotionEnabled(bool enabled);
+        bool IsRootMotionEnabled() const;
+        glm::vec3 ConsumeRootMotionDelta();
+        glm::vec3 GetRootMotionDelta() const;
+
+        // Physical Hit-Reaction (RAGE Euphoria / UE5 Physical Animation PD-Controller)
+        void TriggerHitReaction(const glm::vec3& hitDirectionLocal, float impulseMagnitude, const std::string& boneName = "");
+        bool IsHitReactionActive() const;
+        glm::quat GetHitReactionBoneOffset() const;
+
+        // Pose-Search Motion Matching (Frostbite FC26 / UE5 Pose Search)
+        void SetMotionMatchingEnabled(bool enabled);
+        bool IsMotionMatchingEnabled() const;
+        void ClearMotionDatabase();
+        void AddMotionPose(const std::string& clipPath, float timestamp, const glm::vec2& localVelocityXZ, const glm::vec2& localFacingXZ);
+        bool UpdateMotionMatching(const glm::vec2& desiredVelocityXZ, const glm::vec2& desiredFacingXZ, float deltaTime, float blendDuration = 0.15f);
+
+        // Inertialization Blending (UE5.3+ / Gears of War 5 standard):
+        // Single-clip evaluation with C2-smooth quintic pose-offset decay. Handles rapid interrupts
+        // (Attack -> Dodge -> Run) cleanly with ZERO 2x clip evaluation cost!
+        void SetInertializationEnabled(bool enabled);
+        bool IsInertializationEnabled() const;
+        void RequestInertialization(Ref<AnimationClip> targetAnim, float blendDuration = 0.18f, bool loop = true);
+        bool IsInertializing() const;
+        float GetInertializationWeight() const;
         glm::mat4 GetSocketTransform(const std::string& socketBoneName) const {
             glm::mat4 out(1.0f);
             GetSocketTransform(socketBoneName, out);
@@ -226,9 +280,7 @@ namespace Engivix {
         bool GetBoneTransform(const std::string& boneName, glm::mat4& outTransform) const {
             return GetSocketTransform(boneName, outTransform);
         }
-        const std::unordered_map<std::string, glm::mat4>& GetBoneGlobalTransforms() const {
-            return m_BoneGlobalTransforms;
-        }
+        const std::unordered_map<std::string, glm::mat4>& GetBoneGlobalTransforms() const;
 
         // Inverse Kinematics & Procedural Bone Posing
         void ApplyBoneOffset(const std::string& boneName, const glm::vec3& offsetModelSpace, bool propagateToDescendants = true);
@@ -264,6 +316,8 @@ namespace Engivix {
         void SetSkeleton(Ref<Skeleton> skeleton);
         Ref<Skeleton> GetSkeleton() const { return m_Skeleton; }
         Ref<AnimationClip> GetCurrentAnimation() const { return m_CurrentAnimation; }
+        Ref<AnimationClip> GetTargetAnimation() const { return m_TargetAnimation; }
+        bool IsCrossFading() const { return m_IsCrossFading; }
 
         const std::vector<glm::mat4>& GetFinalBoneMatrices() const { return m_FinalBoneMatrices; }
 
@@ -278,6 +332,24 @@ namespace Engivix {
         float GetCurrentTime() const { return m_CurrentTime; }
 
     private:
+        struct FlatCache;
+
+        void EnsureFlatHierarchy() const;
+        void RebuildFlatHierarchy();
+        void RefreshAimFlags();
+        const BoneChannel* const* GetFlatClipChannels(const AnimationClip* clip, size_t cacheSlot);
+        void SyncBoneGlobalTransformsMap() const;
+        void CalculateBoneTransformFlat();
+        void CalculateBlendedBoneTransformFlat(
+            const AnimationClip* animA, float timeA,
+            const AnimationClip* animB, float timeB,
+            float blendWeight
+        );
+        void CalculateMultiBlendedBoneTransformFlat(
+            const std::vector<const AnimationClip*>& clips,
+            const std::vector<float>& times,
+            const std::vector<float>& weights
+        );
         void CalculateBoneTransform(const SkeletonNode& node, const glm::mat4& parentTransform);
         void CalculateBlendedBoneTransform(
             const SkeletonNode& node,
@@ -323,7 +395,10 @@ namespace Engivix {
         float m_PlaybackSpeed = 1.0f;
 
         std::vector<glm::mat4> m_FinalBoneMatrices;
-        std::unordered_map<std::string, glm::mat4> m_BoneGlobalTransforms;
+        mutable std::unordered_map<std::string, glm::mat4> m_BoneGlobalTransforms;
+
+        // PIMPL cache for flattened topological hierarchy & clip bindings (keeps DLL ABI stable)
+        std::unique_ptr<FlatCache> m_FlatCache;
 
         AnimNotifyCallbackFn m_NotifyCallback;
         std::vector<AnimNotifyEvent> m_TriggeredNotifiesThisFrame;

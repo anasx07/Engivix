@@ -10,6 +10,10 @@
 #define MAX_LIGHTS_PER_CLUSTER 64
 #define MAX_GLOBAL_LIGHT_INDICES 131072
 
+#include "VirtualShadowMap.hlsli"
+StructuredBuffer<VSMPageTableEntry> g_VSMPageTable : register(t17);
+Texture2DArray g_VSMPhysicalAtlas : register(t18);
+
 cbuffer SceneCB : register(b0)
 {
     row_major float4x4 g_View;
@@ -41,7 +45,6 @@ cbuffer SceneCB : register(b0)
     float4 g_CascadeSplits;      // x: c0, y: c1, z: c2, w: c3
     float4 g_CascadeParams;
     row_major float4x4 g_SpotLightSpaceMatrices[4];
-    float4 g_PointLightShadowParams[4];
     float4 g_RayTracingParams;   // x: RTShadowEnabled, y: RTReflectionsEnabled, z: MaxDist, w: Samples
 };
 
@@ -175,19 +178,38 @@ struct GPUMaterialData
     float4 DistortionParams;
     float4 HitFlashParams;
     float4 AlphaParams;
+    uint   AlbedoTexID;
+    uint   NormalTexID;
+    uint   RoughnessTexID;
+    uint   MetallicTexID;
+    uint   EmissionTexID;
+    uint   PadTex0;
+    uint   PadTex1;
+    uint   PadTex2;
 };
+
+#ifdef ENGIVIX_BINDLESS_GBUFFER
+Texture2D g_BindlessTextures[] : register(t0, space2);
+#endif
 
 StructuredBuffer<GPUDrivenInstance> g_InstanceBuffer           : register(t5);
 StructuredBuffer<uint>              g_CompactedInstanceIndices : register(t6);
 StructuredBuffer<GPUMaterialData>   g_MaterialBuffer           : register(t7);
+struct BoneMatrixEntry
+{
+    row_major float4x4 Matrix;
+};
+StructuredBuffer<BoneMatrixEntry>    g_BoneMatrices            : register(t8);
 
 struct VSInput
 {
-    float3 position  : POSITION;
-    float3 normal    : NORMAL;
-    float2 uv        : TEXCOORD0;
-    float3 tangent   : TANGENT;
-    float3 bitangent : BINORMAL;
+    float3 position     : POSITION;
+    float3 normal       : NORMAL;
+    float2 uv           : TEXCOORD0;
+    float3 tangent      : TANGENT;
+    float3 bitangent    : BINORMAL;
+    int4   boneIDs      : BLENDINDICES;
+    float4 boneWeights  : BLENDWEIGHT;
 };
 
 struct GBufferVSOutput
@@ -252,26 +274,69 @@ GBufferVSOutput gbufferVS(VSInput input, uint instanceID : SV_InstanceID)
     float4x4 invModel  = g_InvModel;
     float4x4 prevModel = g_PrevModel;
     uint matID         = 0;
+    uint bonePacked    = (g_ObjPad.x & 0xFFFFFu) | ((g_ObjPad.y & 0xFFFu) << 20);
 
     if (g_UseGPUInstancing != 0)
     {
         uint realInstanceIdx = g_CompactedInstanceIndices[g_BatchStartOffset + instanceID];
         GPUDrivenInstance inst = g_InstanceBuffer[realInstanceIdx];
-        model     = inst.Model;
-        invModel  = inst.InvModel;
-        prevModel = inst.PrevModel;
-        matID     = inst.MaterialID;
+        model      = inst.Model;
+        invModel   = inst.InvModel;
+        prevModel  = inst.PrevModel;
+        matID      = inst.MaterialID;
+        bonePacked = inst.Pad0;
     }
 
-    float4 worldPos    = mul(float4(input.position, 1.0f), model);
+    float3 localPos  = input.position;
+    float3 localNorm = input.normal;
+    float3 localTang = input.tangent;
+    float3 localBit  = input.bitangent;
+
+    uint boneOffset = bonePacked & 0xFFFFFu;
+    uint boneCount  = bonePacked >> 20;
+    if (boneCount > 0)
+    {
+        float4 skPos  = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        float3 skNorm = float3(0.0f, 0.0f, 0.0f);
+        float3 skTang = float3(0.0f, 0.0f, 0.0f);
+        float3 skBit  = float3(0.0f, 0.0f, 0.0f);
+        float totalW  = 0.0f;
+
+        [unroll]
+        for (int k = 0; k < 4; ++k)
+        {
+            int bId = input.boneIDs[k];
+            float w = input.boneWeights[k];
+            if (bId >= 0 && (uint)bId < boneCount && w > 1e-5f)
+            {
+                row_major float4x4 bm = g_BoneMatrices[boneOffset + (uint)bId].Matrix;
+                float3x3 bm3 = (float3x3)bm;
+                skPos  += mul(float4(localPos, 1.0f), bm) * w;
+                skNorm += mul(localNorm, bm3) * w;
+                skTang += mul(localTang, bm3) * w;
+                skBit  += mul(localBit, bm3) * w;
+                totalW += w;
+            }
+        }
+        if (totalW > 1e-4f)
+        {
+            float invW = 1.0f / totalW;
+            localPos  = skPos.xyz * invW;
+            localNorm = (length(skNorm) > 1e-5f) ? normalize(skNorm) : input.normal;
+            localTang = (length(skTang) > 1e-5f) ? normalize(skTang) : input.tangent;
+            localBit  = (length(skBit) > 1e-5f) ? normalize(skBit) : input.bitangent;
+        }
+    }
+
+    float4 worldPos    = mul(float4(localPos, 1.0f), model);
     output.worldPos    = worldPos.xyz;
     output.position    = mul(worldPos, g_ViewProj);
-    output.normal      = normalize(mul(invModel, float4(input.normal, 0.0f)).xyz);
-    output.tangent     = normalize(mul(float4(input.tangent, 0.0f), model).xyz);
-    output.bitangent   = normalize(mul(float4(input.bitangent, 0.0f), model).xyz);
+    output.normal      = normalize(mul(invModel, float4(localNorm, 0.0f)).xyz);
+    output.tangent     = normalize(mul(float4(localTang, 0.0f), model).xyz);
+    output.bitangent   = normalize(mul(float4(localBit, 0.0f), model).xyz);
     output.uv          = input.uv;
     output.currClipPos = output.position;
-    output.prevClipPos = mul(mul(float4(input.position, 1.0f), prevModel), g_PrevViewProj);
+    output.prevClipPos = mul(mul(float4(localPos, 1.0f), prevModel), g_PrevViewProj);
     output.materialID  = matID;
     return output;
 }
@@ -285,6 +350,18 @@ GBufferPSOutput gbufferPS(GBufferVSOutput input)
     #define MATERIAL_OPACITY_CLIP 0.333f
     #endif
     clip(mat.Opacity - MATERIAL_OPACITY_CLIP);
+#else
+    #if defined(CUSTOM_MATERIAL_COMPUTE)
+        float4 runtimeAlphaParams = (g_UseGPUInstancing != 0) ? g_MaterialBuffer[input.materialID].AlphaParams : float4(0.0f, 0.5f, 0.0f, 0.0f);
+    #elif defined(ENGIVIX_BINDLESS_GBUFFER)
+        float4 runtimeAlphaParams = (g_UseGPUInstancing != 0) ? g_MaterialBuffer[input.materialID].AlphaParams : g_AlphaParams;
+    #else
+        float4 runtimeAlphaParams = g_AlphaParams;
+    #endif
+    if (runtimeAlphaParams.x > 0.5f)
+    {
+        clip(mat.Opacity - max(runtimeAlphaParams.y, 0.01f));
+    }
 #endif
 
     GBufferPSOutput output;
@@ -491,6 +568,13 @@ void clusterCullingCS(uint3 DTid : SV_DispatchThreadID)
 
     uint clusterIndex = cz * (CLUSTER_GRID_X * CLUSTER_GRID_Y) + cy * CLUSTER_GRID_X + cx;
 
+    // Early-out when there are no local point/spot lights to assign
+    if (g_ClusterPointLightCount == 0 && g_ClusterSpotLightCount == 0)
+    {
+        g_RWClusterGrid[clusterIndex] = uint4(0, 0, 0, 0);
+        return;
+    }
+
     float2 tileMinUV = float2(float(cx) / float(CLUSTER_GRID_X), float(cy) / float(CLUSTER_GRID_Y));
     float2 tileMaxUV = float2(float(cx + 1) / float(CLUSTER_GRID_X), float(cy + 1) / float(CLUSTER_GRID_Y));
 
@@ -504,10 +588,11 @@ void clusterCullingCS(uint3 DTid : SV_DispatchThreadID)
     float tileNearZ = zNear * pow(max(zFar / zNear, 1.0001f), float(cz) / float(CLUSTER_GRID_Z));
     float tileFarZ  = zNear * pow(max(zFar / zNear, 1.0001f), float(cz + 1) / float(CLUSTER_GRID_Z));
 
-    float4 p0 = mul(float4(minX, minY, 1.0f, 1.0f), g_ClusterInvProj);
-    float4 p1 = mul(float4(maxX, minY, 1.0f, 1.0f), g_ClusterInvProj);
-    float4 p2 = mul(float4(minX, maxY, 1.0f, 1.0f), g_ClusterInvProj);
-    float4 p3 = mul(float4(maxX, maxY, 1.0f, 1.0f), g_ClusterInvProj);
+    // Use interior NDC depth z=0.5 so frustum rays are valid for both Standard-Z and Reversed-Z
+    float4 p0 = mul(float4(minX, minY, 0.5f, 1.0f), g_ClusterInvProj);
+    float4 p1 = mul(float4(maxX, minY, 0.5f, 1.0f), g_ClusterInvProj);
+    float4 p2 = mul(float4(minX, maxY, 0.5f, 1.0f), g_ClusterInvProj);
+    float4 p3 = mul(float4(maxX, maxY, 0.5f, 1.0f), g_ClusterInvProj);
 
     float3 r0 = p0.xyz / p0.w;
     float3 r1 = p1.xyz / p1.w;
@@ -542,7 +627,7 @@ void clusterCullingCS(uint3 DTid : SV_DispatchThreadID)
         if (pl.Color.w <= 0.001f) continue;
 
         float3 posView = mul(float4(pl.Position.xyz, 1.0f), g_ClusterView).xyz;
-        float radius = pl.Position.w;
+        float radius = pl.Position.w * 1.08f; // Small conservative margin prevents hard tile-edge seams
 
         float3 closestPt = clamp(posView, aabbMin, aabbMax);
         float3 delta = closestPt - posView;
@@ -565,7 +650,7 @@ void clusterCullingCS(uint3 DTid : SV_DispatchThreadID)
         if (sl.Direction.w <= 0.001f) continue;
 
         float3 posView = mul(float4(sl.Position.xyz, 1.0f), g_ClusterView).xyz;
-        float range = sl.Position.w;
+        float range = sl.Position.w * 1.08f; // Small conservative margin prevents hard tile-edge seams
 
         float3 closestPt = clamp(posView, aabbMin, aabbMax);
         float3 delta = closestPt - posView;
@@ -617,13 +702,18 @@ Texture2D g_GBufferEmissive     : register(t3);
 Texture2D g_GBufferSceneDepth   : register(t4);
 Texture2D g_SSAOBlurredTexture  : register(t5);
 Texture2DArray g_ShadowMapTexture : register(t6);
-Texture2DArray g_SpotShadowTexture   : register(t7);
-TextureCubeArray g_PointShadowCube   : register(t8);
 
 TextureCube g_IrradianceMap     : register(t13);
 TextureCube g_PrefilterMap      : register(t14);
 Texture2D   g_BRDFLutTexture    : register(t15);
 Texture2D   g_RayTracedShadowTexture : register(t16);
+Texture2D   g_PointShadowAtlas  : register(t19);
+StructuredBuffer<float4> g_PointShadowAtlasRects : register(t20);
+struct SpotShadowMatrixEntry
+{
+    row_major float4x4 Matrix;
+};
+StructuredBuffer<SpotShadowMatrixEntry> g_SpotShadowAtlasMatrices : register(t21);
 
 StructuredBuffer<uint4> g_ClusterGrid          : register(t11);
 StructuredBuffer<uint>  g_GlobalLightIndexList : register(t12);
@@ -777,83 +867,169 @@ float CalculateDirectionalShadow(float3 worldPos, float3 N, float viewDepth, ino
     return lerp(1.0f - g_ShadowParams.z, 1.0f, shadow);
 }
 
-float CalculateSpotShadow(float3 worldPos, float3 N, int shadowIndex = 0)
+// Shared Dynamic 2D Shadow Atlas Spot Light sampling (Frostbite / Unity HDRP / Doom Eternal).
+// Spot light tiles live in g_PointShadowAtlasRects[768 + spotAtlasIdx].
+float CalculateSpotShadow(float3 worldPos, float3 N, int spotAtlasIdx)
 {
-    float4x4 lightMatrix = (shadowIndex >= 0 && shadowIndex < 4) ? g_SpotLightSpaceMatrices[shadowIndex] : g_SpotLightSpaceMatrix;
+    if (spotAtlasIdx < 0)
+    {
+        return 1.0f;
+    }
+
+    float4 rect = g_PointShadowAtlasRects[768 + spotAtlasIdx];
+    if (rect.z <= 0.0f || rect.w <= 0.0f)
+    {
+        return 1.0f;
+    }
+
+    float4x4 lightMatrix = g_SpotShadowAtlasMatrices[spotAtlasIdx].Matrix;
     float3 biasedPos = worldPos + N * 0.02f;
     float4 lightSpacePos = mul(float4(biasedPos, 1.0f), lightMatrix);
+    if (lightSpacePos.w <= 0.0001f)
+    {
+        return 1.0f;
+    }
     float3 projCoords = lightSpacePos.xyz / lightSpacePos.w;
 
-    float2 shadowUV;
-    shadowUV.x = projCoords.x * 0.5f + 0.5f;
-    shadowUV.y = -projCoords.y * 0.5f + 0.5f;
-    float currentDepth = projCoords.z - 0.0015f;
-
-    if (shadowUV.x < 0.001f || shadowUV.x > 0.999f ||
-        shadowUV.y < 0.001f || shadowUV.y > 0.999f ||
+    float2 uv;
+    uv.x = projCoords.x * 0.5f + 0.5f;
+    uv.y = -projCoords.y * 0.5f + 0.5f;
+    if (uv.x < 0.001f || uv.x > 0.999f ||
+        uv.y < 0.001f || uv.y > 0.999f ||
         projCoords.z > 1.0f || projCoords.z < 0.0f)
     {
         return 1.0f;
     }
 
-    float shadow = 0.0f;
-    float texelSize = 1.0f / 1024.0f;
+    float currentDepth = projCoords.z - 0.0015f;
+    float2 atlasMin = rect.xy;
+    float2 atlasMax = rect.xy + rect.zw;
+    float2 baseUV = atlasMin + saturate(uv) * rect.zw;
+    const float atlasTexel = 1.0f / 4096.0f;
 
+    float shadow = 0.0f;
     [unroll]
-    for (int x = -1; x <= 1; ++x)
+    for (int y = -1; y <= 1; ++y)
     {
         [unroll]
-        for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
         {
-            float2 offset = float2(x, y) * texelSize;
-            shadow += g_SpotShadowTexture.SampleCmpLevelZero(
-                g_ShadowSampler,
-                float3(shadowUV + offset, float(shadowIndex)),
-                currentDepth
-            );
+            float2 sampleUV = clamp(baseUV + float2(x, y) * atlasTexel, atlasMin, atlasMax);
+            shadow += g_PointShadowAtlas.SampleCmpLevelZero(g_ShadowSampler, sampleUV, currentDepth);
         }
     }
-    return shadow / 9.0f;
+    return shadow * (1.0f / 9.0f);
 }
 
-static const float3 g_PointCubeOffsets[8] = {
-    float3( 1,  1,  1), float3( 1, -1,  1), float3(-1, -1,  1), float3(-1,  1,  1),
-    float3( 1,  1, -1), float3( 1, -1, -1), float3(-1, -1, -1), float3(-1,  1, -1)
-};
-
-float CalculatePointShadow(float3 worldPos, float3 N, float3 lightPos, float lightRadius, int shadowIndex = 0)
+// Dynamic 2D Shadow Atlas sampling (Frostbite / Unity HDRP / Doom Eternal standard).
+// Selects the major-axis cubemap face matching D3D12/Vulkan lookAtLH + perspectiveLH_ZO,
+// maps into the light's dynamically allocated tile inside the 4096x4096 D32 atlas,
+// and performs a clamped 3x3 PCF filter with zero cross-tile bleeding.
+float CalculatePointShadowAtlas(float3 worldPos, float3 N, float3 lightPos, float lightRadius, int faceBase)
 {
     float3 biasedPos = worldPos + N * 0.02f;
-    float3 lightToFrag = biasedPos - lightPos;
-    float currentDist = max(abs(lightToFrag.x), max(abs(lightToFrag.y), abs(lightToFrag.z)));
-    float f = lightRadius;
-    float n = 0.1f;
-    if (currentDist >= f || currentDist <= n)
+    float3 d = biasedPos - lightPos;
+    float3 ad = abs(d);
+
+    int face = 0;
+    float major = 1.0f;
+    float2 uv = float2(0.5f, 0.5f);
+
+    if (ad.x >= ad.y && ad.x >= ad.z)
+    {
+        if (d.x > 0.0f)
+        {
+            face = 0; // +X
+            major = d.x;
+            uv = float2(-d.z, -d.y) / major * 0.5f + 0.5f;
+        }
+        else
+        {
+            face = 1; // -X
+            major = -d.x;
+            uv = float2(d.z, -d.y) / major * 0.5f + 0.5f;
+        }
+    }
+    else if (ad.y >= ad.x && ad.y >= ad.z)
+    {
+        if (d.y > 0.0f)
+        {
+            face = 2; // +Y
+            major = d.y;
+            uv = float2(d.x, d.z) / major * 0.5f + 0.5f;
+        }
+        else
+        {
+            face = 3; // -Y
+            major = -d.y;
+            uv = float2(d.x, -d.z) / major * 0.5f + 0.5f;
+        }
+    }
+    else
+    {
+        if (d.z > 0.0f)
+        {
+            face = 4; // +Z
+            major = d.z;
+            uv = float2(d.x, -d.y) / major * 0.5f + 0.5f;
+        }
+        else
+        {
+            face = 5; // -Z
+            major = -d.z;
+            uv = float2(-d.x, -d.y) / major * 0.5f + 0.5f;
+        }
+    }
+
+    const float f = lightRadius;
+    const float n = 0.1f;
+    if (major >= f || major <= n)
     {
         return 1.0f;
     }
 
-    float normZ = (f / (f - n)) * (1.0f - n / currentDist);
+    float4 rect = g_PointShadowAtlasRects[faceBase + face]; // (uMin, vMin, uScale, vScale)
+    if (rect.z <= 0.0f || rect.w <= 0.0f)
+    {
+        return 1.0f;
+    }
+
+    float normZ = (f / (f - n)) * (1.0f - n / major);
     float compareDepth = normZ - 0.002f;
 
-    float shadow = 0.0f;
-    float diskRadius = 0.015f;
+    float2 atlasMin = rect.xy;
+    float2 atlasMax = rect.xy + rect.zw;
+    float2 baseUV = atlasMin + saturate(uv) * rect.zw;
+    const float atlasTexel = 1.0f / 4096.0f;
 
+    float shadow = 0.0f;
     [unroll]
-    for (int i = 0; i < 8; ++i)
+    for (int y = -1; y <= 1; ++y)
     {
-        shadow += g_PointShadowCube.SampleCmpLevelZero(
-            g_ShadowSampler,
-            float4(lightToFrag + g_PointCubeOffsets[i] * diskRadius, float(shadowIndex)),
-            compareDepth
-        );
+        [unroll]
+        for (int x = -1; x <= 1; ++x)
+        {
+            float2 sampleUV = clamp(baseUV + float2(x, y) * atlasTexel, atlasMin, atlasMax);
+            shadow += g_PointShadowAtlas.SampleCmpLevelZero(g_ShadowSampler, sampleUV, compareDepth);
+        }
     }
-    return shadow * 0.125f;
+    return shadow * (1.0f / 9.0f);
 }
 
-float CalculatePointShadow(float3 worldPos, float3 N)
+// Physically-based windowed inverse-square attenuation (UE4/5 & Frostbite standard).
+// Smoothly reaches exact 0 at dist == radius while eliminating harsh bright circular hotspots.
+float ComputeWindowedInverseSquareAttenuation(float dist, float radius, float falloffExponent)
 {
-    return CalculatePointShadow(worldPos, N, g_PointLightPos.xyz, g_PointLightPos.w, 0);
+    float invRadius = 1.0f / max(radius, 0.001f);
+    float ratio = saturate(dist * invRadius);
+    float ratio2 = ratio * ratio;
+    float window = saturate(1.0f - ratio2 * ratio2);
+    window *= window;
+    float distSq = max(dist * dist, 0.01f);
+    float invSq = 1.0f / (distSq + 1.0f);
+    float expScale = clamp(falloffExponent * 0.5f, 0.5f, 3.0f);
+    float smoothWindow = (window > 0.0001f) ? pow(window, expScale) : 0.0f;
+    return invSq * smoothWindow;
 }
 
 void EvaluatePointLight(
@@ -882,19 +1058,14 @@ void EvaluatePointLight(
         float3 L = toPt / dist;
         float3 H = normalize(V + L);
         float NdotL = max(dot(N, L), 0.0f);
-        float distFactor = clamp(1.0f - dist / pl.Position.w, 0.0f, 1.0f);
-        float atten = pow(distFactor, pl.Params.x);
+        float atten = ComputeWindowedInverseSquareAttenuation(dist, pl.Position.w, pl.Params.x);
         float3 radiance = pl.Color.rgb * pl.Color.w;
 
         float shadow = 1.0f;
-        int sIdx = int(round(pl.Params.z));
-        if (pl.Params.y > 0.5f && sIdx >= 0 && sIdx < 4)
+        int atlasFaceBase = int(round(pl.Params.z));
+        if (pl.Params.y > 0.5f && atlasFaceBase >= 0)
         {
-            shadow = CalculatePointShadow(worldPos, N, pl.Position.xyz, pl.Position.w, sIdx);
-        }
-        else if (pl.Params.y > 0.5f && pIdx == 0 && sIdx < 0)
-        {
-            shadow = CalculatePointShadow(worldPos, N, pl.Position.xyz, pl.Position.w, 0);
+            shadow = CalculatePointShadowAtlas(worldPos, N, pl.Position.xyz, pl.Position.w, atlasFaceBase);
         }
 
         if (NdotL > 0.0f)
@@ -956,8 +1127,7 @@ void EvaluateSpotLight(
         if (cosTheta > cosOuter)
         {
             float spotEffect = smoothstep(cosOuter, cosInner, cosTheta);
-            float distFactor = clamp(1.0f - dist / sl.Position.w, 0.0f, 1.0f);
-            float atten = spotEffect * pow(distFactor, sl.Color.w);
+            float atten = spotEffect * ComputeWindowedInverseSquareAttenuation(dist, sl.Position.w, sl.Color.w);
             float3 radiance = sl.Color.rgb * sl.Direction.w;
 
             float3 H = normalize(V + L);
@@ -966,14 +1136,10 @@ void EvaluateSpotLight(
             if (NdotL > 0.0f)
             {
                 float shadow = 1.0f;
-                int shadowSlot = int(round(sl.Params.w));
-                if (sl.Params.z > 0.5f && shadowSlot >= 0 && shadowSlot < 4)
+                int spotAtlasIdx = int(round(sl.Params.w));
+                if (sl.Params.z > 0.5f && spotAtlasIdx >= 0)
                 {
-                    shadow = CalculateSpotShadow(worldPos, N, shadowSlot);
-                }
-                else if (sl.Params.z > 0.5f && sIdx == 0)
-                {
-                    shadow = CalculateSpotShadow(worldPos, N, 0);
+                    shadow = CalculateSpotShadow(worldPos, N, spotAtlasIdx);
                 }
 
                 float NDF = DistributionGGX(N, H, roughness);
@@ -1067,11 +1233,15 @@ float4 deferredLightingPS(FullscreenVSOutput input) : SV_Target
     {
         float rtShadow = g_RayTracedShadowTexture.SampleLevel(g_Sampler, input.uv, 0).r;
         float csmShadow = CalculateDirectionalShadow(worldPos, N, viewDepth, csmDebugTint);
-        shadow = min(rtShadow, csmShadow);
+        bool vsmResident = false;
+        float vsmShadow = CalculateVirtualShadow(worldPos, N, viewDepth, g_VSMPageTable, g_VSMPhysicalAtlas, g_ShadowSampler, vsmResident);
+        shadow = min(rtShadow, vsmResident ? vsmShadow : csmShadow);
     }
     else
     {
-        shadow = CalculateDirectionalShadow(worldPos, N, viewDepth, csmDebugTint);
+        bool vsmResident = false;
+        float vsmShadow = CalculateVirtualShadow(worldPos, N, viewDepth, g_VSMPageTable, g_VSMPhysicalAtlas, g_ShadowSampler, vsmResident);
+        shadow = vsmResident ? vsmShadow : CalculateDirectionalShadow(worldPos, N, viewDepth, csmDebugTint);
     }
 
     if (isSubsurface)
@@ -1230,7 +1400,9 @@ float4 deferredLightingPS(FullscreenVSOutput input) : SV_Target
     float specOcclusion = saturate(pow(NdotV + aoTerm, 2.0f) - 1.0f + aoTerm);
     float3 specularIBL = prefilteredColor * (F0 * envBRDF.x + envBRDF.y) * specOcclusion;
 
-    float3 ambient = (diffuseIBL + specularIBL) * aoTerm;
+    // Diffuse uses material/screen-space AO directly. Specular already applies
+    // its directional specular-occlusion term above, so do not multiply it again.
+    float3 ambient = diffuseIBL * aoTerm + specularIBL;
     if (isSubsurface || isFoliage)
     {
         ambient += subsurfaceColor * g_AmbientColor.rgb * 0.25f * (1.0f - metallic) * aoTerm;
@@ -1271,14 +1443,45 @@ float4 translucentPS(GBufferVSOutput input) : SV_Target
     MaterialInputs mat = ComputeMaterial(input);
     float3 N = normalize(mat.Normal);
     float3 V = normalize(g_CameraPos.xyz - input.worldPos);
+    // Two-sided glass: orient normal toward viewer for crisp interior & exterior specular
+    if (dot(N, V) < 0.0f) N = -N;
+
     float3 L = normalize(-g_SunDirection.xyz);
     float3 H = normalize(L + V);
+    float NdotV = saturate(dot(N, V));
+    float NdotL = saturate(dot(N, L));
+    float NdotH = saturate(dot(N, H));
 
-    float ndotl = saturate(dot(N, L)) * 0.65f + 0.35f;
-    float spec = pow(saturate(dot(N, H)), lerp(128.0f, 8.0f, mat.Roughness)) * lerp(0.25f, 1.0f, mat.Metallic);
-    float3 direct = mat.BaseColor * g_SunColor.rgb * ndotl + spec * g_SunColor.rgb * 0.45f;
-    float3 ambient = mat.BaseColor * max(g_AmbientColor.rgb, float3(0.18f, 0.18f, 0.22f));
-    float3 finalColor = direct + ambient + mat.Emissive;
+    // Schlick Fresnel for dielectric automotive glass (IOR ~ 1.52 -> F0 = 0.042)
+    float F0 = lerp(0.042f, 0.90f, mat.Metallic);
+    float fresnel = F0 + (1.0f - F0) * pow(1.0f - NdotV, 5.0f);
+
+    // Dual-Lobe GGX Specular: sharp clearcoat reflection + soft secondary body sheen
+    float coatRough = max(0.025f, mat.Roughness * 0.30f);
+    float bodyRough = max(0.08f, mat.Roughness);
+    float coatSpec = DistributionGGX(N, H, coatRough) * 0.25f * NdotL;
+    float bodySpec = DistributionGGX(N, H, bodyRough) * 0.08f * NdotL;
+    float3 specularDirect = g_SunColor.rgb * (coatSpec + bodySpec) * (0.6f + 0.8f * fresnel);
+
+    // Environment reflection approximation along reflected view ray R (sky + night-city horizon glow)
+    float3 R = reflect(-V, N);
+    float skyFactor = saturate(R.y * 0.5f + 0.5f);
+    float horizonBand = exp(-abs(R.y) * 9.0f);
+    float3 upperSky = lerp(max(g_AmbientColor.rgb * 1.4f, float3(0.04f, 0.06f, 0.11f)),
+                           max(g_SunColor.rgb * 0.25f, float3(0.12f, 0.18f, 0.28f)), skyFactor);
+    float3 cityHorizon = float3(0.18f, 0.34f, 0.42f) * horizonBand * 0.85f;
+    float3 envRefl = (upperSky + cityHorizon) * (1.0f - bodyRough * 0.55f);
+
+    // Beer-Lambert tinted glass absorption (thicker optical path at grazing angles)
+    float pathThickness = 1.0f / max(NdotV, 0.22f);
+    float3 absorptionTint = lerp(mat.BaseColor, mat.BaseColor * mat.BaseColor, saturate((pathThickness - 1.0f) * 0.35f));
+    float3 diffuseBody = absorptionTint * (g_SunColor.rgb * (NdotL * 0.45f + 0.15f) + max(g_AmbientColor.rgb, float3(0.08f, 0.10f, 0.14f)));
+
+    // Combine transmitted tinted glass + Fresnel dual-lobe reflection + emissive
+    float3 finalColor = lerp(diffuseBody, envRefl, saturate(fresnel * 1.35f)) + specularDirect + envRefl * fresnel * 0.85f + mat.Emissive;
+
+    // Grazing-angle opacity boost: head-on stays clear, shallow angles become mirror-reflective
+    float finalAlpha = saturate(lerp(mat.Opacity, 0.92f, fresnel * 0.85f));
 
     if (g_Padding.x <= 0.5f)
     {
@@ -1286,5 +1489,5 @@ float4 translucentPS(GBufferVSOutput input) : SV_Target
         finalColor = pow(finalColor, float3(1.0f / 2.2f, 1.0f / 2.2f, 1.0f / 2.2f));
     }
 
-    return float4(finalColor, saturate(mat.Opacity));
+    return float4(finalColor, finalAlpha);
 }

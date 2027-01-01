@@ -11,6 +11,8 @@
 #include <filesystem>
 #include <random>
 #include <cstring>
+#include <array>
+#include <string_view>
 #include <nlohmann/json.hpp>
 
 namespace Engivix {
@@ -515,7 +517,8 @@ namespace Engivix {
 
         // Random subtle pitch variation around base pitch
         static thread_local std::mt19937 s_Rng(1337);
-        std::uniform_real_distribution<float> pDist(-cue.PitchVariation, cue.PitchVariation);
+        const float pitchVar = std::isfinite(cue.PitchVariation) ? std::clamp(cue.PitchVariation, 0.0f, 1.0f) : 0.0f;
+        std::uniform_real_distribution<float> pDist(-pitchVar, pitchVar);
         res.Pitch = std::clamp(cue.BasePitch + pDist(s_Rng), 0.5f, 2.0f);
 
         return res;
@@ -541,7 +544,8 @@ namespace Engivix {
         res.Volume = std::clamp((0.4f + 0.6f * t) * impactCue.BaseVolume * volumeScale, 0.2f, 1.0f);
 
         static thread_local std::mt19937 s_Rng(2048);
-        std::uniform_real_distribution<float> pDist(-impactCue.PitchVariation, impactCue.PitchVariation);
+        const float pitchVar = std::isfinite(impactCue.PitchVariation) ? std::clamp(impactCue.PitchVariation, 0.0f, 1.0f) : 0.0f;
+        std::uniform_real_distribution<float> pDist(-pitchVar, pitchVar);
         res.Pitch = std::clamp(impactCue.BasePitch * (0.95f + 0.12f * t) + pDist(s_Rng), 0.5f, 2.0f);
 
         return res;
@@ -557,11 +561,11 @@ namespace Engivix {
         std::filesystem::create_directories(dir, ec);
 
         struct SoundGen {
-            std::string filename;
+            std::string_view filename;
             std::vector<int16_t> (*generator)();
         };
 
-        static const SoundGen sounds[] = {
+        static constexpr std::array<SoundGen, 14> sounds = {{
             { "Impact_Wood.wav",       []() { return GenerateWoodImpact(); } },
             { "Impact_Stone.wav",      []() { return GenerateStoneImpact(); } },
             { "Impact_Metal.wav",      []() { return GenerateMetalImpact(); } },
@@ -576,7 +580,7 @@ namespace Engivix {
             { "Footstep_Dirt.wav",     []() { return GenerateDirtFootstep(); } },
             { "Footstep_Water.wav",    []() { return GenerateWaterFootstep(); } },
             { "Footstep.wav",          []() { return GenerateDefaultFootstep(); } }
-        };
+        }};
 
         for (const auto& item : sounds) {
             std::filesystem::path p = dir / item.filename;
@@ -637,13 +641,14 @@ namespace Engivix {
             in >> j;
             if (j.contains("mappings") && j["mappings"].is_array()) {
                 for (const auto& entry : j["mappings"]) {
+                    if (!entry.is_object()) continue;
                     std::string sA = entry.value("surfaceA", "Default");
                     std::string sB = entry.value("surfaceB", "Default");
                     PhysicalImpactCue cue;
                     cue.SoundPath = entry.value("soundPath", "EngineContent/Sounds/Impact_Wood.wav");
-                    cue.BaseVolume = entry.value("baseVolume", 1.0f);
-                    cue.BasePitch = entry.value("basePitch", 1.0f);
-                    cue.PitchVariation = entry.value("pitchVariation", 0.05f);
+                    cue.BaseVolume = std::clamp(entry.value("baseVolume", 1.0f), 0.0f, 4.0f);
+                    cue.BasePitch = std::clamp(entry.value("basePitch", 1.0f), 0.1f, 4.0f);
+                    cue.PitchVariation = std::clamp(entry.value("pitchVariation", 0.05f), 0.0f, 1.0f);
 
                     SetImpactCue(StringToPhysicalSurface(sA), StringToPhysicalSurface(sB), cue);
                 }
@@ -651,12 +656,13 @@ namespace Engivix {
 
             if (j.contains("footsteps") && j["footsteps"].is_array()) {
                 for (const auto& entry : j["footsteps"]) {
+                    if (!entry.is_object()) continue;
                     std::string surfName = entry.value("surface", "Default");
                     FootstepAudioCue cue;
                     cue.SoundPath = entry.value("soundPath", "EngineContent/Sounds/Footstep.wav");
-                    cue.BaseVolume = entry.value("baseVolume", 0.60f);
-                    cue.BasePitch = entry.value("basePitch", 1.0f);
-                    cue.PitchVariation = entry.value("pitchVariation", 0.08f);
+                    cue.BaseVolume = std::clamp(entry.value("baseVolume", 0.60f), 0.0f, 4.0f);
+                    cue.BasePitch = std::clamp(entry.value("basePitch", 1.0f), 0.1f, 4.0f);
+                    cue.PitchVariation = std::clamp(entry.value("pitchVariation", 0.08f), 0.0f, 1.0f);
 
                     SetFootstepCue(StringToPhysicalSurface(surfName), cue);
                 }

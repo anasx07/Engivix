@@ -12,21 +12,25 @@ namespace Engivix {
 
     struct PrioritizedEvent {
         mutable std::unique_ptr<Event> EventPtr;
+        bool HasEvent = false;
+        EventPriority Priority = EventPriority::Normal;
         uint64_t Sequence = 0;
         mutable std::function<void(entt::dispatcher&, Event&)> DispatchFn = nullptr;
 
         PrioritizedEvent() = default;
         PrioritizedEvent(std::unique_ptr<Event> eventPtr, uint64_t sequence, std::function<void(entt::dispatcher&, Event&)> dispatchFn = nullptr)
-            : EventPtr(std::move(eventPtr)), Sequence(sequence), DispatchFn(std::move(dispatchFn)) {}
+            : EventPtr(std::move(eventPtr))
+            , HasEvent(EventPtr != nullptr)
+            , Priority(HasEvent ? EventPtr->GetPriority() : EventPriority::Normal)
+            , Sequence(sequence)
+            , DispatchFn(std::move(dispatchFn)) {}
 
-        bool operator<(const PrioritizedEvent& other) const {
-            if (!EventPtr && !other.EventPtr) return false;
-            if (!EventPtr) return true;
-            if (!other.EventPtr) return false;
-            auto p1 = EventPtr->GetPriority();
-            auto p2 = other.EventPtr->GetPriority();
-            if (p1 != p2) {
-                return p1 < p2; // Max-heap: higher priority processed first
+        bool operator<(const PrioritizedEvent& other) const noexcept {
+            if (!HasEvent && !other.HasEvent) return false;
+            if (!HasEvent) return true;
+            if (!other.HasEvent) return false;
+            if (Priority != other.Priority) {
+                return Priority < other.Priority; // Max-heap: higher priority processed first
             }
             return Sequence > other.Sequence; // Stable FIFO: lower sequence first
         }
@@ -90,6 +94,16 @@ namespace Engivix {
                 return;
             }
 
+            struct UpdatingGuard {
+                std::atomic<bool>& flag;
+                bool active = true;
+                ~UpdatingGuard() {
+                    if (active) {
+                        flag.store(false, std::memory_order_release);
+                    }
+                }
+            } updatingGuard{ m_Updating };
+
             std::lock_guard<std::recursive_mutex> dispatchLock(m_DispatchMutex);
 
             while (true) {
@@ -117,9 +131,11 @@ namespace Engivix {
                     std::lock_guard<std::mutex> lock(m_QueueMutex);
                     if (m_EventQueue.empty() && !m_NeedReUpdate.load(std::memory_order_acquire)) {
                         m_Updating.store(false, std::memory_order_release);
+                        updatingGuard.active = false;
                         // Prevent lost wakeup if an event was enqueued or update requested concurrently
                         if (m_NeedReUpdate.load(std::memory_order_acquire) || !m_EventQueue.empty()) {
                             if (!m_Updating.exchange(true, std::memory_order_acq_rel)) {
+                                updatingGuard.active = true;
                                 continue;
                             }
                         }

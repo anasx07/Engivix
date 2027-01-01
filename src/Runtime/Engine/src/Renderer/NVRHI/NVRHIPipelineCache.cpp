@@ -23,7 +23,7 @@ namespace Engivix {
     }
 
     bool NVRHIPipelineCache::Init(const std::filesystem::path& diskCacheDir) {
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
 
         if (diskCacheDir.empty()) {
             m_CacheDir = "Saved/ShaderCache/NVRHI";
@@ -44,7 +44,7 @@ namespace Engivix {
     }
 
     void NVRHIPipelineCache::Shutdown() {
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
         ClearMemoryCache();
         m_Initialized = false;
     }
@@ -131,7 +131,7 @@ namespace Engivix {
     }
 
     bool NVRHIPipelineCache::IsShaderReady(const ShaderCompileOptions& options, nvrhi::IDevice* device) {
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
         if (!m_Initialized) Init();
 
         uint64_t hash = NVRHIShaderCompiler::ComputeHash(options);
@@ -159,7 +159,7 @@ namespace Engivix {
     bool NVRHIPipelineCache::IsGraphicsPipelineReady(uint64_t pipelineKey, nvrhi::IDevice* device, const nvrhi::FramebufferInfo& fbInfo) const {
         if (!device || pipelineKey == 0) return false;
 
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
         uint64_t fullKey = pipelineKey ^ reinterpret_cast<uint64_t>(device);
         for (size_t i = 0; i < fbInfo.colorFormats.size(); ++i) {
             fullKey = fullKey * 1099511628211ULL ^ (static_cast<uint64_t>(fbInfo.colorFormats[i]) + i * 37ULL);
@@ -175,7 +175,7 @@ namespace Engivix {
     nvrhi::GraphicsPipelineHandle NVRHIPipelineCache::GetGraphicsPipeline(uint64_t pipelineKey, nvrhi::IDevice* device, const nvrhi::FramebufferInfo& fbInfo) const {
         if (!device || pipelineKey == 0) return nullptr;
 
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
         uint64_t fullKey = pipelineKey ^ reinterpret_cast<uint64_t>(device);
         for (size_t i = 0; i < fbInfo.colorFormats.size(); ++i) {
             fullKey = fullKey * 1099511628211ULL ^ (static_cast<uint64_t>(fbInfo.colorFormats[i]) + i * 37ULL);
@@ -200,7 +200,7 @@ namespace Engivix {
         uint64_t hash = NVRHIShaderCompiler::ComputeHash(options);
 
         {
-            std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+            std::unique_lock<std::recursive_mutex> lock(m_Mutex);
             if (m_FailedShaders.count(hash)) {
                 if (onCompleted) onCompleted(false);
                 return;
@@ -231,7 +231,7 @@ namespace Engivix {
             bool success = result.success && !result.bytecode.empty();
 
             {
-                std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+                std::unique_lock<std::recursive_mutex> lock(m_Mutex);
                 if (success) {
                     SaveBytecodeToDisk(hash, options.targetBackend, result.bytecode);
                     m_BytecodeCache[hash] = std::move(result.bytecode);
@@ -258,7 +258,7 @@ namespace Engivix {
     }
 
     bool NVRHIPipelineCache::IsShaderFailed(uint64_t hash) const {
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
         return m_FailedShaders.count(hash) > 0;
     }
 
@@ -268,7 +268,7 @@ namespace Engivix {
     }
 
     void NVRHIPipelineCache::ClearFailedShaders() {
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
         m_FailedShaders.clear();
     }
 
@@ -294,7 +294,7 @@ namespace Engivix {
         nvrhi::IDevice* device,
         const ShaderCompileOptions& options
     ) {
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
 
         if (!m_Initialized) {
             Init();
@@ -346,14 +346,13 @@ namespace Engivix {
             if (LoadBytecodeFromDisk(hash, resolvedOptions.targetBackend, bytecode)) {
                 m_BytecodeCache[hash] = bytecode;
             } else {
-                // 4. Compile shader from source
+                // 4. Compile shader from source without holding m_Mutex across DXC/FXC compilation
+                m_CurrentCompilingShaderName = resolvedOptions.debugName.empty() ? "Shader" : resolvedOptions.debugName;
                 m_ActiveShaderCompilations.fetch_add(1, std::memory_order_relaxed);
-                {
-                    std::lock_guard<std::recursive_mutex> lockName(m_Mutex);
-                    m_CurrentCompilingShaderName = resolvedOptions.debugName.empty() ? "Shader" : resolvedOptions.debugName;
-                }
 
+                lock.unlock();
                 auto result = NVRHIShaderCompiler::Compile(resolvedOptions);
+                lock.lock();
 
                 m_ActiveShaderCompilations.fetch_sub(1, std::memory_order_relaxed);
                 m_TotalShadersCompiled.fetch_add(1, std::memory_order_relaxed);
@@ -406,7 +405,7 @@ namespace Engivix {
     ) {
         if (!device) return nullptr;
 
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
 
         uint64_t hash = 14695981039346656037ULL;
         auto hashCombine = [&hash](uint64_t val) {
@@ -453,7 +452,7 @@ namespace Engivix {
     ) {
         if (!device) return nullptr;
 
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
 
         // Compute a key if none was provided
         if (pipelineKey == 0) {
@@ -499,7 +498,14 @@ namespace Engivix {
             if (desc.DS) entry.shaderHandles.push_back(desc.DS);
             m_GraphicsPipelineEntries[fullKey] = entry;
         } else {
-            ENG_CORE_ERROR("[NVRHIPipelineCache] Failed to create graphics pipeline (key={})", fullKey);
+            const std::string vsName = desc.VS ? desc.VS->getDesc().debugName : "<none>";
+            const std::string psName = desc.PS ? desc.PS->getDesc().debugName : "<none>";
+            ENG_CORE_ERROR("[NVRHIPipelineCache] Failed to create graphics pipeline (key={}, baseKey=0x{:X}, VS='{}', PS='{}', layouts={}, colorRTs={}, depthFmt={}, samples={})",
+                fullKey, pipelineKey, vsName, psName,
+                desc.bindingLayouts.size(),
+                fbInfo.colorFormats.size(),
+                static_cast<int>(fbInfo.depthFormat),
+                fbInfo.sampleCount);
         }
 
         return pipeline;
@@ -512,7 +518,7 @@ namespace Engivix {
     ) {
         if (!device) return nullptr;
 
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
 
         if (pipelineKey == 0 && desc.CS) {
             pipelineKey = reinterpret_cast<uint64_t>(desc.CS.Get());
@@ -554,7 +560,7 @@ namespace Engivix {
     ) {
         if (!device) return nullptr;
 
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
 
         if (pipelineKey == 0) {
             pipelineKey = 14695981039346656037ULL;
@@ -604,7 +610,7 @@ namespace Engivix {
     }
 
     void NVRHIPipelineCache::ClearMemoryCache() {
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
         m_ShaderCache.clear();
         m_GraphicsPipelineCache.clear();
         m_ComputePipelineCache.clear();
@@ -619,7 +625,7 @@ namespace Engivix {
     }
 
     void NVRHIPipelineCache::InvalidatePipeline(uint64_t pipelineKey) {
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
         if (pipelineKey == 0) {
             InvalidateAllPipelines();
             return;
@@ -653,14 +659,18 @@ namespace Engivix {
     }
 
     void NVRHIPipelineCache::InvalidatePipeline(const std::string& shaderNameOrPath) {
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
         if (shaderNameOrPath.empty() || shaderNameOrPath == "*") {
             InvalidateAllPipelines();
             return;
         }
 
+        auto toLowerAscii = [](unsigned char c) noexcept -> char {
+            return static_cast<char>(std::tolower(c));
+        };
+
         std::string lowerPattern = shaderNameOrPath;
-        std::transform(lowerPattern.begin(), lowerPattern.end(), lowerPattern.begin(), ::tolower);
+        std::transform(lowerPattern.begin(), lowerPattern.end(), lowerPattern.begin(), toLowerAscii);
         std::string stemPattern = std::filesystem::path(lowerPattern).stem().string();
 
         std::unordered_set<nvrhi::IShader*> invalidatedShaderPtrs;
@@ -668,7 +678,7 @@ namespace Engivix {
         std::vector<uint64_t> shadersToErase;
         for (const auto& [cacheKey, entry] : m_ShaderEntries) {
             std::string lowerDebug = entry.debugName;
-            std::transform(lowerDebug.begin(), lowerDebug.end(), lowerDebug.begin(), ::tolower);
+            std::transform(lowerDebug.begin(), lowerDebug.end(), lowerDebug.begin(), toLowerAscii);
 
             if (lowerDebug.find(lowerPattern) != std::string::npos ||
                 lowerDebug.find(stemPattern) != std::string::npos) {
@@ -737,7 +747,7 @@ namespace Engivix {
     }
 
     void NVRHIPipelineCache::InvalidateAllPipelines() {
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
         m_ShaderCache.clear();
         m_GraphicsPipelineCache.clear();
         m_ComputePipelineCache.clear();
@@ -755,17 +765,17 @@ namespace Engivix {
     }
 
     void NVRHIPipelineCache::RegisterInvalidationCallback(const std::string& listenerId, InvalidationCallback callback) {
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
         m_InvalidationCallbacks[listenerId] = std::move(callback);
     }
 
     void NVRHIPipelineCache::UnregisterInvalidationCallback(const std::string& listenerId) {
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
         m_InvalidationCallbacks.erase(listenerId);
     }
 
     void NVRHIPipelineCache::ClearDiskCache() {
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
         if (m_CacheDir.empty()) return;
 
         std::error_code ec;
@@ -779,7 +789,7 @@ namespace Engivix {
         NVRHIBackend backend,
         const std::filesystem::path& outputCacheDir
     ) {
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
         if (!m_Initialized) Init();
 
         NVRHIShaderCompiler::Init();
@@ -943,19 +953,19 @@ namespace Engivix {
     }
 
     size_t NVRHIPipelineCache::GetCachedShaderCount() const {
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
         return m_ShaderCache.size();
     }
 
     size_t NVRHIPipelineCache::GetCachedPipelineCount() const {
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
         return m_GraphicsPipelineCache.size() + m_ComputePipelineCache.size();
     }
 
     size_t NVRHIPipelineCache::GetActiveShaderCompilationCount() const {
         size_t inFlight = 0;
         {
-            std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+            std::unique_lock<std::recursive_mutex> lock(m_Mutex);
             inFlight = m_InFlightShaders.size();
         }
         return inFlight + m_ActiveShaderCompilations.load(std::memory_order_relaxed);
@@ -970,7 +980,7 @@ namespace Engivix {
     }
 
     std::string NVRHIPipelineCache::GetCurrentCompilingShaderName() const {
-        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        std::unique_lock<std::recursive_mutex> lock(m_Mutex);
         return m_CurrentCompilingShaderName;
     }
 

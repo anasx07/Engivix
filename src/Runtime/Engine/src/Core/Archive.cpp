@@ -2,6 +2,7 @@
 #include "Engivix/Core/VFS.h"
 #include "Engivix/Core/Log.h"
 #include <glm/gtc/type_ptr.hpp>
+#include <charconv>
 #include <filesystem>
 
 namespace Engivix {
@@ -89,13 +90,17 @@ namespace Engivix {
 
     // --- Native Math & Core Type Implementations ---
 
+    static float ReadFloatOr(const nlohmann::json& elem, float fallback) {
+        return elem.is_number() ? elem.get<float>() : fallback;
+    }
+
     void Archive::ReadValue(const nlohmann::json& node, glm::vec2& val) {
         if (node.is_array() && node.size() >= 2) {
-            val.x = node[0].get<float>();
-            val.y = node[1].get<float>();
+            val.x = ReadFloatOr(node[0], val.x);
+            val.y = ReadFloatOr(node[1], val.y);
         } else if (node.is_object()) {
-            val.x = node.value("x", val.x);
-            val.y = node.value("y", val.y);
+            if (auto it = node.find("x"); it != node.end()) val.x = ReadFloatOr(*it, val.x);
+            if (auto it = node.find("y"); it != node.end()) val.y = ReadFloatOr(*it, val.y);
         }
     }
 
@@ -105,13 +110,13 @@ namespace Engivix {
 
     void Archive::ReadValue(const nlohmann::json& node, glm::vec3& val) {
         if (node.is_array() && node.size() >= 3) {
-            val.x = node[0].get<float>();
-            val.y = node[1].get<float>();
-            val.z = node[2].get<float>();
+            val.x = ReadFloatOr(node[0], val.x);
+            val.y = ReadFloatOr(node[1], val.y);
+            val.z = ReadFloatOr(node[2], val.z);
         } else if (node.is_object()) {
-            val.x = node.value("x", val.x);
-            val.y = node.value("y", val.y);
-            val.z = node.value("z", val.z);
+            if (auto it = node.find("x"); it != node.end()) val.x = ReadFloatOr(*it, val.x);
+            if (auto it = node.find("y"); it != node.end()) val.y = ReadFloatOr(*it, val.y);
+            if (auto it = node.find("z"); it != node.end()) val.z = ReadFloatOr(*it, val.z);
         }
     }
 
@@ -121,15 +126,15 @@ namespace Engivix {
 
     void Archive::ReadValue(const nlohmann::json& node, glm::vec4& val) {
         if (node.is_array() && node.size() >= 4) {
-            val.x = node[0].get<float>();
-            val.y = node[1].get<float>();
-            val.z = node[2].get<float>();
-            val.w = node[3].get<float>();
+            val.x = ReadFloatOr(node[0], val.x);
+            val.y = ReadFloatOr(node[1], val.y);
+            val.z = ReadFloatOr(node[2], val.z);
+            val.w = ReadFloatOr(node[3], val.w);
         } else if (node.is_object()) {
-            val.x = node.value("x", val.x);
-            val.y = node.value("y", val.y);
-            val.z = node.value("z", val.z);
-            val.w = node.value("w", val.w);
+            if (auto it = node.find("x"); it != node.end()) val.x = ReadFloatOr(*it, val.x);
+            if (auto it = node.find("y"); it != node.end()) val.y = ReadFloatOr(*it, val.y);
+            if (auto it = node.find("z"); it != node.end()) val.z = ReadFloatOr(*it, val.z);
+            if (auto it = node.find("w"); it != node.end()) val.w = ReadFloatOr(*it, val.w);
         }
     }
 
@@ -139,15 +144,15 @@ namespace Engivix {
 
     void Archive::ReadValue(const nlohmann::json& node, glm::quat& val) {
         if (node.is_array() && node.size() >= 4) {
-            val.w = node[0].get<float>();
-            val.x = node[1].get<float>();
-            val.y = node[2].get<float>();
-            val.z = node[3].get<float>();
+            val.w = ReadFloatOr(node[0], val.w);
+            val.x = ReadFloatOr(node[1], val.x);
+            val.y = ReadFloatOr(node[2], val.y);
+            val.z = ReadFloatOr(node[3], val.z);
         } else if (node.is_object()) {
-            val.w = node.value("w", val.w);
-            val.x = node.value("x", val.x);
-            val.y = node.value("y", val.y);
-            val.z = node.value("z", val.z);
+            if (auto it = node.find("w"); it != node.end()) val.w = ReadFloatOr(*it, val.w);
+            if (auto it = node.find("x"); it != node.end()) val.x = ReadFloatOr(*it, val.x);
+            if (auto it = node.find("y"); it != node.end()) val.y = ReadFloatOr(*it, val.y);
+            if (auto it = node.find("z"); it != node.end()) val.z = ReadFloatOr(*it, val.z);
         }
     }
 
@@ -158,7 +163,7 @@ namespace Engivix {
     void Archive::ReadValue(const nlohmann::json& node, glm::mat4& val) {
         if (node.is_array() && node.size() >= 16) {
             float* ptr = glm::value_ptr(val);
-            for (int i = 0; i < 16; ++i) ptr[i] = node[i].get<float>();
+            for (int i = 0; i < 16; ++i) ptr[i] = ReadFloatOr(node[i], ptr[i]);
         }
     }
 
@@ -172,11 +177,10 @@ namespace Engivix {
         if (node.is_number_integer() || node.is_number_unsigned()) {
             val = UUID(node.get<uint64_t>());
         } else if (node.is_string()) {
-            try {
-                val = UUID(std::stoull(node.get<std::string>()));
-            } catch (...) {
-                val = 0;
-            }
+            const std::string& s = node.get_ref<const std::string&>();
+            uint64_t parsed = 0;
+            auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), parsed);
+            val = (ec == std::errc{} && ptr == s.data() + s.size()) ? UUID(parsed) : UUID(0);
         }
     }
 

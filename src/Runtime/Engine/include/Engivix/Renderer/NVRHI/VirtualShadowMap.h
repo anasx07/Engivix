@@ -117,13 +117,23 @@ namespace Engivix {
         uint16_t RequestPage(uint32_t level, uint32_t pageX, uint32_t pageY);
         void MarkPageDirty(uint32_t level, uint32_t pageX, uint32_t pageY);
         void InvalidateBoundingBox(uint32_t level, const glm::vec3& boxMin, const glm::vec3& boxMax);
+        void RequestPagesForBounds(uint32_t level, const glm::vec3& boxMin, const glm::vec3& boxMax);
         void AgePagesAndEvict(uint32_t maxAgeFrames = 60);
+        void BeginFrame();
+        void ClearDirtyPage(const VirtualPageCoord& page);
+        [[nodiscard]] uint16_t GetResidentPhysicalPage(const VirtualPageCoord& page) const;
 
         // GPU Upload & Synchronization
         void UpdateGPUBuffers(nvrhi::ICommandList* cl);
+        bool DispatchGPUPageMarking(nvrhi::ICommandList* cl, const std::vector<glm::vec4>& casterBounds);
+        [[nodiscard]] nvrhi::IBuffer* GetPageMarkBuffer() const noexcept { return m_PageMarkBuffer.Get(); }
 
         // Accessors
         [[nodiscard]] nvrhi::ITexture* GetPhysicalDepthTexture() const noexcept { return m_PhysicalDepthTexture.Get(); }
+        [[nodiscard]] nvrhi::IFramebuffer* GetPhysicalPageFramebuffer(uint16_t physicalPageID) const noexcept {
+            return physicalPageID < m_PhysicalPageFramebuffers.size() ? m_PhysicalPageFramebuffers[physicalPageID].Get() : nullptr;
+        }
+        [[nodiscard]] glm::mat4 GetPageViewProjection(const VirtualPageCoord& page) const;
         [[nodiscard]] nvrhi::IBuffer* GetPageTableBuffer() const noexcept { return m_PageTableBuffer.Get(); }
         [[nodiscard]] nvrhi::IBuffer* GetConstantBuffer() const noexcept { return m_VSMCB.Get(); }
         [[nodiscard]] nvrhi::IBindingLayout* GetBindingLayout() const noexcept { return m_BindingLayout.Get(); }
@@ -151,6 +161,7 @@ namespace Engivix {
         }
 
         [[nodiscard]] const std::vector<VirtualPageCoord>& GetDirtyPages() const noexcept { return m_DirtyPages; }
+        void ClearDirtyPages();
 
     private:
         [[nodiscard]] uint32_t GetPageTableIndex(uint32_t level, uint32_t pageX, uint32_t pageY) const noexcept {
@@ -181,6 +192,8 @@ namespace Engivix {
         std::vector<VirtualPageCoord> m_PhysicalPageToVirtual;
         std::deque<uint16_t> m_FreePhysicalPages;
         std::vector<VirtualPageCoord> m_DirtyPages;
+        uint32_t m_NewPageAllocationsThisFrame = 0;
+        static constexpr uint32_t MAX_NEW_PAGES_PER_FRAME = 4;
 
         // Clipmaps
         std::vector<VSMClipmapLevel> m_Clipmaps;
@@ -188,10 +201,23 @@ namespace Engivix {
 
         // GPU Resources
         nvrhi::TextureHandle m_PhysicalDepthTexture;
+        std::vector<nvrhi::FramebufferHandle> m_PhysicalPageFramebuffers;
         nvrhi::BufferHandle m_PageTableBuffer;
         nvrhi::BufferHandle m_VSMCB;
         nvrhi::BindingLayoutHandle m_BindingLayout;
         nvrhi::BindingSetHandle m_BindingSet;
+
+        // GPU-Driven Page Marking Compute Pipeline
+        nvrhi::BufferHandle m_PageMarkCB;
+        nvrhi::BufferHandle m_CasterBoundsBuffer;
+        nvrhi::BufferHandle m_PageMarkBuffer;
+        nvrhi::BindingLayoutHandle m_PageMarkBindingLayout;
+        nvrhi::BindingSetHandle m_PageMarkBindingSet;
+        nvrhi::ComputePipelineHandle m_PageMarkPipeline;
+        uint32_t m_CasterBoundsCapacity = 0;
+        bool m_PageMarkInitAttempted = false;
+
+        bool InitPageMarkingPipeline();
 
         mutable std::mutex m_Mutex;
         VirtualShadowMapStats m_Stats{};

@@ -369,6 +369,7 @@ void FUISequencer::BindWidgets(const std::unordered_map<std::string, Ref<SWidget
 
 void FUISequencer::Tick(float deltaTime) {
     if (m_PlaybackState != ESequencePlaybackState::Playing) return;
+    if (!std::isfinite(deltaTime) || deltaTime < 0.0f) return;
 
     m_PrevTime = m_CurrentTime;
     float dt = deltaTime * m_PlayRate;
@@ -410,7 +411,8 @@ void FUISequencer::Tick(float deltaTime) {
 }
 
 void FUISequencer::ApplyCurrentTime() {
-    for (auto& track : m_Tracks) {
+    auto tracksSnapshot = m_Tracks;
+    for (auto& track : tracksSnapshot) {
         if (track) {
             track->EvaluateAndApply(m_CurrentTime, m_PrevTime, m_OnEvent);
         }
@@ -435,35 +437,54 @@ nlohmann::json FUISequencer::ToJson() const {
 }
 
 bool FUISequencer::FromJson(const nlohmann::json& j) {
-    if (j.contains("name")) m_Name = j["name"].get<std::string>();
-    if (j.contains("duration")) m_Duration = j["duration"].get<float>();
-    if (j.contains("play_rate")) m_PlayRate = j["play_rate"].get<float>();
-    if (j.contains("playback_mode")) m_PlaybackMode = static_cast<ESequencePlaybackMode>(j["playback_mode"].get<int>());
-
-    m_Tracks.clear();
-    if (j.contains("tracks") && j["tracks"].is_array()) {
-        for (const auto& tj : j["tracks"]) {
-            auto track = std::make_shared<FUISequenceTrack>("", EUISequencerProperty::Opacity);
-            track->FromJson(tj);
-            m_Tracks.push_back(track);
+    try {
+        if (j.contains("name") && j["name"].is_string()) m_Name = j["name"].get<std::string>();
+        if (j.contains("duration") && j["duration"].is_number()) {
+            float d = j["duration"].get<float>();
+            m_Duration = std::isfinite(d) ? std::max(0.01f, d) : 1.0f;
         }
+        if (j.contains("play_rate") && j["play_rate"].is_number()) {
+            float r = j["play_rate"].get<float>();
+            m_PlayRate = std::isfinite(r) ? std::clamp(r, 0.01f, 100.0f) : 1.0f;
+        }
+        if (j.contains("playback_mode") && j["playback_mode"].is_number_integer()) {
+            m_PlaybackMode = static_cast<ESequencePlaybackMode>(j["playback_mode"].get<int>());
+        }
+
+        m_Tracks.clear();
+        if (j.contains("tracks") && j["tracks"].is_array()) {
+            for (const auto& tj : j["tracks"]) {
+                if (!tj.is_object()) continue;
+                auto track = std::make_shared<FUISequenceTrack>("", EUISequencerProperty::Opacity);
+                track->FromJson(tj);
+                m_Tracks.push_back(track);
+            }
+        }
+        return true;
+    } catch (const std::exception& e) {
+        UILogger::error("FUISequencer::FromJson failed: {}", e.what());
+        return false;
     }
-    return true;
 }
 
 bool FUISequencer::SaveToFile(const std::string& filePath) const {
     std::ofstream file(filePath);
     if (!file.is_open()) return false;
     file << ToJson().dump(4);
-    return true;
+    return file.good();
 }
 
 bool FUISequencer::LoadFromFile(const std::string& filePath) {
     std::ifstream file(filePath);
     if (!file.is_open()) return false;
-    nlohmann::json j;
-    file >> j;
-    return FromJson(j);
+    try {
+        nlohmann::json j;
+        file >> j;
+        return FromJson(j);
+    } catch (const std::exception& e) {
+        UILogger::error("FUISequencer::LoadFromFile('{}') failed: {}", filePath, e.what());
+        return false;
+    }
 }
 
 } // namespace Engivix::UI

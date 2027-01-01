@@ -21,6 +21,7 @@
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
@@ -41,8 +42,27 @@
 #include <unordered_set>
 #include <algorithm>
 #include <cmath>
+#include <span>
 
 namespace Engivix {
+
+    namespace {
+        inline float SanitizeExtent(float v, float minVal = 0.01f) noexcept {
+            return std::isfinite(v) ? std::max(minVal, std::abs(v)) : minVal;
+        }
+
+        inline JPH::Quat SanitizeQuat(const glm::quat& q) noexcept {
+            if (!std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z) || !std::isfinite(q.w)) {
+                return JPH::Quat::sIdentity();
+            }
+            const float lenSq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+            if (lenSq < 1e-8f) {
+                return JPH::Quat::sIdentity();
+            }
+            const float invLen = 1.0f / std::sqrt(lenSq);
+            return JPH::Quat(q.x * invLen, q.y * invLen, q.z * invLen, q.w * invLen);
+        }
+    }
 
     namespace Math {
         using Engivix::DecomposeTransform;
@@ -197,11 +217,11 @@ namespace Engivix {
         }
 
         void FlushDeferredEvents() {
-            std::vector<DeferredContactEvent> events;
+            m_DispatchEvents.clear();
             {
                 std::lock_guard<std::mutex> lock(m_ContactMutex);
                 if (m_DeferredEvents.empty()) return;
-                events.swap(m_DeferredEvents);
+                m_DispatchEvents.swap(m_DeferredEvents);
             }
             if (!m_Scene) return;
 
@@ -240,7 +260,7 @@ namespace Engivix {
                 }
             };
 
-            for (const auto& ev : events) {
+            for (const auto& ev : m_DispatchEvents) {
                 if (!m_Scene->GetRegistry().valid(ev.EntityA) || !m_Scene->GetRegistry().valid(ev.EntityB)) continue;
                 if (ev.Type == 2) {
                     DispatchTriggerEvent(ev.EntityA, ev.EntityB, true);
@@ -275,6 +295,7 @@ namespace Engivix {
         std::unordered_map<BodyPairKey, ContactPairInfo, BodyPairHash> m_ActiveContacts;
         std::unordered_map<uint64_t, int> m_EntityTriggerRefCount;
         std::vector<DeferredContactEvent> m_DeferredEvents;
+        std::vector<DeferredContactEvent> m_DispatchEvents;
 
         static uint64_t MakeEntityPairKey(entt::entity a, entt::entity b) {
             uint32_t u1 = static_cast<uint32_t>(a);
@@ -440,6 +461,7 @@ namespace Engivix {
             if (!enableInteraction) return;
 
             float charMass = inCharacter->GetMass();
+            if (!std::isfinite(charMass) || charMass <= 0.0001f) return;
             float invMass2 = 0.0f;
 
             if (motionType2 == JPH::EMotionType::Dynamic) {
@@ -561,13 +583,16 @@ namespace Engivix {
     };
 
     struct JoltBoilerplate {
-        JPH::TempAllocatorImpl* TempAllocator; JPH::JobSystemThreadPool* JobSystem; BPLayerInterfaceImpl* BPInterface;
-        ObjectLayerPairFilterImpl* ObjectLayerFilter; ObjectVsBroadPhaseLayerFilterImpl* ObjectVsBPFilter;
-        JoltContactListener* ContactListener;
-        JoltCharacterContactListener* CharContactListener = nullptr;
-        BPFilterImpl* BPFilter;
-        ObjectFilterImpl* ObjectFilter;
-        BodyFilterImpl* BodyFilter;
+        std::unique_ptr<JPH::TempAllocatorImpl> TempAllocator;
+        std::unique_ptr<JPH::JobSystemThreadPool> JobSystem;
+        std::unique_ptr<BPLayerInterfaceImpl> BPInterface;
+        std::unique_ptr<ObjectLayerPairFilterImpl> ObjectLayerFilter;
+        std::unique_ptr<ObjectVsBroadPhaseLayerFilterImpl> ObjectVsBPFilter;
+        std::unique_ptr<JoltContactListener> ContactListener;
+        std::unique_ptr<JoltCharacterContactListener> CharContactListener;
+        std::unique_ptr<BPFilterImpl> BPFilter;
+        std::unique_ptr<ObjectFilterImpl> ObjectFilter;
+        std::unique_ptr<BodyFilterImpl> BodyFilter;
         std::unordered_map<uint32_t, uint32_t> StaticBodyIDs;
         std::unordered_map<uint32_t, glm::vec3> LastPhysicsTranslations;
         std::unordered_map<uint32_t, glm::vec3> LastPhysicsRotations;
@@ -601,24 +626,28 @@ namespace Engivix {
     }
 
     void PhysicsWorld3D::OnRuntimeStart() {
+        if (!m_Scene) return;
+        if (m_PhysicsSystem || m_JoltBoilerplate) {
+            OnRuntimeStop();
+        }
         m_Accumulator = 0.0f;
         if (!s_JoltInitialized) {
             Init();
         }
 
         auto* boilerplate = new JoltBoilerplate();
-        boilerplate->TempAllocator = new JPH::TempAllocatorImpl(10 * 1024 * 1024);
+        boilerplate->TempAllocator = std::make_unique<JPH::TempAllocatorImpl>(10 * 1024 * 1024);
         size_t workerCount = TaskScheduler::Get().GetActiveWorkerCount();
-        boilerplate->JobSystem = new JPH::JobSystemThreadPool(2048, 8, static_cast<int>(workerCount));
-        boilerplate->BPInterface = new BPLayerInterfaceImpl();
-        boilerplate->ObjectLayerFilter = new ObjectLayerPairFilterImpl();
-        boilerplate->ObjectVsBPFilter = new ObjectVsBroadPhaseLayerFilterImpl();
-        boilerplate->ContactListener = new JoltContactListener();
+        boilerplate->JobSystem = std::make_unique<JPH::JobSystemThreadPool>(2048, 8, static_cast<int>(workerCount));
+        boilerplate->BPInterface = std::make_unique<BPLayerInterfaceImpl>();
+        boilerplate->ObjectLayerFilter = std::make_unique<ObjectLayerPairFilterImpl>();
+        boilerplate->ObjectVsBPFilter = std::make_unique<ObjectVsBroadPhaseLayerFilterImpl>();
+        boilerplate->ContactListener = std::make_unique<JoltContactListener>();
         boilerplate->ContactListener->m_Scene = m_Scene;
-        boilerplate->CharContactListener = new JoltCharacterContactListener();
-        boilerplate->BPFilter = new BPFilterImpl();
-        boilerplate->ObjectFilter = new ObjectFilterImpl();
-        boilerplate->BodyFilter = new BodyFilterImpl();
+        boilerplate->CharContactListener = std::make_unique<JoltCharacterContactListener>();
+        boilerplate->BPFilter = std::make_unique<BPFilterImpl>();
+        boilerplate->ObjectFilter = std::make_unique<ObjectFilterImpl>();
+        boilerplate->BodyFilter = std::make_unique<BodyFilterImpl>();
 
         m_JoltBoilerplate = boilerplate;
 
@@ -627,8 +656,8 @@ namespace Engivix {
         boilerplate->ContactListener->m_PhysicsSystem = physicsSystem;
         boilerplate->CharContactListener->m_Scene = m_Scene;
         boilerplate->CharContactListener->m_PhysicsSystem = physicsSystem;
-        boilerplate->CharContactListener->m_ContactListener = boilerplate->ContactListener;
-        physicsSystem->SetContactListener(boilerplate->ContactListener);
+        boilerplate->CharContactListener->m_ContactListener = boilerplate->ContactListener.get();
+        physicsSystem->SetContactListener(boilerplate->ContactListener.get());
         m_PhysicsSystem = physicsSystem;
 
         JPH::BodyInterface& bodyInterface = physicsSystem->GetBodyInterface();
@@ -639,7 +668,10 @@ namespace Engivix {
 
             if (entity.HasComponent<BoxColliderComponent>()) {
                 auto& bc = entity.GetComponent<BoxColliderComponent>();
-                JPH::Ref<JPH::Shape> baseShape = new JPH::BoxShape(JPH::Vec3(bc.Size.x * worldScale.x, bc.Size.y * worldScale.y, bc.Size.z * worldScale.z));
+                JPH::Ref<JPH::Shape> baseShape = new JPH::BoxShape(JPH::Vec3(
+                    SanitizeExtent(bc.Size.x * worldScale.x),
+                    SanitizeExtent(bc.Size.y * worldScale.y),
+                    SanitizeExtent(bc.Size.z * worldScale.z)));
                 if (glm::length(bc.Offset) > 0.0001f) {
                     shape = new JPH::RotatedTranslatedShape(JPH::Vec3(bc.Offset.x * worldScale.x, bc.Offset.y * worldScale.y, bc.Offset.z * worldScale.z), JPH::Quat::sIdentity(), baseShape.GetPtr());
                 } else {
@@ -648,7 +680,8 @@ namespace Engivix {
                 isTrigger = bc.IsTrigger;
             } else if (entity.HasComponent<SphereColliderComponent>()) {
                 auto& sc = entity.GetComponent<SphereColliderComponent>();
-                JPH::Ref<JPH::Shape> baseShape = new JPH::SphereShape(sc.Radius * std::max(worldScale.x, std::max(worldScale.y, worldScale.z)));
+                const float maxScale = std::max({ std::abs(worldScale.x), std::abs(worldScale.y), std::abs(worldScale.z) });
+                JPH::Ref<JPH::Shape> baseShape = new JPH::SphereShape(SanitizeExtent(sc.Radius * maxScale));
                 if (glm::length(sc.Offset) > 0.0001f) {
                     shape = new JPH::RotatedTranslatedShape(JPH::Vec3(sc.Offset.x * worldScale.x, sc.Offset.y * worldScale.y, sc.Offset.z * worldScale.z), JPH::Quat::sIdentity(), baseShape.GetPtr());
                 } else {
@@ -657,9 +690,9 @@ namespace Engivix {
                 isTrigger = sc.IsTrigger;
             } else if (entity.HasComponent<CapsuleColliderComponent>()) {
                 auto& cc = entity.GetComponent<CapsuleColliderComponent>();
-                float radius = cc.Radius * std::max(worldScale.x, worldScale.z);
-                float totalHeight = cc.Height * worldScale.y;
-                float halfHeightOfCylinder = std::max(0.01f, (totalHeight * 0.5f) - radius);
+                const float radius = SanitizeExtent(cc.Radius * std::max(std::abs(worldScale.x), std::abs(worldScale.z)));
+                const float totalHeight = SanitizeExtent(cc.Height * worldScale.y, radius * 2.0f + 0.02f);
+                const float halfHeightOfCylinder = std::max(0.01f, (totalHeight * 0.5f) - radius);
                 JPH::Ref<JPH::Shape> baseShape = new JPH::CapsuleShape(halfHeightOfCylinder, radius);
                 if (glm::length(cc.Offset) > 0.0001f) {
                     shape = new JPH::RotatedTranslatedShape(JPH::Vec3(cc.Offset.x * worldScale.x, cc.Offset.y * worldScale.y, cc.Offset.z * worldScale.z), JPH::Quat::sIdentity(), baseShape.GetPtr());
@@ -673,8 +706,10 @@ namespace Engivix {
                 bool created = false;
                 if (entity.HasComponent<MeshRendererComponent>()) {
                     auto& mrc = entity.GetComponent<MeshRendererComponent>();
-                    std::vector<Vertex> verts;
-                    std::vector<uint32_t> inds;
+                    std::vector<Vertex> loadedVerts;
+                    std::vector<uint32_t> loadedInds;
+                    std::span<const Vertex> verts;
+                    std::span<const uint32_t> inds;
                     if (mrc.MeshCached && !mrc.MeshCached->GetVertices().empty()) {
                         verts = mrc.MeshCached->GetVertices();
                         inds = mrc.MeshCached->GetIndices();
@@ -691,7 +726,9 @@ namespace Engivix {
                             meshPath = mrc.MeshCached->GetPath();
                         }
                         if (!meshPath.empty()) {
-                            Mesh::LoadFromFile(meshPath, verts, inds);
+                            Mesh::LoadFromFile(meshPath, loadedVerts, loadedInds);
+                            verts = loadedVerts;
+                            inds = loadedInds;
                         }
                     }
                     if (!verts.empty()) {
@@ -714,28 +751,36 @@ namespace Engivix {
                                     joltVertices.push_back(JPH::Float3(v.Position.x * worldScale.x, v.Position.y * worldScale.y, v.Position.z * worldScale.z));
                                 }
                                 JPH::IndexedTriangleList joltTriangles;
+                                const size_t vertCount = verts.size();
                                 if (inds.size() >= 3) {
                                     joltTriangles.reserve(inds.size() / 3);
                                     for (size_t i = 0; i + 2 < inds.size(); i += 3) {
-                                        joltTriangles.push_back(JPH::IndexedTriangle(inds[i], inds[i + 1], inds[i + 2], 0));
+                                        if (inds[i] < vertCount && inds[i + 1] < vertCount && inds[i + 2] < vertCount) {
+                                            joltTriangles.push_back(JPH::IndexedTriangle(inds[i], inds[i + 1], inds[i + 2], 0));
+                                        }
                                     }
-                                } else if (verts.size() >= 3) {
-                                    joltTriangles.reserve(verts.size() / 3);
-                                    for (size_t i = 0; i + 2 < verts.size(); i += 3) {
-                                        joltTriangles.push_back(JPH::IndexedTriangle((uint32_t)i, (uint32_t)(i + 1), (uint32_t)(i + 2), 0));
+                                } else if (vertCount >= 3) {
+                                    joltTriangles.reserve(vertCount / 3);
+                                    for (size_t i = 0; i + 2 < vertCount; i += 3) {
+                                        joltTriangles.push_back(JPH::IndexedTriangle(static_cast<uint32_t>(i), static_cast<uint32_t>(i + 1), static_cast<uint32_t>(i + 2), 0));
                                     }
                                 }
-                                JPH::MeshShapeSettings settings(joltVertices, joltTriangles);
-                                auto shapeResult = settings.Create();
-                                if (shapeResult.IsValid()) {
-                                    shape = shapeResult.Get();
-                                    created = true;
+                                if (!joltTriangles.empty()) {
+                                    JPH::MeshShapeSettings settings(joltVertices, joltTriangles);
+                                    auto shapeResult = settings.Create();
+                                    if (shapeResult.IsValid()) {
+                                        shape = shapeResult.Get();
+                                        created = true;
+                                    }
                                 }
                             }
                         }
                     }
                 if (!created) {
-                    shape = new JPH::BoxShape(JPH::Vec3(0.5f * worldScale.x, 0.5f * worldScale.y, 0.5f * worldScale.z));
+                    shape = new JPH::BoxShape(JPH::Vec3(
+                        SanitizeExtent(0.5f * worldScale.x),
+                        SanitizeExtent(0.5f * worldScale.y),
+                        SanitizeExtent(0.5f * worldScale.z)));
                 }
                 if (shape && glm::length(mc.Offset) > 0.0001f) {
                     shape = new JPH::RotatedTranslatedShape(JPH::Vec3(mc.Offset.x * worldScale.x, mc.Offset.y * worldScale.y, mc.Offset.z * worldScale.z), JPH::Quat::sIdentity(), shape.GetPtr());
@@ -781,7 +826,19 @@ namespace Engivix {
             bool isTrigger = false;
             JPH::Ref<JPH::Shape> shape = CreateShapeForEntity(entity, worldScale, isTrigger);
 
-            JPH::BodyCreationSettings bodySettings(shape.GetPtr(), JPH::RVec3(worldTranslation.x, worldTranslation.y, worldTranslation.z), JPH::Quat(worldRotation.x, worldRotation.y, worldRotation.z, worldRotation.w), (JPH::EMotionType)rb.Type, (rb.Type == RigidbodyComponent::BodyType::Static) ? Layers::NON_MOVING : Layers::MOVING);
+            // Apply custom Center of Mass offset (RigidbodyComponent override, or VehicleComponent default height)
+            glm::vec3 comOffset = rb.CenterOfMassOffset;
+            if (glm::dot(comOffset, comOffset) < 1e-8f && entity.HasComponent<VehicleComponent>()) {
+                comOffset.y = entity.GetComponent<VehicleComponent>().CenterOfMassHeight;
+            }
+            if (rb.Type == RigidbodyComponent::BodyType::Dynamic && shape && glm::dot(comOffset, comOffset) > 1e-8f) {
+                JPH::OffsetCenterOfMassShapeSettings comSettings(JPH::Vec3(comOffset.x, comOffset.y, comOffset.z), shape.GetPtr());
+                if (auto res = comSettings.Create(); res.IsValid()) {
+                    shape = res.Get();
+                }
+            }
+
+            JPH::BodyCreationSettings bodySettings(shape.GetPtr(), JPH::RVec3(worldTranslation.x, worldTranslation.y, worldTranslation.z), SanitizeQuat(worldRotation), static_cast<JPH::EMotionType>(rb.Type), (rb.Type == RigidbodyComponent::BodyType::Static) ? Layers::NON_MOVING : Layers::MOVING);
             bodySettings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
             bodySettings.mMassPropertiesOverride.mMass = std::max(0.01f, rb.Mass);
             bodySettings.mLinearDamping = rb.LinearDamping;
@@ -829,7 +886,7 @@ namespace Engivix {
                 bool isTrigger = false;
                 JPH::Ref<JPH::Shape> shape = CreateShapeForEntity(entity, worldScale, isTrigger);
 
-                JPH::BodyCreationSettings bodySettings(shape.GetPtr(), JPH::RVec3(worldTranslation.x, worldTranslation.y, worldTranslation.z), JPH::Quat(worldRotation.x, worldRotation.y, worldRotation.z, worldRotation.w), JPH::EMotionType::Static, Layers::NON_MOVING);
+                JPH::BodyCreationSettings bodySettings(shape.GetPtr(), JPH::RVec3(worldTranslation.x, worldTranslation.y, worldTranslation.z), SanitizeQuat(worldRotation), JPH::EMotionType::Static, Layers::NON_MOVING);
                 applyColliderMaterial(entity, bodySettings);
                 bodySettings.mUserData = (uint64_t)e;
                 bodySettings.mIsSensor = isTrigger;
@@ -867,8 +924,8 @@ namespace Engivix {
             if (entity.HasComponent<CapsuleColliderComponent>()) {
                 auto& caps = entity.GetComponent<CapsuleColliderComponent>();
                 offset = caps.Offset;
-                radius = caps.Radius * std::max(worldScale.x, worldScale.z);
-                float totalHeight = caps.Height * worldScale.y;
+                radius = SanitizeExtent(caps.Radius * std::max(std::abs(worldScale.x), std::abs(worldScale.z)));
+                float totalHeight = SanitizeExtent(caps.Height * worldScale.y, radius * 2.0f + 0.02f);
                 halfHeightOfCylinder = std::max(0.01f, (totalHeight * 0.5f) - radius);
                 shape = new JPH::CapsuleShape(halfHeightOfCylinder, radius);
             } else {
@@ -879,7 +936,7 @@ namespace Engivix {
             settings.mShape = shape;
             settings.mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), -halfHeightOfCylinder); 
             settings.mMaxSlopeAngle = cc.MaxSlopeAngle;
-            settings.mMass = cc.Mass;
+            settings.mMass = std::max(0.01f, cc.Mass);
 
             if (cc.EnableInnerRigidBody) {
                 float innerFraction = std::clamp(cc.InnerBodyFraction, 0.5f, 0.98f);
@@ -890,9 +947,9 @@ namespace Engivix {
             }
 
             glm::vec3 charSpawnPos = worldTranslation + offset;
-            JPH::CharacterVirtual* character = new JPH::CharacterVirtual(&settings, JPH::RVec3(charSpawnPos.x, charSpawnPos.y, charSpawnPos.z), JPH::Quat(worldRotation.x, worldRotation.y, worldRotation.z, worldRotation.w), (uint64_t)e, physicsSystem);
+            JPH::CharacterVirtual* character = new JPH::CharacterVirtual(&settings, JPH::RVec3(charSpawnPos.x, charSpawnPos.y, charSpawnPos.z), SanitizeQuat(worldRotation), static_cast<uint64_t>(e), physicsSystem);
             if (boilerplate && boilerplate->CharContactListener) {
-                character->SetListener(boilerplate->CharContactListener);
+                character->SetListener(boilerplate->CharContactListener.get());
             }
             cc.RuntimeCharacter = character;
             if (boilerplate) {
@@ -919,19 +976,19 @@ namespace Engivix {
                 auto& rb = rbView.get<RigidbodyComponent>(e);
                 rb.RuntimeBodyID = 0xffffffff;
             }
-        }
-        auto charView = m_Scene->GetRegistry().view<CharacterControllerComponent>();
-        for (auto e : charView) {
-            auto& cc = m_Scene->GetRegistry().get<CharacterControllerComponent>(e);
-            if (cc.RuntimeCharacter) {
-                delete (JPH::CharacterVirtual*)cc.RuntimeCharacter;
-                cc.RuntimeCharacter = nullptr;
-                cc.RuntimeInnerBodyID = 0xffffffff;
+            auto charView = m_Scene->GetRegistry().view<CharacterControllerComponent>();
+            for (auto e : charView) {
+                auto& cc = charView.get<CharacterControllerComponent>(e);
+                if (cc.RuntimeCharacter) {
+                    delete static_cast<JPH::CharacterVirtual*>(cc.RuntimeCharacter);
+                    cc.RuntimeCharacter = nullptr;
+                    cc.RuntimeInnerBodyID = 0xffffffff;
+                }
             }
         }
 
         if (m_JoltBoilerplate) {
-            auto* jolt = (JoltBoilerplate*)m_JoltBoilerplate;
+            auto* jolt = static_cast<JoltBoilerplate*>(m_JoltBoilerplate);
             if (jolt->ContactListener) {
                 jolt->ContactListener->m_PhysicsSystem = nullptr;
             }
@@ -941,22 +998,11 @@ namespace Engivix {
         }
 
         if (m_PhysicsSystem) {
-            delete (JPH::PhysicsSystem*)m_PhysicsSystem;
+            delete static_cast<JPH::PhysicsSystem*>(m_PhysicsSystem);
             m_PhysicsSystem = nullptr;
         }
         if (m_JoltBoilerplate) {
-            auto* jolt = (JoltBoilerplate*)m_JoltBoilerplate;
-            delete jolt->TempAllocator;
-            delete jolt->JobSystem;
-            delete jolt->BPInterface;
-            delete jolt->ObjectLayerFilter;
-            delete jolt->ObjectVsBPFilter;
-            delete jolt->ContactListener;
-            delete jolt->CharContactListener;
-            delete jolt->BPFilter;
-            delete jolt->ObjectFilter;
-            delete jolt->BodyFilter;
-            delete jolt;
+            delete static_cast<JoltBoilerplate*>(m_JoltBoilerplate);
             m_JoltBoilerplate = nullptr;
         }
     }
@@ -973,13 +1019,18 @@ namespace Engivix {
             if (m_Scene->GetRegistry().all_of<RigidbodyComponent>(e)) {
                 auto& rb = m_Scene->GetRegistry().get<RigidbodyComponent>(e);
                 if (rb.RuntimeBodyID != 0xffffffff) {
-                    JPH::BodyID bodyID(rb.RuntimeBodyID);
+                    const uint32_t oldBodyID = rb.RuntimeBodyID;
+                    JPH::BodyID bodyID(oldBodyID);
                     bodyInterface.RemoveBody(bodyID);
                     bodyInterface.DestroyBody(bodyID);
                     rb.RuntimeBodyID = 0xffffffff;
 
-                    if (jolt && jolt->ContactListener) {
-                        jolt->ContactListener->RemoveBodyContacts(bodyID);
+                    if (jolt) {
+                        jolt->LastPhysicsTranslations.erase(oldBodyID);
+                        jolt->LastPhysicsRotations.erase(oldBodyID);
+                        if (jolt->ContactListener) {
+                            jolt->ContactListener->RemoveBodyContacts(bodyID);
+                        }
                     }
                 }
             }
@@ -1163,12 +1214,16 @@ namespace Engivix {
                     tc.LastCheckedRotation = tc.Rotation;
                 }
             } else {
-                const glm::vec3 prevPhysPos = (jolt && jolt->LastPhysicsTranslations.count(rb.RuntimeBodyID))
-                    ? jolt->LastPhysicsTranslations[rb.RuntimeBodyID]
-                    : tc.Translation;
-                const glm::vec3 prevPhysRot = (jolt && jolt->LastPhysicsRotations.count(rb.RuntimeBodyID))
-                    ? jolt->LastPhysicsRotations[rb.RuntimeBodyID]
-                    : tc.Rotation;
+                glm::vec3 prevPhysPos = tc.Translation;
+                glm::vec3 prevPhysRot = tc.Rotation;
+                if (jolt) {
+                    if (auto posIt = jolt->LastPhysicsTranslations.find(rb.RuntimeBodyID); posIt != jolt->LastPhysicsTranslations.end()) {
+                        prevPhysPos = posIt->second;
+                    }
+                    if (auto rotIt = jolt->LastPhysicsRotations.find(rb.RuntimeBodyID); rotIt != jolt->LastPhysicsRotations.end()) {
+                        prevPhysRot = rotIt->second;
+                    }
+                }
                 const bool transChanged = (tc.Translation.x != prevPhysPos.x || tc.Translation.y != prevPhysPos.y || tc.Translation.z != prevPhysPos.z);
                 const bool rotChanged = (entity.HasComponent<NativeScriptComponent>() && entity.GetComponent<NativeScriptComponent>().ScriptName == "VehicleRigScript") ||
                                         (tc.Rotation.x != prevPhysRot.x || tc.Rotation.y != prevPhysRot.y || tc.Rotation.z != prevPhysRot.z);
@@ -1224,12 +1279,16 @@ namespace Engivix {
                 continue;
             }
 
-            const glm::vec3 prevTrans = (jolt && jolt->LastCharacterTranslations.count(id))
-                ? jolt->LastCharacterTranslations[id]
-                : tc.Translation;
-            const glm::vec3 prevRot = (jolt && jolt->LastCharacterRotations.count(id))
-                ? jolt->LastCharacterRotations[id]
-                : tc.Rotation;
+            glm::vec3 prevTrans = tc.Translation;
+            glm::vec3 prevRot = tc.Rotation;
+            if (jolt) {
+                if (auto posIt = jolt->LastCharacterTranslations.find(id); posIt != jolt->LastCharacterTranslations.end()) {
+                    prevTrans = posIt->second;
+                }
+                if (auto rotIt = jolt->LastCharacterRotations.find(id); rotIt != jolt->LastCharacterRotations.end()) {
+                    prevRot = rotIt->second;
+                }
+            }
             const bool transChanged = (tc.Translation.x != prevTrans.x || tc.Translation.y != prevTrans.y || tc.Translation.z != prevTrans.z);
             const bool rotChanged = (tc.Rotation.x != prevRot.x || tc.Rotation.y != prevRot.y || tc.Rotation.z != prevRot.z);
 
@@ -1291,7 +1350,7 @@ namespace Engivix {
             }
 
             // Step Jolt physics system with fixedTimeStep (1 collision step per fixed sub-step)
-            physicsSystem->Update(fixedTimeStep, 1, jolt->TempAllocator, jolt->JobSystem);
+            physicsSystem->Update(fixedTimeStep, 1, jolt->TempAllocator.get(), jolt->JobSystem.get());
 
             // Dispatch queued collision/trigger callbacks & impact sounds on the main thread (outside Jolt body locks)
             if (jolt && jolt->ContactListener) {
@@ -1433,6 +1492,12 @@ namespace Engivix {
         });
     }
 
+    void PhysicsWorld3D::AddForceAtPosition(uint32_t entityID, const glm::vec3& force, const glm::vec3& worldPosition) {
+        WithActiveRigidbody(m_Scene, m_PhysicsSystem, entityID, [&](JPH::BodyInterface& bi, JPH::BodyID bodyID) {
+            bi.AddForce(bodyID, JPH::Vec3(force.x, force.y, force.z), JPH::RVec3(worldPosition.x, worldPosition.y, worldPosition.z));
+        });
+    }
+
     void PhysicsWorld3D::AddTorque(uint32_t entityID, const glm::vec3& torque) {
         WithActiveRigidbody(m_Scene, m_PhysicsSystem, entityID, [&](JPH::BodyInterface& bi, JPH::BodyID bodyID) {
             bi.AddTorque(bodyID, JPH::Vec3(torque.x, torque.y, torque.z));
@@ -1494,11 +1559,13 @@ namespace Engivix {
     }
 
     void PhysicsWorld3D::SetUseCCD(uint32_t entityID, bool useCCD) {
-        if (m_Scene->GetRegistry().all_of<RigidbodyComponent>((entt::entity)entityID)) {
-            auto& rb = m_Scene->GetRegistry().get<RigidbodyComponent>((entt::entity)entityID);
+        if (!m_Scene) return;
+        const entt::entity e = static_cast<entt::entity>(entityID);
+        if (m_Scene->GetRegistry().valid(e) && m_Scene->GetRegistry().all_of<RigidbodyComponent>(e)) {
+            auto& rb = m_Scene->GetRegistry().get<RigidbodyComponent>(e);
             rb.UseCCD = useCCD;
             if (rb.RuntimeBodyID != 0xffffffff && m_PhysicsSystem) {
-                auto* physicsSystem = (JPH::PhysicsSystem*)m_PhysicsSystem;
+                auto* physicsSystem = static_cast<JPH::PhysicsSystem*>(m_PhysicsSystem);
                 physicsSystem->GetBodyInterface().SetMotionQuality(
                     JPH::BodyID(rb.RuntimeBodyID),
                     (useCCD && rb.Type != RigidbodyComponent::BodyType::Static) ? JPH::EMotionQuality::LinearCast : JPH::EMotionQuality::Discrete
@@ -1508,10 +1575,12 @@ namespace Engivix {
     }
 
     bool PhysicsWorld3D::IsUsingCCD(uint32_t entityID) {
-        if (m_Scene->GetRegistry().all_of<RigidbodyComponent>((entt::entity)entityID)) {
-            auto& rb = m_Scene->GetRegistry().get<RigidbodyComponent>((entt::entity)entityID);
+        if (!m_Scene) return false;
+        const entt::entity e = static_cast<entt::entity>(entityID);
+        if (m_Scene->GetRegistry().valid(e) && m_Scene->GetRegistry().all_of<RigidbodyComponent>(e)) {
+            auto& rb = m_Scene->GetRegistry().get<RigidbodyComponent>(e);
             if (rb.RuntimeBodyID != 0xffffffff && m_PhysicsSystem) {
-                auto* physicsSystem = (JPH::PhysicsSystem*)m_PhysicsSystem;
+                auto* physicsSystem = static_cast<JPH::PhysicsSystem*>(m_PhysicsSystem);
                 return physicsSystem->GetBodyInterface().GetMotionQuality(JPH::BodyID(rb.RuntimeBodyID)) == JPH::EMotionQuality::LinearCast;
             }
             return rb.UseCCD;
@@ -1573,6 +1642,75 @@ namespace Engivix {
                 physicsSystem->GetBodyInterface().SetPosition(
                     JPH::BodyID(it->second),
                     JPH::RVec3(position.x, position.y, position.z),
+                    JPH::EActivation::DontActivate
+                );
+            }
+        }
+
+        m_Scene->MarkSceneTransformDirty();
+    }
+
+    void PhysicsWorld3D::TeleportTransform(uint32_t entityID, const glm::vec3& position, const glm::vec3& eulerRotation, bool resetVelocity) {
+        if (!m_Scene) return;
+        entt::entity e = (entt::entity)entityID;
+        if (!m_Scene->GetRegistry().valid(e)) return;
+
+        auto& reg = m_Scene->GetRegistry();
+        if (reg.all_of<TransformComponent>(e)) {
+            auto& tc = reg.get<TransformComponent>(e);
+            tc.Translation = position;
+            tc.Rotation = eulerRotation;
+            tc.LastCheckedTranslation = position;
+            tc.LastCheckedRotation = eulerRotation;
+        }
+
+        const glm::quat q = glm::quat(eulerRotation);
+        const JPH::Quat jQuat(q.x, q.y, q.z, q.w);
+
+        auto* jolt = (JoltBoilerplate*)m_JoltBoilerplate;
+        auto* physicsSystem = (JPH::PhysicsSystem*)m_PhysicsSystem;
+
+        if (reg.all_of<CharacterControllerComponent>(e)) {
+            auto& cc = reg.get<CharacterControllerComponent>(e);
+            if (cc.RuntimeCharacter) {
+                JPH::CharacterVirtual* character = (JPH::CharacterVirtual*)cc.RuntimeCharacter;
+                glm::vec3 offset(0.0f);
+                if (reg.all_of<CapsuleColliderComponent>(e)) {
+                    offset = reg.get<CapsuleColliderComponent>(e).Offset;
+                }
+                glm::vec3 charPos = position + offset;
+                character->SetPosition(JPH::RVec3(charPos.x, charPos.y, charPos.z));
+                character->SetRotation(jQuat);
+                if (resetVelocity) {
+                    character->SetLinearVelocity(JPH::Vec3::sZero());
+                }
+                if (jolt && reg.all_of<TransformComponent>(e)) {
+                    jolt->LastCharacterTranslations[entityID] = reg.get<TransformComponent>(e).Translation;
+                }
+            }
+        } else if (physicsSystem && reg.all_of<RigidbodyComponent>(e)) {
+            auto& rb = reg.get<RigidbodyComponent>(e);
+            if (rb.RuntimeBodyID != 0xffffffff) {
+                JPH::BodyInterface& bodyInterface = physicsSystem->GetBodyInterface();
+                JPH::BodyID bodyID(rb.RuntimeBodyID);
+                JPH::EActivation activation = (rb.Type == RigidbodyComponent::BodyType::Static)
+                    ? JPH::EActivation::DontActivate
+                    : JPH::EActivation::Activate;
+                bodyInterface.SetPositionAndRotation(bodyID, JPH::RVec3(position.x, position.y, position.z), jQuat, activation);
+                if (resetVelocity && rb.Type != RigidbodyComponent::BodyType::Static) {
+                    bodyInterface.SetLinearAndAngularVelocity(bodyID, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+                }
+                if (jolt && reg.all_of<TransformComponent>(e)) {
+                    jolt->LastPhysicsTranslations[rb.RuntimeBodyID] = reg.get<TransformComponent>(e).Translation;
+                }
+            }
+        } else if (physicsSystem && jolt) {
+            auto it = jolt->StaticBodyIDs.find(entityID);
+            if (it != jolt->StaticBodyIDs.end() && it->second != 0xffffffff) {
+                physicsSystem->GetBodyInterface().SetPositionAndRotation(
+                    JPH::BodyID(it->second),
+                    JPH::RVec3(position.x, position.y, position.z),
+                    jQuat,
                     JPH::EActivation::DontActivate
                 );
             }
@@ -1692,111 +1830,86 @@ namespace Engivix {
         return 0.0f;
     }
 
+    namespace {
+        JPH::CharacterVirtual* GetCharacterVirtual(Scene* scene, uint32_t entityID) {
+            if (!scene) return nullptr;
+            const entt::entity e = static_cast<entt::entity>(entityID);
+            auto& reg = scene->GetRegistry();
+            if (!reg.valid(e) || !reg.all_of<CharacterControllerComponent>(e)) return nullptr;
+            return static_cast<JPH::CharacterVirtual*>(reg.get<CharacterControllerComponent>(e).RuntimeCharacter);
+        }
+    }
+
     void PhysicsWorld3D::MoveCharacter(uint32_t entityID, const glm::vec3& velocity, float deltaTime) {
-        if (m_Scene->GetRegistry().all_of<CharacterControllerComponent>((entt::entity)entityID)) {
-            auto& cc = m_Scene->GetRegistry().get<CharacterControllerComponent>((entt::entity)entityID);
-            if (cc.RuntimeCharacter) {
-                JPH::CharacterVirtual* character = (JPH::CharacterVirtual*)cc.RuntimeCharacter;
-                JPH::Vec3 currentVel = character->GetLinearVelocity();
-                character->SetLinearVelocity(JPH::Vec3(velocity.x, currentVel.GetY(), velocity.z));
-            }
+        (void)deltaTime;
+        if (auto* character = GetCharacterVirtual(m_Scene, entityID)) {
+            JPH::Vec3 currentVel = character->GetLinearVelocity();
+            character->SetLinearVelocity(JPH::Vec3(velocity.x, currentVel.GetY(), velocity.z));
         }
     }
 
     void PhysicsWorld3D::JumpCharacter(uint32_t entityID, float jumpSpeed) {
-        if (m_Scene->GetRegistry().all_of<CharacterControllerComponent>((entt::entity)entityID)) {
-            auto& cc = m_Scene->GetRegistry().get<CharacterControllerComponent>((entt::entity)entityID);
-            if (cc.RuntimeCharacter) {
-                JPH::CharacterVirtual* character = (JPH::CharacterVirtual*)cc.RuntimeCharacter;
-                JPH::Vec3 vel = character->GetLinearVelocity();
-                vel.SetY(jumpSpeed);
-                character->SetLinearVelocity(vel);
-            }
+        if (auto* character = GetCharacterVirtual(m_Scene, entityID)) {
+            JPH::Vec3 vel = character->GetLinearVelocity();
+            vel.SetY(jumpSpeed);
+            character->SetLinearVelocity(vel);
         }
     }
 
     bool PhysicsWorld3D::IsCharacterSupported(uint32_t entityID) {
-        if (m_Scene->GetRegistry().all_of<CharacterControllerComponent>((entt::entity)entityID)) {
-            auto& cc = m_Scene->GetRegistry().get<CharacterControllerComponent>((entt::entity)entityID);
-            if (cc.RuntimeCharacter) {
-                JPH::CharacterVirtual* character = (JPH::CharacterVirtual*)cc.RuntimeCharacter;
-                return character->IsSupported();
-            }
+        if (auto* character = GetCharacterVirtual(m_Scene, entityID)) {
+            return character->IsSupported();
         }
         return false;
     }
 
     bool PhysicsWorld3D::IsCharacterOnGround(uint32_t entityID) {
-        if (m_Scene->GetRegistry().all_of<CharacterControllerComponent>((entt::entity)entityID)) {
-            auto& cc = m_Scene->GetRegistry().get<CharacterControllerComponent>((entt::entity)entityID);
-            if (cc.RuntimeCharacter) {
-                JPH::CharacterVirtual* character = (JPH::CharacterVirtual*)cc.RuntimeCharacter;
-                return character->GetGroundState() == JPH::CharacterVirtual::EGroundState::OnGround;
-            }
+        if (auto* character = GetCharacterVirtual(m_Scene, entityID)) {
+            return character->GetGroundState() == JPH::CharacterVirtual::EGroundState::OnGround;
         }
         return false;
     }
 
     bool PhysicsWorld3D::IsCharacterOnSteepGround(uint32_t entityID) {
-        if (m_Scene->GetRegistry().all_of<CharacterControllerComponent>((entt::entity)entityID)) {
-            auto& cc = m_Scene->GetRegistry().get<CharacterControllerComponent>((entt::entity)entityID);
-            if (cc.RuntimeCharacter) {
-                JPH::CharacterVirtual* character = (JPH::CharacterVirtual*)cc.RuntimeCharacter;
-                return character->GetGroundState() == JPH::CharacterVirtual::EGroundState::OnSteepGround;
-            }
+        if (auto* character = GetCharacterVirtual(m_Scene, entityID)) {
+            return character->GetGroundState() == JPH::CharacterVirtual::EGroundState::OnSteepGround;
         }
         return false;
     }
 
     glm::vec3 PhysicsWorld3D::GetCharacterGroundNormal(uint32_t entityID) {
-        if (m_Scene->GetRegistry().all_of<CharacterControllerComponent>((entt::entity)entityID)) {
-            auto& cc = m_Scene->GetRegistry().get<CharacterControllerComponent>((entt::entity)entityID);
-            if (cc.RuntimeCharacter) {
-                JPH::CharacterVirtual* character = (JPH::CharacterVirtual*)cc.RuntimeCharacter;
-                if (character->GetGroundState() == JPH::CharacterVirtual::EGroundState::OnGround ||
-                    character->GetGroundState() == JPH::CharacterVirtual::EGroundState::OnSteepGround) {
-                    JPH::Vec3 n = character->GetGroundNormal();
-                    return glm::vec3(n.GetX(), n.GetY(), n.GetZ());
-                }
+        if (auto* character = GetCharacterVirtual(m_Scene, entityID)) {
+            if (character->GetGroundState() == JPH::CharacterVirtual::EGroundState::OnGround ||
+                character->GetGroundState() == JPH::CharacterVirtual::EGroundState::OnSteepGround) {
+                JPH::Vec3 n = character->GetGroundNormal();
+                return glm::vec3(n.GetX(), n.GetY(), n.GetZ());
             }
         }
         return glm::vec3(0.0f, 1.0f, 0.0f);
     }
 
     glm::vec3 PhysicsWorld3D::GetCharacterGroundVelocity(uint32_t entityID) {
-        if (m_Scene->GetRegistry().all_of<CharacterControllerComponent>((entt::entity)entityID)) {
-            auto& cc = m_Scene->GetRegistry().get<CharacterControllerComponent>((entt::entity)entityID);
-            if (cc.RuntimeCharacter) {
-                JPH::CharacterVirtual* character = (JPH::CharacterVirtual*)cc.RuntimeCharacter;
-                if (character->GetGroundState() == JPH::CharacterVirtual::EGroundState::OnGround ||
-                    character->GetGroundState() == JPH::CharacterVirtual::EGroundState::OnSteepGround) {
-                    JPH::Vec3 v = character->GetGroundVelocity();
-                    return glm::vec3(v.GetX(), v.GetY(), v.GetZ());
-                }
-            }
-        }
-        return glm::vec3(0.0f);
-    }
-
-    glm::vec3 PhysicsWorld3D::GetCharacterLinearVelocity(uint32_t entityID) {
-        if (m_Scene->GetRegistry().all_of<CharacterControllerComponent>((entt::entity)entityID)) {
-            auto& cc = m_Scene->GetRegistry().get<CharacterControllerComponent>((entt::entity)entityID);
-            if (cc.RuntimeCharacter) {
-                JPH::CharacterVirtual* character = (JPH::CharacterVirtual*)cc.RuntimeCharacter;
-                JPH::Vec3 v = character->GetLinearVelocity();
+        if (auto* character = GetCharacterVirtual(m_Scene, entityID)) {
+            if (character->GetGroundState() == JPH::CharacterVirtual::EGroundState::OnGround ||
+                character->GetGroundState() == JPH::CharacterVirtual::EGroundState::OnSteepGround) {
+                JPH::Vec3 v = character->GetGroundVelocity();
                 return glm::vec3(v.GetX(), v.GetY(), v.GetZ());
             }
         }
         return glm::vec3(0.0f);
     }
 
+    glm::vec3 PhysicsWorld3D::GetCharacterLinearVelocity(uint32_t entityID) {
+        if (auto* character = GetCharacterVirtual(m_Scene, entityID)) {
+            JPH::Vec3 v = character->GetLinearVelocity();
+            return glm::vec3(v.GetX(), v.GetY(), v.GetZ());
+        }
+        return glm::vec3(0.0f);
+    }
+
     void PhysicsWorld3D::SetCharacterLinearVelocity(uint32_t entityID, const glm::vec3& velocity) {
-        if (m_Scene->GetRegistry().all_of<CharacterControllerComponent>((entt::entity)entityID)) {
-            auto& cc = m_Scene->GetRegistry().get<CharacterControllerComponent>((entt::entity)entityID);
-            if (cc.RuntimeCharacter) {
-                JPH::CharacterVirtual* character = (JPH::CharacterVirtual*)cc.RuntimeCharacter;
-                character->SetLinearVelocity(JPH::Vec3(velocity.x, velocity.y, velocity.z));
-            }
+        if (auto* character = GetCharacterVirtual(m_Scene, entityID)) {
+            character->SetLinearVelocity(JPH::Vec3(velocity.x, velocity.y, velocity.z));
         }
     }
 
@@ -1917,10 +2030,14 @@ namespace Engivix {
 
     HitResult PhysicsWorld3D::RaycastIgnoring(const glm::vec3& origin, const glm::vec3& direction, float distance, uint32_t ignoreEntityID) {
         HitResult result;
-        if (!m_PhysicsSystem) return result;
+        if (!m_PhysicsSystem || !m_JoltBoilerplate || !std::isfinite(distance) || distance <= 0.0f) return result;
+        if (!std::isfinite(origin.x) || !std::isfinite(origin.y) || !std::isfinite(origin.z) ||
+            !std::isfinite(direction.x) || !std::isfinite(direction.y) || !std::isfinite(direction.z)) {
+            return result;
+        }
 
-        auto* physicsSystem = (JPH::PhysicsSystem*)m_PhysicsSystem;
-        auto* jolt = (JoltBoilerplate*)m_JoltBoilerplate;
+        auto* physicsSystem = static_cast<JPH::PhysicsSystem*>(m_PhysicsSystem);
+        auto* jolt = static_cast<JoltBoilerplate*>(m_JoltBoilerplate);
 
         class IgnoreEntityBodyFilter final : public JPH::BodyFilter {
         public:
@@ -1945,7 +2062,7 @@ namespace Engivix {
             uint32_t m_IgnoreID;
         };
 
-        IgnoreEntityBodyFilter bodyFilter(jolt->BodyFilter, &physicsSystem->GetBodyInterfaceNoLock(), ignoreEntityID);
+        IgnoreEntityBodyFilter bodyFilter(jolt->BodyFilter.get(), &physicsSystem->GetBodyInterfaceNoLock(), ignoreEntityID);
 
         JPH::RRayCast ray(JPH::RVec3(origin.x, origin.y, origin.z), JPH::Vec3(direction.x, direction.y, direction.z) * distance);
         JPH::RayCastResult hit;
@@ -1964,7 +2081,7 @@ namespace Engivix {
             JPH::BodyLockRead lock(physicsSystem->GetBodyLockInterface(), hit.mBodyID);
             if (lock.Succeeded()) {
                 const JPH::Body& body = lock.GetBody();
-                JPH::Vec3 normal = body.GetShape()->GetSurfaceNormal(hit.mSubShapeID2, JPH::Vec3(hitPos - body.GetPosition()));
+                JPH::Vec3 normal = body.GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, hitPos);
                 result.Normal = { normal.GetX(), normal.GetY(), normal.GetZ() };
             }
         }
@@ -1974,12 +2091,19 @@ namespace Engivix {
 
     HitResult PhysicsWorld3D::SphereCast(const glm::vec3& origin, const glm::vec3& direction, float radius, float distance) {
         HitResult result;
-        if (!m_PhysicsSystem) return result;
+        if (!m_PhysicsSystem || !m_JoltBoilerplate || !std::isfinite(distance) || distance <= 0.0f ||
+            !std::isfinite(radius) || radius <= 0.0f) {
+            return result;
+        }
+        if (!std::isfinite(origin.x) || !std::isfinite(origin.y) || !std::isfinite(origin.z) ||
+            !std::isfinite(direction.x) || !std::isfinite(direction.y) || !std::isfinite(direction.z)) {
+            return result;
+        }
 
-        auto* physicsSystem = (JPH::PhysicsSystem*)m_PhysicsSystem;
-        auto* jolt = (JoltBoilerplate*)m_JoltBoilerplate;
+        auto* physicsSystem = static_cast<JPH::PhysicsSystem*>(m_PhysicsSystem);
+        auto* jolt = static_cast<JoltBoilerplate*>(m_JoltBoilerplate);
 
-        JPH::Ref<JPH::SphereShape> sphere = new JPH::SphereShape(radius);
+        JPH::Ref<JPH::SphereShape> sphere = new JPH::SphereShape(SanitizeExtent(radius));
         JPH::RShapeCast shapeCast(sphere.GetPtr(), JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sTranslation(JPH::RVec3(origin.x, origin.y, origin.z)), JPH::Vec3(direction.x, direction.y, direction.z) * distance);
         
         JPH::ShapeCastSettings settings;
@@ -1988,8 +2112,8 @@ namespace Engivix {
         physicsSystem->GetNarrowPhaseQuery().CastShape(shapeCast, settings, JPH::RVec3::sZero(), collector, *jolt->BPFilter, *jolt->ObjectFilter, *jolt->BodyFilter);
 
         if (collector.HadHit()) {
-            uint32_t entityHandle = (uint32_t)physicsSystem->GetBodyInterface().GetUserData(collector.mHit.mBodyID2);
-            if (!m_Scene || !m_Scene->GetRegistry().valid((entt::entity)entityHandle)) {
+            uint32_t entityHandle = static_cast<uint32_t>(physicsSystem->GetBodyInterface().GetUserData(collector.mHit.mBodyID2));
+            if (!m_Scene || !m_Scene->GetRegistry().valid(static_cast<entt::entity>(entityHandle))) {
                 return result;
             }
             result.Hit = true;
@@ -1997,8 +2121,88 @@ namespace Engivix {
             result.Distance = collector.mHit.mFraction * distance;
             JPH::RVec3 hitPos = shapeCast.GetPointOnRay(collector.mHit.mFraction) + collector.mHit.mContactPointOn2;
             result.Position = { hitPos.GetX(), hitPos.GetY(), hitPos.GetZ() };
-            JPH::Vec3 normal = -collector.mHit.mPenetrationAxis; // approximate normal
-            result.Normal = { normal.GetX(), normal.GetY(), normal.GetZ() };
+            JPH::Vec3 normal = -collector.mHit.mPenetrationAxis;
+            const float nLenSq = normal.LengthSq();
+            if (nLenSq > 1e-8f) {
+                normal /= std::sqrt(nLenSq);
+                result.Normal = { normal.GetX(), normal.GetY(), normal.GetZ() };
+            } else {
+                result.Normal = { 0.0f, 1.0f, 0.0f };
+            }
+        }
+
+        return result;
+    }
+
+    HitResult PhysicsWorld3D::SphereCastIgnoring(const glm::vec3& origin, const glm::vec3& direction, float radius, float distance, uint32_t ignoreEntityID) {
+        HitResult result;
+        if (!m_PhysicsSystem || !m_JoltBoilerplate || !std::isfinite(distance) || distance <= 0.0f ||
+            !std::isfinite(radius) || radius <= 0.0f) {
+            return result;
+        }
+        if (!std::isfinite(origin.x) || !std::isfinite(origin.y) || !std::isfinite(origin.z) ||
+            !std::isfinite(direction.x) || !std::isfinite(direction.y) || !std::isfinite(direction.z)) {
+            return result;
+        }
+
+        auto* physicsSystem = static_cast<JPH::PhysicsSystem*>(m_PhysicsSystem);
+        auto* jolt = static_cast<JoltBoilerplate*>(m_JoltBoilerplate);
+
+        class IgnoreEntityBodyFilter final : public JPH::BodyFilter {
+        public:
+            IgnoreEntityBodyFilter(const JPH::BodyFilter* base, const JPH::BodyInterface* bodyIf, uint32_t ignoreID)
+                : m_Base(base), m_BodyInterface(bodyIf), m_IgnoreID(ignoreID) {}
+            bool ShouldCollide(const JPH::BodyID& inBodyID) const override {
+                if (m_Base && !m_Base->ShouldCollide(inBodyID)) return false;
+                if (m_IgnoreID != 0xFFFFFFFF && m_BodyInterface) {
+                    if ((uint32_t)m_BodyInterface->GetUserData(inBodyID) == m_IgnoreID) return false;
+                }
+                return true;
+            }
+            bool ShouldCollideLocked(const JPH::Body& inBody) const override {
+                if (inBody.IsSensor()) return false;
+                if (m_Base && !m_Base->ShouldCollideLocked(inBody)) return false;
+                if (m_IgnoreID != 0xFFFFFFFF && (uint32_t)inBody.GetUserData() == m_IgnoreID) return false;
+                return true;
+            }
+        private:
+            const JPH::BodyFilter* m_Base;
+            const JPH::BodyInterface* m_BodyInterface;
+            uint32_t m_IgnoreID;
+        };
+
+        IgnoreEntityBodyFilter bodyFilter(jolt->BodyFilter.get(), &physicsSystem->GetBodyInterfaceNoLock(), ignoreEntityID);
+
+        JPH::Ref<JPH::SphereShape> sphere = new JPH::SphereShape(SanitizeExtent(radius));
+        JPH::RShapeCast shapeCast(
+            sphere.GetPtr(),
+            JPH::Vec3::sReplicate(1.0f),
+            JPH::RMat44::sTranslation(JPH::RVec3(origin.x, origin.y, origin.z)),
+            JPH::Vec3(direction.x, direction.y, direction.z) * distance
+        );
+
+        JPH::ShapeCastSettings settings;
+        JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
+        physicsSystem->GetNarrowPhaseQuery().CastShape(shapeCast, settings, JPH::RVec3::sZero(), collector, *jolt->BPFilter, *jolt->ObjectFilter, bodyFilter);
+
+        if (collector.HadHit()) {
+            uint32_t entityHandle = static_cast<uint32_t>(physicsSystem->GetBodyInterface().GetUserData(collector.mHit.mBodyID2));
+            if (!m_Scene || !m_Scene->GetRegistry().valid(static_cast<entt::entity>(entityHandle))) {
+                return result;
+            }
+            result.Hit = true;
+            result.EntityID = entityHandle;
+            result.Distance = collector.mHit.mFraction * distance;
+            const JPH::RVec3 hitPos = collector.mHit.mContactPointOn2;
+            result.Position = { hitPos.GetX(), hitPos.GetY(), hitPos.GetZ() };
+            JPH::Vec3 normal = -collector.mHit.mPenetrationAxis;
+            const float nLenSq = normal.LengthSq();
+            if (nLenSq > 1e-8f) {
+                normal /= std::sqrt(nLenSq);
+                result.Normal = { normal.GetX(), normal.GetY(), normal.GetZ() };
+            } else {
+                result.Normal = { 0.0f, 1.0f, 0.0f };
+            }
         }
 
         return result;

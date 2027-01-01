@@ -230,7 +230,7 @@ namespace Engivix {
             }
 
             std::unordered_set<const Engivix::UI::GraphNode*> exprVisited;
-            std::string indentStr(indent * 4, ' ');
+            std::string indentStr(static_cast<size_t>(std::max(0, indent)) * 4, ' ');
             
             if (curr->nodeType == "print" || curr->title == "Print String") {
                 std::string value = ResolveInputPinValue(curr->findInputPin("String"), lang, exprVisited, 0);

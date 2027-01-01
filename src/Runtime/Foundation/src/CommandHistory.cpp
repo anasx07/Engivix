@@ -12,8 +12,10 @@ namespace Engivix {
     }
 
     static void TrimStack(std::vector<std::shared_ptr<ICommand>>& stack) {
-        while (stack.size() > MAX_UNDO_ENTRIES)
-            stack.erase(stack.begin());
+        if (stack.size() > MAX_UNDO_ENTRIES) {
+            const auto excess = static_cast<std::ptrdiff_t>(stack.size() - MAX_UNDO_ENTRIES);
+            stack.erase(stack.begin(), stack.begin() + excess);
+        }
     }
 
     void CommandHistory::Begin(const std::string& description) {
@@ -71,8 +73,11 @@ namespace Engivix {
 
         auto command = m_UndoStack.back();
         m_UndoStack.pop_back();
-        command->Undo();
-        m_RedoStack.push_back(command);
+        if (command) {
+            command->Undo();
+            m_RedoStack.push_back(std::move(command));
+            TrimStack(m_RedoStack);
+        }
         ENG_CORE_INFO("Undo executed.");
         TriggerHistoryChanged();
     }
@@ -86,8 +91,11 @@ namespace Engivix {
 
         auto command = m_RedoStack.back();
         m_RedoStack.pop_back();
-        command->Execute();
-        m_UndoStack.push_back(command);
+        if (command) {
+            command->Execute();
+            m_UndoStack.push_back(std::move(command));
+            TrimStack(m_UndoStack);
+        }
         ENG_CORE_INFO("Redo executed.");
         TriggerHistoryChanged();
     }

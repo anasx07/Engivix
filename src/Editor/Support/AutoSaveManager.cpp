@@ -1,4 +1,4 @@
-#include "Engivix/Core/AutoSaveManager.h"
+#include "Engivix/EditorSupport/AutoSaveManager.h"
 #include "Engivix/Core/Log.h"
 #include "Engivix/Core/SceneManager.h"
 #include "Engivix/Scene/Scene.h"
@@ -52,7 +52,42 @@ namespace Engivix {
         if (!m_LockFilePath.empty() && !m_ProjectDir.empty()) {
             std::error_code ec;
             if (std::filesystem::exists(std::filesystem::path(m_LockFilePath).parent_path(), ec)) {
-                WriteSessionLock(m_CurrentActiveLevel, m_LastAutosavePath, m_EmergencySavePath,
+                // Industry-standard cleanup on clean shutdown: prune autosaves superseded by the saved level
+                if (!m_AutosaveDir.empty() && std::filesystem::exists(m_AutosaveDir, ec)) {
+                    const bool hasActiveLevel = !m_CurrentActiveLevel.empty() && std::filesystem::is_regular_file(m_CurrentActiveLevel, ec);
+                    const auto levelWriteTime = hasActiveLevel
+                        ? std::filesystem::last_write_time(m_CurrentActiveLevel, ec)
+                        : std::filesystem::file_time_type::min();
+                    const std::string levelName = hasActiveLevel
+                        ? std::filesystem::path(m_CurrentActiveLevel).stem().string()
+                        : "";
+
+                    size_t pruned = 0;
+                    for (const auto& entry : std::filesystem::directory_iterator(m_AutosaveDir, ec)) {
+                        if (!entry.is_regular_file(ec) || entry.path().extension() != ".exlvl") continue;
+                        const std::string fname = entry.path().filename().string();
+                        if (fname == "Emergency_Crash_Save.exlvl") {
+                            std::filesystem::remove(entry.path(), ec);
+                            pruned++;
+                            continue;
+                        }
+                        if (hasActiveLevel && fname.rfind(levelName + "_AutoSave_", 0) == 0) {
+                            auto asTime = entry.last_write_time(ec);
+                            if (asTime <= levelWriteTime) {
+                                std::filesystem::remove(entry.path(), ec);
+                                pruned++;
+                            }
+                        }
+                    }
+                    if (!levelName.empty()) {
+                        PruneOldAutosavesInDirectory(m_AutosaveDir, levelName, "AutoSave", std::min(m_MaxBackupsPerLevel, 2u));
+                    }
+                    if (pruned > 0) {
+                        ENG_CORE_INFO("AutoSaveManager: Clean shutdown pruned {} superseded autosave file(s).", pruned);
+                    }
+                }
+
+                WriteSessionLock(m_CurrentActiveLevel, "", "",
                                  GetCurrentFormattedTime(), GetCurrentFullDateTime(), true, "CleanShutdown");
             }
         }

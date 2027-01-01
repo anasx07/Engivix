@@ -1,6 +1,6 @@
 #pragma once
 #include "Engivix/Core.h"
-#include "Engivix/Core/SmartAssetPipeline.h"
+#include "Engivix/EditorSupport/SmartAssetPipeline.h"
 #include <string>
 #include <memory>
 #include <functional>

@@ -34,6 +34,8 @@ namespace Engivix {
 
         void SetLastLevel(const std::string& levelPath);
         std::string GetLastLevel() const;
+        void SetViewportGridForLevel(const std::string& levelPath, bool visible);
+        bool GetViewportGridForLevel(const std::string& levelPath) const;
         void AddRecentLevel(const std::string& levelPath);
         const std::vector<std::string>& GetRecentLevels() const;
         const std::string& GetDefaultProjectPath() const;

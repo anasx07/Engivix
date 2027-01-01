@@ -132,7 +132,7 @@ namespace Engivix {
         std::vector<MaterialParameterUniform> Uniforms;
         uint32_t TotalSize = 0; // Aligned to 16 bytes for HLSL cbuffer
 
-        const MaterialParameterUniform* FindUniform(const std::string& name) const {
+        [[nodiscard]] const MaterialParameterUniform* FindUniform(std::string_view name) const noexcept {
             for (const auto& u : Uniforms) {
                 if (u.Name == name) return &u;
             }
@@ -393,15 +393,17 @@ namespace Engivix {
         result.ParameterLayout = parent.ParameterLayout;
         result.CompiledHLSL = parent.CompiledHLSL;
 
-        // Permutation key: incorporate any static switch overrides
+        // Permutation key: incorporate any static switch overrides (order-independent XOR combine)
         uint64_t instKey = parent.StaticKey;
         for (const auto& [name, param] : instance.Data.Parameters) {
             if (param.ParamType == MaterialParameter::Type::Bool && param.IsOverride) {
-                std::string sw = "SW:" + name + "=" + (param.Bool ? "1" : "0");
-                for (char c : sw) {
-                    instKey ^= static_cast<uint64_t>(static_cast<unsigned char>(c));
-                    instKey *= 0x100000001b3ULL;
+                uint64_t h = 0xcbf29ce484222325ULL;
+                for (unsigned char c : name) {
+                    h ^= static_cast<uint64_t>(c);
+                    h *= 0x100000001b3ULL;
                 }
+                h ^= param.Bool ? 0x9e3779b97f4a7c15ULL : 0x517cc1b727220a95ULL;
+                instKey ^= h;
             }
         }
         result.StaticKey = instKey;

@@ -1,4 +1,6 @@
+#include "Engivix/Gameplay/VehicleAISystem.h"
 #include "Engivix/Scene/Scene.h"
+#include "Engivix/Scene/WorldStreamingSystem.h"
 #include "Engivix/Audio/AudioMixer.h"
 #include "Engivix/Scene/Entity.h"
 #include "Engivix/Scene/Components.h"
@@ -39,8 +41,10 @@
 #include "Engivix/Gameplay/Combat/CombatSystem.h"
 #include "Engivix/Gameplay/Combat/MeleeWeaponTracerComponent.h"
 #include "Engivix/Gameplay/ThirdPersonCharacterScript.h"
+#include "Engivix/Gameplay/VehicleRigScript.h"
 #include "Engivix/Animation/FootIKSystem.h"
 #include <algorithm>
+#include <queue>
 #include "Engivix/Renderer/OcclusionCuller.h"
 #include <unordered_set>
 #include <mutex>
@@ -320,41 +324,43 @@ namespace Engivix {
             }
         }
 
-        // 3. Perform Topological Sort using DFS with cycle detection
-        std::vector<int> visited(m_Systems.size(), 0); // 0 = unvisited, 1 = visiting, 2 = visited
-        std::vector<size_t> order;
-        bool hasCycle = false;
-
-        std::function<void(size_t)> dfs = [&](size_t u) {
-            visited[u] = 1;
-
+        // 3. Stable Topological Sort via Kahn's algorithm + min-heap:
+        //    preserves registration order whenever no explicit RunAfter/RunBefore edge constrains it.
+        const size_t n = m_Systems.size();
+        std::vector<size_t> indegree(n, 0);
+        for (size_t u = 0; u < n; ++u) {
             for (size_t v : adj[u]) {
-                if (visited[v] == 1) {
-                    hasCycle = true;
-                } else if (visited[v] == 0) {
-                    dfs(v);
-                }
-            }
-
-            visited[u] = 2;
-            order.push_back(u);
-        };
-
-        for (size_t i = 0; i < m_Systems.size(); ++i) {
-            if (visited[i] == 0) {
-                dfs(i);
+                ++indegree[v];
             }
         }
 
-        if (hasCycle) {
+        std::priority_queue<size_t, std::vector<size_t>, std::greater<size_t>> ready;
+        for (size_t i = 0; i < n; ++i) {
+            if (indegree[i] == 0) {
+                ready.push(i);
+            }
+        }
+
+        std::vector<size_t> order;
+        order.reserve(n);
+        while (!ready.empty()) {
+            const size_t u = ready.top();
+            ready.pop();
+            order.push_back(u);
+            for (size_t v : adj[u]) {
+                if (--indegree[v] == 0) {
+                    ready.push(v);
+                }
+            }
+        }
+
+        if (order.size() != n) {
             ENG_CORE_ERROR("ECS: Cyclic dependency detected in systems scheduling! Falling back to original registration order.");
             return;
         }
 
-        std::reverse(order.begin(), order.end());
-
         std::vector<SystemEntry> sortedSystems;
-        sortedSystems.reserve(m_Systems.size());
+        sortedSystems.reserve(n);
         for (size_t idx : order) {
             sortedSystems.push_back(std::move(m_Systems[idx]));
         }
@@ -366,24 +372,21 @@ namespace Engivix {
         if (m_Systems.empty()) return;
 
         for (size_t i = 0; i < m_Systems.size(); ++i) {
-            bool placed = false;
-            for (auto& batch : m_ParallelBatches) {
-                bool compatible = true;
-                for (size_t batchSysIdx : batch.SystemIndices) {
+            // Respect registration/topological order: system i must be placed strictly AFTER
+            // the latest batch containing any conflicting system (prevents RAW/WAR/WAW reordering).
+            int64_t earliestAllowedBatch = 0;
+            for (size_t b = 0; b < m_ParallelBatches.size(); ++b) {
+                for (size_t batchSysIdx : m_ParallelBatches[b].SystemIndices) {
                     if (!SystemsCompatible(m_Systems[i].Access, m_Systems[batchSysIdx].Access)) {
-                        compatible = false;
+                        earliestAllowedBatch = static_cast<int64_t>(b) + 1;
                         break;
                     }
                 }
-                
-                if (compatible) {
-                    batch.SystemIndices.push_back(i);
-                    placed = true;
-                    break;
-                }
             }
 
-            if (!placed) {
+            if (static_cast<size_t>(earliestAllowedBatch) < m_ParallelBatches.size()) {
+                m_ParallelBatches[static_cast<size_t>(earliestAllowedBatch)].SystemIndices.push_back(i);
+            } else {
                 SystemBatch newBatch;
                 newBatch.SystemIndices.push_back(i);
                 m_ParallelBatches.push_back(std::move(newBatch));
@@ -434,6 +437,7 @@ namespace Engivix {
         newScene->m_Impl->m_ViewProjection = other->m_Impl->m_ViewProjection;
         newScene->m_Impl->m_HUDViewProjection = other->m_Impl->m_HUDViewProjection;
         newScene->m_Impl->m_HasHUDCamera = other->m_Impl->m_HasHUDCamera;
+        newScene->m_Impl->m_SkyEnabled = other->m_Impl->m_SkyEnabled;
 
         return newScene;
     }
@@ -472,6 +476,9 @@ namespace Engivix {
 
     void Scene::DestroyEntity(Entity entity) {
         std::lock_guard<std::recursive_mutex> lock(m_RegistryMutex);
+        if (entity.m_EntityHandle == entt::null || !m_Registry.valid(entity.m_EntityHandle)) {
+            return;
+        }
         if (m_Impl->m_IsUpdating) {
             if (std::find(m_Impl->m_EntitiesToDestroy.begin(), m_Impl->m_EntitiesToDestroy.end(), entity.m_EntityHandle) == m_Impl->m_EntitiesToDestroy.end()) {
                 m_Impl->m_EntitiesToDestroy.push_back(entity.m_EntityHandle);
@@ -484,7 +491,7 @@ namespace Engivix {
         }
 
         if (auto* pw = GetPhysicsWorld()) {
-            pw->DestroyBody((uint32_t)entity.m_EntityHandle);
+            pw->DestroyBody(static_cast<uint32_t>(entity.m_EntityHandle));
         }
 
         if (entity.HasComponent<IDComponent>()) {
@@ -606,15 +613,18 @@ namespace Engivix {
     }
 
     Entity Scene::DuplicateEntity(Entity entity) {
+        if (!entity.IsValid()) return Entity();
         Entity newEntity = CreateEntity(); CopyEntityTo(entity, newEntity);
         if (entity.HasComponent<RelationshipComponent>()) {
             auto& rc = entity.GetComponent<RelationshipComponent>(); entt::entity current = rc.FirstChild;
-            while (current != entt::null) {
+            int siblingGuard = 0;
+            while (current != entt::null && m_Registry.valid(current) && siblingGuard++ < 4096) {
                 // Spawned blueprint child entities are reconstructed dynamically; do not duplicate them manually
                 if (!m_Registry.all_of<BlueprintChildComponent>(current)) {
                     Entity childDuplicate = DuplicateEntity({ current, this });
                     ParentEntity(childDuplicate, newEntity);
                 }
+                if (!m_Registry.all_of<RelationshipComponent>(current)) break;
                 current = m_Registry.get<RelationshipComponent>(current).NextSibling;
             }
         }
@@ -735,7 +745,11 @@ namespace Engivix {
         if (!parent.HasComponent<RelationshipComponent>()) parent.AddComponent<RelationshipComponent>();
         UnparentEntity(child); auto& childRc = child.GetComponent<RelationshipComponent>(); auto& parentRc = parent.GetComponent<RelationshipComponent>();
         childRc.Parent = parent.m_EntityHandle; childRc.NextSibling = parentRc.FirstChild;
-        if (parentRc.FirstChild != entt::null) m_Registry.get<RelationshipComponent>(parentRc.FirstChild).PrevSibling = child.m_EntityHandle;
+        if (parentRc.FirstChild != entt::null &&
+            m_Registry.valid(parentRc.FirstChild) &&
+            m_Registry.all_of<RelationshipComponent>(parentRc.FirstChild)) {
+            m_Registry.get<RelationshipComponent>(parentRc.FirstChild).PrevSibling = child.m_EntityHandle;
+        }
         parentRc.FirstChild = child.m_EntityHandle; 
         MarkTransformDirty(child.m_EntityHandle);
     }
@@ -1208,7 +1222,105 @@ namespace Engivix {
         bc.IsInstanced = true;
     }
 
+    Entity Scene::FindPlayerStart(int playerIndex, const std::string& startTag) {
+        entt::entity bestFallback = entt::null;
+        int bestFallbackIndex = std::numeric_limits<int>::max();
+
+        auto psView = m_Registry.view<TransformComponent, PlayerStartComponent>();
+        for (auto e : psView) {
+            const auto& ps = psView.get<PlayerStartComponent>(e);
+            if (!ps.Enabled) continue;
+
+            if (!startTag.empty()) {
+                if (ps.StartTag == startTag && ps.PlayerIndex == playerIndex) {
+                    return Entity{ e, this };
+                }
+                if (ps.StartTag == startTag && bestFallback == entt::null) {
+                    bestFallback = e;
+                }
+            } else {
+                if (ps.PlayerIndex == playerIndex) {
+                    return Entity{ e, this };
+                }
+                if (ps.PlayerIndex < bestFallbackIndex) {
+                    bestFallbackIndex = ps.PlayerIndex;
+                    bestFallback = e;
+                }
+            }
+        }
+        return (bestFallback != entt::null) ? Entity{ bestFallback, this } : Entity{};
+    }
+
+    Entity Scene::FindPrimaryPlayerEntity(const std::string& explicitTag) {
+        if (!explicitTag.empty()) {
+            auto tagView = m_Registry.view<TagComponent, TransformComponent>();
+            for (auto e : tagView) {
+                if (tagView.get<TagComponent>(e).Tag == explicitTag) {
+                    return Entity{ e, this };
+                }
+            }
+            return Entity{};
+        }
+
+        // 1. Prefer drivable VehicleComponent
+        for (auto e : m_Registry.view<VehicleComponent, TransformComponent>()) {
+            return Entity{ e, this };
+        }
+        // 2. Prefer CharacterControllerComponent (ThirdPerson / FirstPerson)
+        for (auto e : m_Registry.view<CharacterControllerComponent, TransformComponent>()) {
+            return Entity{ e, this };
+        }
+        // 3. Fallback to well-known player tags
+        auto tagView = m_Registry.view<TagComponent, TransformComponent>();
+        for (auto e : tagView) {
+            const std::string& t = tagView.get<TagComponent>(e).Tag;
+            if (t == "Player" || t == "PlayerCar" || t == "ThirdPersonCharacter" || t == "FirstPersonRig") {
+                return Entity{ e, this };
+            }
+        }
+        return Entity{};
+    }
+
+    bool Scene::RespawnAtPlayerStart(Entity playerEntity, const std::string& startTag, int playerIndex) {
+        if (!playerEntity || !playerEntity.HasComponent<TransformComponent>()) return false;
+        Entity psEnt = FindPlayerStart(playerIndex, startTag);
+        if (!psEnt || !psEnt.HasComponent<TransformComponent>() || !psEnt.HasComponent<PlayerStartComponent>()) {
+            return false;
+        }
+
+        const auto& ps = psEnt.GetComponent<PlayerStartComponent>();
+        const auto& psTc = psEnt.GetComponent<TransformComponent>();
+        auto& pTc = playerEntity.GetComponent<TransformComponent>();
+
+        glm::vec3 targetPos = psTc.Translation + ps.SpawnOffset;
+        glm::vec3 targetRot = ps.InheritRotation ? psTc.Rotation : pTc.Rotation;
+
+        auto* physicsWorld = m_Registry.ctx().find<PhysicsWorld>();
+        if (physicsWorld && ps.AutoSnapToGround) {
+            glm::vec3 rayOrigin = psTc.Translation + glm::vec3(0.0f, 2.5f, 0.0f);
+            HitResult hit = physicsWorld->RaycastIgnoring(rayOrigin, glm::vec3(0.0f, -1.0f, 0.0f), 30.0f, static_cast<uint32_t>(playerEntity.GetHandle()));
+            if (hit.Hit) {
+                targetPos = hit.Position + ps.SpawnOffset;
+            }
+        }
+
+        if (physicsWorld) {
+            physicsWorld->TeleportTransform(static_cast<uint32_t>(playerEntity.GetHandle()), targetPos, targetRot, true);
+        } else {
+            pTc.Translation = targetPos;
+            pTc.Rotation = targetRot;
+            pTc.LastCheckedTranslation = targetPos;
+            pTc.LastCheckedRotation = targetRot;
+            MarkSceneTransformDirty();
+        }
+        ENG_CORE_INFO("[PlayerStart] Respawned '{}' at ({:.2f}, {:.2f}, {:.2f}).",
+            playerEntity.HasComponent<TagComponent>() ? playerEntity.GetComponent<TagComponent>().Tag : "Player",
+            targetPos.x, targetPos.y, targetPos.z);
+        return true;
+    }
+
     void Scene::OnRuntimeStart() {
+        VehicleAISystem::ClearCache();
         if (!VFS::GetActiveProjectRoot().empty()) {
             AudioMixer::Get().LoadUserSettings();
         }
@@ -1236,8 +1348,71 @@ namespace Engivix {
             } 
         }
 
+        // Apply UE5-style PlayerStart placement BEFORE PhysicsWorld creates rigidbodies
+        struct PendingPlayerSnap {
+            entt::entity Player = entt::null;
+            entt::entity Start = entt::null;
+            glm::vec3 TargetRotation = glm::vec3(0.0f);
+        };
+        std::vector<PendingPlayerSnap> pendingGroundSnaps;
+        {
+            std::vector<std::pair<int, entt::entity>> activeStarts;
+            auto psView = m_Registry.view<TransformComponent, PlayerStartComponent>();
+            for (auto psEnt : psView) {
+                const auto& ps = psView.get<PlayerStartComponent>(psEnt);
+                if (ps.Enabled && ps.SpawnOnPlay) {
+                    activeStarts.emplace_back(ps.PlayerIndex, psEnt);
+                }
+            }
+            std::sort(activeStarts.begin(), activeStarts.end(), [](const auto& a, const auto& b) {
+                return a.first < b.first;
+            });
+
+            std::unordered_set<uint32_t> placedPlayers;
+            for (const auto& [idx, psEnt] : activeStarts) {
+                const auto& ps = m_Registry.get<PlayerStartComponent>(psEnt);
+                const auto& psTc = m_Registry.get<TransformComponent>(psEnt);
+                Entity player = FindPrimaryPlayerEntity(ps.TargetEntityTag);
+                if (!player) continue;
+                uint32_t pid = static_cast<uint32_t>(player.GetHandle());
+                if (placedPlayers.count(pid)) continue;
+                placedPlayers.insert(pid);
+
+                auto& pTc = player.GetComponent<TransformComponent>();
+                pTc.Translation = psTc.Translation + ps.SpawnOffset;
+                if (ps.InheritRotation) {
+                    pTc.Rotation = psTc.Rotation;
+                }
+                pTc.LastCheckedTranslation = pTc.Translation;
+                pTc.LastCheckedRotation = pTc.Rotation;
+                MarkSceneTransformDirty();
+
+                if (ps.AutoSnapToGround) {
+                    pendingGroundSnaps.push_back({ player.GetHandle(), psEnt, pTc.Rotation });
+                }
+                ENG_CORE_INFO("[PlayerStart] Placed '{}' at ({:.2f}, {:.2f}, {:.2f}) from PlayerStart (index={}, tag='{}').",
+                    player.HasComponent<TagComponent>() ? player.GetComponent<TagComponent>().Tag : "Player",
+                    pTc.Translation.x, pTc.Translation.y, pTc.Translation.z, ps.PlayerIndex, ps.StartTag);
+            }
+        }
+
         auto& physicsWorld = m_Registry.ctx().emplace<PhysicsWorld>(this);
         physicsWorld.OnRuntimeStart();
+
+        // Post-physics AutoSnapToGround raycast so players land flush on track/terrain with zero drop or clip
+        for (const auto& snap : pendingGroundSnaps) {
+            if (!m_Registry.valid(snap.Player) || !m_Registry.valid(snap.Start)) continue;
+            const auto& ps = m_Registry.get<PlayerStartComponent>(snap.Start);
+            const auto& psTc = m_Registry.get<TransformComponent>(snap.Start);
+            glm::vec3 rayOrigin = psTc.Translation + glm::vec3(0.0f, 2.5f, 0.0f);
+            HitResult hit = physicsWorld.RaycastIgnoring(rayOrigin, glm::vec3(0.0f, -1.0f, 0.0f), 30.0f, static_cast<uint32_t>(snap.Player));
+            if (hit.Hit) {
+                glm::vec3 groundedPos = hit.Position + ps.SpawnOffset;
+                physicsWorld.TeleportTransform(static_cast<uint32_t>(snap.Player), groundedPos, snap.TargetRotation, true);
+                ENG_CORE_INFO("[PlayerStart] AutoSnapToGround snapped player to ({:.2f}, {:.2f}, {:.2f}).",
+                    groundedPos.x, groundedPos.y, groundedPos.z);
+            }
+        }
 
         // Register native 3D Sound Attenuation & Occlusion system in the parallel scheduler batch
         bool hasAudioSystem = false;
@@ -1248,58 +1423,64 @@ namespace Engivix {
             }
         }
         if (!hasAudioSystem) {
-            AddSystem([this](Query<TransformComponent, AudioSourceComponent> emitters, Query<TransformComponent, AudioListenerComponent> listeners, ResMut<PhysicsWorld> physics) {
-                glm::vec3 listenerPos = { 0.0f, 0.0f, 0.0f };
-                bool hasListener = false;
-                entt::entity listenerEnt = entt::null;
+            AddTypedSystem<Read<TransformComponent, AudioListenerComponent, PhysicsWorld>, Write<AudioSourceComponent>>(
+                [this](entt::registry& reg) {
+                    auto emitters = reg.view<TransformComponent, AudioSourceComponent>();
+                    auto listeners = reg.view<TransformComponent, AudioListenerComponent>();
+                    auto* physics = reg.ctx().find<PhysicsWorld>();
 
-                for (auto [ent, transform, listener] : listeners.each()) {
-                    if (listener.IsActive) {
-                        listenerPos = transform.Translation;
-                        listenerEnt = ent;
-                        hasListener = true;
-                        break;
-                    }
-                }
+                    glm::vec3 listenerPos = { 0.0f, 0.0f, 0.0f };
+                    bool hasListener = false;
+                    entt::entity listenerEnt = entt::null;
 
-                for (auto [ent, transform, source] : emitters.each()) {
-                    if (!source.IsPlaying || source.IsPaused || source.Mute) {
-                        source.CurrentVolume = 0.0f;
-                        continue;
-                    }
-
-                    if (!source.Is3D || !hasListener) {
-                        source.CurrentVolume = AudioMixer::Get().ComputeSourceGain(this, static_cast<uint32_t>(ent), source);
-                        source.OcclusionFactor = 0.0f;
-                        continue;
-                    }
-
-                    float dist = glm::distance(transform.Translation, listenerPos);
-                    float attenuation = 1.0f;
-                    if (dist > source.MinDistance) {
-                        if (dist >= source.MaxDistance) {
-                            attenuation = 0.0f;
-                        } else {
-                            attenuation = std::max(0.0f, 1.0f - (dist - source.MinDistance) / (source.MaxDistance - source.MinDistance));
+                    for (auto [ent, transform, listener] : listeners.each()) {
+                        if (listener.IsActive) {
+                            listenerPos = transform.Translation;
+                            listenerEnt = ent;
+                            hasListener = true;
+                            break;
                         }
                     }
 
-                    float occlusion = 0.0f;
-                    glm::vec3 dir = listenerPos - transform.Translation;
-                    if (dist > 0.001f) {
-                        glm::vec3 normDir = dir / dist;
-                        HitResult hit = physics->Raycast(transform.Translation, normDir, dist);
-                        if (hit.Hit) {
-                            if (hit.EntityID != (uint32_t)ent && hit.EntityID != (uint32_t)listenerEnt) {
-                                occlusion = 0.6f;
+                    for (auto [ent, transform, source] : emitters.each()) {
+                        if (!source.IsPlaying || source.IsPaused || source.Mute) {
+                            source.CurrentVolume = 0.0f;
+                            continue;
+                        }
+
+                        if (!source.Is3D || !hasListener) {
+                            source.CurrentVolume = AudioMixer::Get().ComputeSourceGain(this, static_cast<uint32_t>(ent), source);
+                            source.OcclusionFactor = 0.0f;
+                            continue;
+                        }
+
+                        float dist = glm::distance(transform.Translation, listenerPos);
+                        float attenuation = 1.0f;
+                        if (dist > source.MinDistance) {
+                            if (dist >= source.MaxDistance) {
+                                attenuation = 0.0f;
+                            } else {
+                                attenuation = std::max(0.0f, 1.0f - (dist - source.MinDistance) / (source.MaxDistance - source.MinDistance));
                             }
                         }
-                    }
 
-                    source.CurrentVolume = AudioMixer::Get().ComputeSourceGain(this, static_cast<uint32_t>(ent), source, attenuation, occlusion);
-                    source.OcclusionFactor = occlusion;
+                        float occlusion = 0.0f;
+                        glm::vec3 dir = listenerPos - transform.Translation;
+                        if (physics && dist > 0.001f) {
+                            glm::vec3 normDir = dir / dist;
+                            HitResult hit = physics->Raycast(transform.Translation, normDir, dist);
+                            if (hit.Hit) {
+                                if (hit.EntityID != (uint32_t)ent && hit.EntityID != (uint32_t)listenerEnt) {
+                                    occlusion = 0.6f;
+                                }
+                            }
+                        }
+
+                        source.CurrentVolume = AudioMixer::Get().ComputeSourceGain(this, static_cast<uint32_t>(ent), source, attenuation, occlusion);
+                        source.OcclusionFactor = occlusion;
+                    }
                 }
-            }).Named("Engine::AudioOcclusionSystem");
+            ).Named("Engine::AudioOcclusionSystem");
         }
 
         // Pre-warm EnTT component storage pools before parallel DAG dispatch
@@ -1318,11 +1499,13 @@ namespace Engivix {
             }
         }
         if (!hasCrowdSystem) {
-            AddSystem([this](Query<TransformComponent, VelocityComponent, CrowdAgentComponent> agents, Res<TimeResource> time) {
-                (void)agents;
-                float dt = time ? time->DeltaTime : 0.0f;
-                CrowdSimulationSystem::Get().Update(this, dt);
-            }).Named("Engine::CrowdSimulationSystem");
+            AddTypedSystem<Read<TimeResource>, Write<TransformComponent, VelocityComponent, CrowdAgentComponent>>(
+                [this](entt::registry& reg) {
+                    const auto* time = reg.ctx().find<TimeResource>();
+                    float dt = time ? time->DeltaTime : 0.0f;
+                    CrowdSimulationSystem::Get().Update(this, dt);
+                }
+            ).Named("Engine::CrowdSimulationSystem");
         }
 
         // Blueprint components (do not overwrite an existing C++/Lua NativeScriptComponent binding)
@@ -1477,24 +1660,8 @@ namespace Engivix {
         m_Impl->m_Paused = paused;
         if (paused) {
             m_Impl->m_Accumulator = 0.0f;
-            m_Registry.view<AudioSourceComponent>().each([](auto entity, auto& asc) {
-                (void)entity;
-                if (asc.IsPlaying && !asc.IsPaused) {
-                    asc.IsPaused = true;
-                    asc.PausedByScene = true;
-                    asc.CurrentVolume = 0.0f;
-                }
-            });
-        } else {
-            m_Registry.view<AudioSourceComponent>().each([](auto entity, auto& asc) {
-                (void)entity;
-                if (asc.PausedByScene) {
-                    asc.PausedByScene = false;
-                    asc.IsPaused = false;
-                    asc.CurrentVolume = AudioMixer::Get().ComputeSourceGain(asc);
-                }
-            });
         }
+        AudioMixer::Get().SetScenePaused(this, paused);
     }
 
     bool Scene::IsPaused() const {
@@ -1503,6 +1670,9 @@ namespace Engivix {
 
     void Scene::UpdateRuntime(float deltaTime) {
         ENG_PROFILE_FUNCTION();
+        if (!std::isfinite(deltaTime) || deltaTime < 0.0f) {
+            deltaTime = 0.0f;
+        }
         m_Impl->m_HasRuntimeStepped = true;
         m_Impl->m_LastDeltaTime = deltaTime;
 
@@ -1663,11 +1833,17 @@ namespace Engivix {
             }
         }
 
-        m_Registry.view<BlueprintComponent>().each([this](auto entity, auto& bc) {
+        std::vector<entt::entity> blueprintsToRebuild;
+        m_Registry.view<BlueprintComponent>().each([&](auto entity, auto& bc) {
             if (bc.BlueprintAsset && !bc.IsInstanced) {
-                RebuildBlueprintInstances(Entity(entity, this));
+                blueprintsToRebuild.push_back(entity);
             }
         });
+        for (entt::entity entity : blueprintsToRebuild) {
+            if (m_Registry.valid(entity)) {
+                RebuildBlueprintInstances(Entity(entity, this));
+            }
+        }
 
         m_Registry.view<PrefabComponent>().each([this](auto entity, auto& pfc) {
             if (!pfc.IsSynchronized && !pfc.PrefabPath.empty()) {
@@ -1689,6 +1865,10 @@ namespace Engivix {
                     mrc.MaterialCached->SetScalar("HitFlashAmount", nextAmount);
                 }
             });
+            m_Registry.view<SkeletalMeshComponent>().each([deltaTime](auto /*entity*/, auto& sm) {
+                if (sm.HitFlashTimer <= 0.0f) return;
+                sm.HitFlashTimer = std::max(0.0f, sm.HitFlashTimer - deltaTime);
+            });
         }
 
         m_Impl->UpdateScripts(deltaTime);
@@ -1702,6 +1882,9 @@ namespace Engivix {
 
         // Foot IK (Stairs, Slopes, and Terrain Adaptation - parallelized across characters)
         FootIKSystem::Update(this, deltaTime);
+
+        // Bone / Socket attachments (weapons, shields, props) follow final IK-adjusted pose
+        UpdateSocketAttachments();
 
         // Frame-Accurate Combat & Hitbox/Hurtbox Swept Traces
         CombatSystem::Update(this, deltaTime);
@@ -1772,11 +1955,27 @@ namespace Engivix {
 
     void Scene::OnUpdateRuntime(float deltaTime) {
         UpdateRuntime(deltaTime);
+        // Open-World Cell Streaming & HLOD transition around primary camera (zero cost if no WorldStreamingVolumeComponent)
+        if (!m_Registry.view<WorldStreamingVolumeComponent>().empty()) {
+            glm::vec3 camPos(0.0f);
+            auto camView = m_Registry.view<TransformComponent, CameraComponent>();
+            for (auto cEnt : camView) {
+                if (camView.get<CameraComponent>(cEnt).Primary) {
+                    camPos = glm::vec3(GetWorldTransform(cEnt)[3]);
+                    break;
+                }
+            }
+            WorldStreamingSystem::Update(this, camPos);
+        }
         RenderRuntime();
     }
 
-    void Scene::OnUpdateEditor(float deltaTime, const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix) { 
+    void Scene::OnUpdateEditor(float deltaTime, const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix) {
+        if (!std::isfinite(deltaTime) || deltaTime < 0.0f) {
+            deltaTime = 0.0f;
+        }
         UpdateSkyTransitions(deltaTime);
+        m_Impl->UpdateAnimationsAndSockets(deltaTime, false);
         m_Registry.view<TransformComponent>().each([](auto entity, auto& tc) {
             if (!tc.HasMovedSincePrevFrame() && tc.Initialized && !tc.IsLocalDirty()) {
                 return;
@@ -1787,11 +1986,17 @@ namespace Engivix {
             tc.PrevScale = tc.Scale;
             tc.PrevOrientation = tc.GetOrientation();
         });
-        m_Registry.view<BlueprintComponent>().each([this](auto entity, auto& bc) {
+        std::vector<entt::entity> blueprintsToRebuild;
+        m_Registry.view<BlueprintComponent>().each([&](auto entity, auto& bc) {
             if (bc.BlueprintAsset && !bc.IsInstanced) {
-                RebuildBlueprintInstances(Entity(entity, this));
+                blueprintsToRebuild.push_back(entity);
             }
         });
+        for (entt::entity entity : blueprintsToRebuild) {
+            if (m_Registry.valid(entity)) {
+                RebuildBlueprintInstances(Entity(entity, this));
+            }
+        }
 
         m_Registry.view<PrefabComponent>().each([this](auto entity, auto& pfc) {
             if (!pfc.IsSynchronized && !pfc.PrefabPath.empty()) {
@@ -1801,7 +2006,93 @@ namespace Engivix {
         m_Impl->UpdateAnimationsAndSockets(deltaTime, false);
         PrecomputeWorldTransforms();
         FootIKSystem::Update(this, deltaTime);
+        UpdateSocketAttachments();
         RenderScene(viewMatrix, projectionMatrix, projectionMatrix); 
+    }
+
+    void Scene::UpdateSocketAttachments() {
+        auto view = m_Registry.view<SocketAttachmentComponent, TransformComponent>();
+        if (view.begin() == view.end()) return;
+
+        auto stripPrefix = [](const std::string& s) -> std::string {
+            size_t cut = 0;
+            size_t c = s.rfind(':');
+            if (c != std::string::npos && c + 1 < s.size()) cut = std::max(cut, c + 1);
+            size_t p = s.rfind('|');
+            if (p != std::string::npos && p + 1 < s.size()) cut = std::max(cut, p + 1);
+            return (cut > 0) ? s.substr(cut) : s;
+        };
+
+        auto resolveSocketMat = [&](AnimatorComponent& anim, const std::string& boneName, glm::mat4& outMat) -> bool {
+            if (!anim.RuntimeAnimator) return false;
+            if (anim.RuntimeAnimator->GetSocketTransform(boneName, outMat)) return true;
+            // Friendly fallback: match "RightHand" <-> "mixamorig:RightHand"
+            const std::string targetNorm = stripPrefix(boneName);
+            std::vector<std::string> allBones;
+            anim.RuntimeAnimator->GetAllBoneNames(allBones);
+            for (const auto& b : allBones) {
+                if (stripPrefix(b) == targetNorm) {
+                    return anim.RuntimeAnimator->GetSocketTransform(b, outMat);
+                }
+            }
+            return false;
+        };
+
+        for (auto e : view) {
+            auto& sa = view.get<SocketAttachmentComponent>(e);
+            if (!sa.Enabled || sa.BoneName.empty()) continue;
+
+            entt::entity target = entt::null;
+            if (sa.TargetEntityUUID != 0) {
+                Entity found = FindEntityByUUID(UUID(sa.TargetEntityUUID));
+                if (found) target = static_cast<entt::entity>(found);
+            } else if (m_Registry.all_of<RelationshipComponent>(e)) {
+                auto& rel = m_Registry.get<RelationshipComponent>(e);
+                if (rel.Parent != entt::null && m_Registry.valid(rel.Parent)) {
+                    target = rel.Parent;
+                }
+            }
+            if (target == entt::null || target == e || !m_Registry.valid(target)) continue;
+            if (!m_Registry.all_of<AnimatorComponent, TransformComponent>(target)) continue;
+
+            auto& targetAnim = m_Registry.get<AnimatorComponent>(target);
+            glm::mat4 boneLocalMat(1.0f);
+            if (!resolveSocketMat(targetAnim, sa.BoneName, boneLocalMat)) continue;
+
+            glm::mat4 targetWorld = GetWorldTransform(target);
+            glm::mat4 socketWorld = targetWorld * boneLocalMat;
+
+            if (!sa.InheritScale) {
+                glm::vec3 x = glm::vec3(socketWorld[0]);
+                glm::vec3 y = glm::vec3(socketWorld[1]);
+                glm::vec3 z = glm::vec3(socketWorld[2]);
+                float lx = glm::length(x), ly = glm::length(y), lz = glm::length(z);
+                if (lx > 1e-5f) socketWorld[0] = glm::vec4(x / lx, 0.0f);
+                if (ly > 1e-5f) socketWorld[1] = glm::vec4(y / ly, 0.0f);
+                if (lz > 1e-5f) socketWorld[2] = glm::vec4(z / lz, 0.0f);
+            }
+
+            glm::mat4 offsetMat = glm::translate(glm::mat4(1.0f), sa.LocationOffset) *
+                                  glm::mat4_cast(glm::quat(glm::radians(sa.RotationOffset))) *
+                                  glm::scale(glm::mat4(1.0f), sa.ScaleOffset);
+            glm::mat4 finalWorld = socketWorld * offsetMat;
+
+            auto& tc = view.get<TransformComponent>(e);
+            glm::vec3 c0 = glm::vec3(finalWorld[0]);
+            glm::vec3 c1 = glm::vec3(finalWorld[1]);
+            glm::vec3 c2 = glm::vec3(finalWorld[2]);
+            glm::vec3 scale(glm::length(c0), glm::length(c1), glm::length(c2));
+            glm::mat3 rotMat(1.0f);
+            if (scale.x > 1e-5f) rotMat[0] = c0 / scale.x;
+            if (scale.y > 1e-5f) rotMat[1] = c1 / scale.y;
+            if (scale.z > 1e-5f) rotMat[2] = c2 / scale.z;
+            tc.Translation = glm::vec3(finalWorld[3]);
+            tc.Rotation = glm::eulerAngles(glm::quat_cast(rotMat));
+            tc.Scale = scale;
+            tc.CachedWorldTransform = finalWorld;
+            tc.IsWorldDirty = false;
+            tc.DirtyTick++;
+        }
     }
 
     void Scene::PrecomputeWorldTransforms() {
@@ -1916,6 +2207,54 @@ namespace Engivix {
         workItems.reserve(animView.size());
         for (auto entity : animView) {
             auto& anim = animView.get<AnimatorComponent>(entity);
+            // Auto-initialize (or switch) RuntimeAnimator from CurrentAnimationPath + SkeletalMeshComponent skeleton.
+            // Note: AnimatorComponent's default constructor creates an empty RuntimeAnimator without skeleton/clip.
+            // If a runtime CrossFade completed (e.g. from Lua/C++ gameplay), sync CurrentAnimationPath
+            // so Scene never fights gameplay scripts by snapping back to the old serialized idle clip!
+            if (anim.RuntimeAnimator && anim.RuntimeAnimator->GetCurrentAnimation() &&
+                !anim.TargetAnimationPath.empty() &&
+                anim.RuntimeAnimator->GetCurrentAnimation()->FilePath == anim.TargetAnimationPath) {
+                anim.CurrentAnimationPath = anim.TargetAnimationPath;
+                anim.TargetAnimationPath.clear();
+            }
+
+            const bool isCrossFading = anim.RuntimeAnimator && anim.RuntimeAnimator->IsCrossFading();
+            const bool animMissingOrChanged =
+                !anim.RuntimeAnimator ||
+                !anim.RuntimeAnimator->GetSkeleton() ||
+                !anim.RuntimeAnimator->GetCurrentAnimation() ||
+                (!isCrossFading && anim.TargetAnimationPath.empty() && !anim.CurrentAnimationPath.empty() &&
+                 anim.RuntimeAnimator->GetCurrentAnimation()->FilePath != anim.CurrentAnimationPath);
+            if (animMissingOrChanged && !anim.CurrentAnimationPath.empty() &&
+                Owner->m_Registry.all_of<SkeletalMeshComponent>(entity)) {
+                auto& sm = Owner->m_Registry.get<SkeletalMeshComponent>(entity);
+                if (sm.MeshData == 0 && !sm.MeshPath.empty()) {
+                    sm.MeshData = AssetManager::ImportAsset(sm.MeshPath);
+                }
+                // Wait until the real skeletal mesh finishes async loading so we never
+                // attach or read a skeleton from the shared placeholder cube mesh!
+                if (sm.MeshData != 0 && AssetManager::IsAssetLoaded(sm.MeshData)) {
+                    Ref<Mesh> smMesh = AssetManager::GetMesh(sm.MeshData);
+                    Ref<Skeleton> skel = smMesh ? smMesh->GetSkeleton() : nullptr;
+                    if (!skel && !sm.MeshPath.empty()) {
+                        skel = Skeleton::ExtractFromFile(sm.MeshPath);
+                        if (skel && smMesh) smMesh->SetSkeleton(skel);
+                    }
+                    if (skel) {
+                        Ref<AnimationClip> clip = AnimationClip::LoadFromFile(anim.CurrentAnimationPath, skel);
+                        if (clip) {
+                            if (!anim.RuntimeAnimator) {
+                                anim.RuntimeAnimator = CreateRef<Animator>(skel);
+                            } else {
+                                anim.RuntimeAnimator->SetSkeleton(skel);
+                            }
+                            anim.RuntimeAnimator->PlayAnimation(clip, anim.IsLooping);
+                            ENG_CORE_INFO("[SkeletalAnim] Scene auto-started '{}' on '{}' (bones={}, channels={}, dur={:.2f}s)",
+                                anim.CurrentAnimationPath, sm.MeshPath, skel->BoneCounter, clip->Channels.size(), clip->GetDurationInSeconds());
+                        }
+                    }
+                }
+            }
             if (anim.IsPlaying && anim.RuntimeAnimator) {
                 workItems.push_back({ entity, &anim });
             }
@@ -1930,7 +2269,15 @@ namespace Engivix {
         DispatchParallelSceneRange(workItems.size(), 2, [&](size_t startIdx, size_t endIdx) {
             for (size_t i = startIdx; i < endIdx; ++i) {
                 auto& anim = *workItems[i].Anim;
-                anim.RuntimeAnimator->UpdateAnimation(deltaTime);
+                anim.RuntimeAnimator->UpdateAnimation(deltaTime * anim.PlaybackSpeed);
+                // Keep serialized/preview CurrentAnimationPath synced when CrossFade finishes so renderers never snap back to the old clip.
+                if (!anim.RuntimeAnimator->IsCrossFading()) {
+                    if (auto cur = anim.RuntimeAnimator->GetCurrentAnimation()) {
+                        if (!cur->FilePath.empty() && anim.CurrentAnimationPath != cur->FilePath) {
+                            anim.CurrentAnimationPath = cur->FilePath;
+                        }
+                    }
+                }
                 if (!anim.SocketBoneName.empty()) {
                     anim.HasCachedSocketTransform = anim.RuntimeAnimator->GetSocketTransform(anim.SocketBoneName, anim.CachedSocketTransform);
                 } else {
@@ -2199,9 +2546,12 @@ namespace Engivix {
                 }
             }
 
-            // Sync with ThirdPersonCharacterScript if attached
+            // Sync with ThirdPersonCharacterScript if attached; skip scripts that own their chase camera directly.
             if (ent.HasComponent<NativeScriptComponent>()) {
                 auto& nsc = ent.GetComponent<NativeScriptComponent>();
+                if (dynamic_cast<VehicleRigScript*>(nsc.Instance)) {
+                    continue;
+                }
                 if (auto* tpScript = dynamic_cast<ThirdPersonCharacterScript*>(nsc.Instance)) {
                     arm.Yaw = tpScript->CameraYaw;
                     arm.Pitch = tpScript->CameraPitch;
@@ -2494,11 +2844,17 @@ namespace Engivix {
         }
 
         // Ensure any uninstanced blueprints have their child mesh components spawned before collecting meshes
-        m_Registry.view<BlueprintComponent>().each([this](auto entity, auto& bc) {
+        std::vector<entt::entity> blueprintsToRebuild;
+        m_Registry.view<BlueprintComponent>().each([&](auto entity, auto& bc) {
             if (bc.BlueprintAsset && !bc.IsInstanced) {
-                RebuildBlueprintInstances(Entity(entity, this));
+                blueprintsToRebuild.push_back(entity);
             }
         });
+        for (entt::entity entity : blueprintsToRebuild) {
+            if (m_Registry.valid(entity)) {
+                RebuildBlueprintInstances(Entity(entity, this));
+            }
+        }
 
         m_Registry.view<PrefabComponent>().each([this](auto entity, auto& pfc) {
             if (!pfc.IsSynchronized && !pfc.PrefabPath.empty()) {
@@ -2747,15 +3103,18 @@ namespace Engivix {
             auto& sm = skelView.get<SkeletalMeshComponent>(entity);
             auto& tc = skelView.get<TransformComponent>(entity);
 
-            Ref<Mesh> mesh = sm.MeshCached;
-            if (!mesh && sm.MeshData) {
-                sm.MeshCached = AssetManager::GetMesh(sm.MeshData);
-                mesh = sm.MeshCached;
-            }
-            if (!mesh && !sm.MeshPath.empty()) {
+            if (!sm.MeshData && !sm.MeshPath.empty()) {
                 sm.MeshData = AssetManager::ImportAsset(sm.MeshPath);
-                sm.MeshCached = AssetManager::GetMesh(sm.MeshData);
-                mesh = sm.MeshCached;
+            }
+            Ref<Mesh> mesh = sm.MeshCached;
+            if ((!mesh || !mesh->GetSkeleton()) && sm.MeshData) {
+                if (AssetManager::IsAssetLoaded(sm.MeshData)) {
+                    sm.MeshCached = AssetManager::GetMesh(sm.MeshData);
+                    mesh = sm.MeshCached;
+                } else {
+                    sm.MeshCached = nullptr;
+                    mesh = nullptr;
+                }
             }
             if (!mesh) mesh = Renderer3D::GetCubeMesh();
             if (!mesh) continue;

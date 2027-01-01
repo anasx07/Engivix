@@ -1,5 +1,5 @@
 #include <gtest/gtest.h>
-#include "Engivix/Core/AutoSaveManager.h"
+#include "Engivix/EditorSupport/AutoSaveManager.h"
 #include "Engivix/Core/SceneManager.h"
 #include "Engivix/Scene/Scene.h"
 #include "Engivix/Scene/Entity.h"

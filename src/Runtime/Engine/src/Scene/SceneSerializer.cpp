@@ -165,6 +165,9 @@ namespace Engivix {
             return (it != idMap.end()) ? it->second : entt::null;
         };
 
+        bool needsHierarchyRebuild = false;
+        size_t repairedLinks = 0;
+
         for (auto& entityJson : j["entities"]) {
             uint64_t oldId = 0;
             if (entityJson.contains("IDComponent") && entityJson["IDComponent"].contains("ID")) {
@@ -180,15 +183,24 @@ namespace Engivix {
                 auto rcJson = entityJson["RelationshipComponent"];
                 auto& rc = entity.HasComponent<RelationshipComponent>() ? entity.GetComponent<RelationshipComponent>() : entity.AddComponent<RelationshipComponent>();
 
-                uint64_t p = rcJson.value("Parent", static_cast<uint64_t>(entt::null));
-                uint64_t fc = rcJson.value("FirstChild", static_cast<uint64_t>(entt::null));
-                uint64_t ps = rcJson.value("PrevSibling", static_cast<uint64_t>(entt::null));
-                uint64_t ns = rcJson.value("NextSibling", static_cast<uint64_t>(entt::null));
+                constexpr uint64_t kNull64 = static_cast<uint64_t>(entt::null);
+                constexpr uint64_t kInvalid64 = std::numeric_limits<uint64_t>::max();
+                auto isNonNullRaw = [&](uint64_t v) { return v != kNull64 && v != kInvalid64 && v != 0ULL; };
+
+                uint64_t p = rcJson.value("Parent", kNull64);
+                uint64_t fc = rcJson.value("FirstChild", kNull64);
+                uint64_t ps = rcJson.value("PrevSibling", kNull64);
+                uint64_t ns = rcJson.value("NextSibling", kNull64);
 
                 rc.Parent = resolveId(p);
                 rc.FirstChild = resolveId(fc);
                 rc.PrevSibling = resolveId(ps);
                 rc.NextSibling = resolveId(ns);
+
+                if (isNonNullRaw(p) && rc.Parent == entt::null) { needsHierarchyRebuild = true; repairedLinks++; }
+                if (isNonNullRaw(fc) && rc.FirstChild == entt::null) { needsHierarchyRebuild = true; repairedLinks++; }
+                if (isNonNullRaw(ps) && rc.PrevSibling == entt::null) { needsHierarchyRebuild = true; repairedLinks++; }
+                if (isNonNullRaw(ns) && rc.NextSibling == entt::null) { needsHierarchyRebuild = true; repairedLinks++; }
             }
 
             if (entity.HasComponent<BlueprintComponent>() && entityJson.contains("BlueprintComponent")) {
@@ -212,6 +224,63 @@ namespace Engivix {
                         }
                     }
                 }
+            }
+        }
+
+        // Auto-heal any dangling RelationshipComponent child/sibling pointers (UE5/Unity-grade scene invariant)
+        {
+            auto& reg = m_Scene->GetRegistry();
+            auto relView = reg.view<RelationshipComponent>();
+            std::unordered_map<entt::entity, std::vector<entt::entity>> childrenByParent;
+
+            for (auto ent : relView) {
+                auto& rc = relView.get<RelationshipComponent>(ent);
+                if (rc.Parent != entt::null && !reg.valid(rc.Parent)) {
+                    rc.Parent = entt::null;
+                    needsHierarchyRebuild = true;
+                    repairedLinks++;
+                }
+                if (rc.FirstChild != entt::null && (!reg.valid(rc.FirstChild) || !reg.all_of<RelationshipComponent>(rc.FirstChild))) {
+                    rc.FirstChild = entt::null;
+                    needsHierarchyRebuild = true;
+                    repairedLinks++;
+                }
+                if (rc.PrevSibling != entt::null && (!reg.valid(rc.PrevSibling) || !reg.all_of<RelationshipComponent>(rc.PrevSibling))) {
+                    rc.PrevSibling = entt::null;
+                    needsHierarchyRebuild = true;
+                    repairedLinks++;
+                }
+                if (rc.NextSibling != entt::null && (!reg.valid(rc.NextSibling) || !reg.all_of<RelationshipComponent>(rc.NextSibling))) {
+                    rc.NextSibling = entt::null;
+                    needsHierarchyRebuild = true;
+                    repairedLinks++;
+                }
+                if (rc.Parent != entt::null) {
+                    childrenByParent[rc.Parent].push_back(ent);
+                }
+            }
+
+            if (needsHierarchyRebuild || repairedLinks > 0) {
+                // Rebuild clean doubly-linked child chains from authoritative Parent pointers
+                for (auto ent : relView) {
+                    auto& rc = relView.get<RelationshipComponent>(ent);
+                    rc.FirstChild = entt::null;
+                    rc.PrevSibling = entt::null;
+                    rc.NextSibling = entt::null;
+                }
+                for (auto& [parent, children] : childrenByParent) {
+                    if (!reg.valid(parent)) continue;
+                    auto& pRc = reg.all_of<RelationshipComponent>(parent)
+                        ? reg.get<RelationshipComponent>(parent)
+                        : reg.emplace<RelationshipComponent>(parent);
+                    pRc.FirstChild = children.front();
+                    for (size_t i = 0; i < children.size(); ++i) {
+                        auto& cRc = reg.get<RelationshipComponent>(children[i]);
+                        cRc.PrevSibling = (i > 0) ? children[i - 1] : entt::null;
+                        cRc.NextSibling = (i + 1 < children.size()) ? children[i + 1] : entt::null;
+                    }
+                }
+                ENG_CORE_WARN("SceneSerializer: Auto-repaired {} dangling RelationshipComponent link(s) in '{}'.", repairedLinks, filepath);
             }
         }
 

@@ -81,7 +81,8 @@ namespace Engivix {
             return EXCEPTION_EXECUTE_HANDLER;
         }
 
-        char reportBuffer[8192];
+        static char reportBuffer[8192];
+        reportBuffer[0] = '\0';
         int offset = 0;
         int remaining = sizeof(reportBuffer);
 

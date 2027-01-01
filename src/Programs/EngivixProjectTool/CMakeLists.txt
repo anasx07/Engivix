@@ -4,9 +4,10 @@ add_executable(EngivixProjectTool main.cpp)
 
 target_include_directories(EngivixProjectTool PRIVATE
     "${CMAKE_SOURCE_DIR}/src/Runtime/Engine/include"
+    "${CMAKE_SOURCE_DIR}/src/Editor/include"
 )
 
-target_link_libraries(EngivixProjectTool PRIVATE Engine)
+target_link_libraries(EngivixProjectTool PRIVATE Engine EngivixEditorSupport Engivix.Physics2D Engivix.Physics3D)
 
 set_target_properties(EngivixProjectTool PROPERTIES
     OUTPUT_NAME "EngivixProjectTool"

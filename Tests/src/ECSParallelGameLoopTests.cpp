@@ -322,4 +322,45 @@ namespace Engivix {
         }
     }
 
+    TEST(ECSParallelGameLoopTests, AddTypedSystem_ParallelizesDisjointAndSerializesConflicts) {
+        struct CompA { int v = 0; };
+        struct CompB { int v = 0; };
+
+        auto& ts = TaskScheduler::Get();
+        if (ts.IsRunning()) ts.Shutdown();
+        ts.Initialize(4);
+
+        auto scene = std::make_shared<Scene>();
+        std::atomic<int> order{ 0 };
+        std::atomic<int> sys1Step{ 0 };
+        std::atomic<int> sys2Step{ 0 };
+        std::atomic<int> sys3Step{ 0 };
+
+        // Disjoint writers (CompA vs CompB) -> can run concurrently in the same DAG wave
+        scene->AddTypedSystem<Read<>, Write<CompA>>([&](entt::registry&) {
+            sys1Step.store(order.fetch_add(1) + 1);
+        }).Named("Test::WriteA");
+
+        // Depends on CompA (RAW hazard!) -> must run strictly AFTER WriteA
+        scene->AddTypedSystem<Read<CompA>, Write<>>([&](entt::registry&) {
+            sys2Step.store(order.fetch_add(1) + 1);
+        }).Named("Test::ReadA");
+
+        // Disjoint writer on CompB -> zero conflict with either WriteA or ReadA
+        scene->AddTypedSystem<Read<>, Write<CompB>>([&](entt::registry&) {
+            sys3Step.store(order.fetch_add(1) + 1);
+        }).Named("Test::WriteB");
+
+        scene->OnRuntimeStart();
+        scene->UpdateRuntime(0.016f);
+
+        EXPECT_GT(sys1Step.load(), 0);
+        EXPECT_GT(sys2Step.load(), 0);
+        EXPECT_GT(sys3Step.load(), 0);
+        EXPECT_LT(sys1Step.load(), sys2Step.load()); // WriteA must strictly precede ReadA
+
+        scene->OnRuntimeStop();
+        ts.Shutdown();
+    }
+
 }

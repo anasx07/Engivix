@@ -14,17 +14,19 @@
 
     static std::string WideToUtf8(const std::wstring& wstr) {
         if (wstr.empty()) return "";
-        int sizeNeeded = WideCharToMultiByte(CP_UTF8, 0, &wstr[0], (int)wstr.size(), NULL, 0, NULL, NULL);
-        std::string strTo(sizeNeeded, 0);
-        WideCharToMultiByte(CP_UTF8, 0, &wstr[0], (int)wstr.size(), &strTo[0], sizeNeeded, NULL, NULL);
+        int sizeNeeded = WideCharToMultiByte(CP_UTF8, 0, wstr.data(), static_cast<int>(wstr.size()), NULL, 0, NULL, NULL);
+        if (sizeNeeded <= 0) return "";
+        std::string strTo(static_cast<size_t>(sizeNeeded), 0);
+        WideCharToMultiByte(CP_UTF8, 0, wstr.data(), static_cast<int>(wstr.size()), strTo.data(), sizeNeeded, NULL, NULL);
         return strTo;
     }
 
     static std::wstring Utf8ToWide(const std::string& str) {
         if (str.empty()) return L"";
-        int sizeNeeded = MultiByteToWideChar(CP_UTF8, 0, &str[0], (int)str.size(), NULL, 0);
-        std::wstring wstrTo(sizeNeeded, 0);
-        MultiByteToWideChar(CP_UTF8, 0, &str[0], (int)str.size(), &wstrTo[0], sizeNeeded);
+        int sizeNeeded = MultiByteToWideChar(CP_UTF8, 0, str.data(), static_cast<int>(str.size()), NULL, 0);
+        if (sizeNeeded <= 0) return L"";
+        std::wstring wstrTo(static_cast<size_t>(sizeNeeded), 0);
+        MultiByteToWideChar(CP_UTF8, 0, str.data(), static_cast<int>(str.size()), wstrTo.data(), sizeNeeded);
         return wstrTo;
     }
 #endif
@@ -165,9 +167,13 @@ namespace Engivix {
                 // Change event occurred!
                 DWORD bytesTransferred = 0;
                 if (GetOverlappedResult(hDir, &overlapped, &bytesTransferred, TRUE) && bytesTransferred > 0) {
-                    FILE_NOTIFY_INFORMATION* pNotify = reinterpret_cast<FILE_NOTIFY_INFORMATION*>(buffer.data());
-                    while (pNotify) {
-                        std::wstring relPathWide(pNotify->FileName, pNotify->FileNameLength / sizeof(wchar_t));
+                    const size_t totalBytes = std::min<size_t>(bytesTransferred, buffer.size());
+                    size_t offset = 0;
+                    while (offset + offsetof(FILE_NOTIFY_INFORMATION, FileName) <= totalBytes) {
+                        const auto* pNotify = reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(buffer.data() + offset);
+                        const size_t maxNameBytes = totalBytes - (offset + offsetof(FILE_NOTIFY_INFORMATION, FileName));
+                        const size_t safeNameBytes = std::min<size_t>(pNotify->FileNameLength, maxNameBytes);
+                        std::wstring relPathWide(pNotify->FileName, safeNameBytes / sizeof(wchar_t));
                         std::string relPath = WideToUtf8(relPathWide);
                         
                         // Ignore standard editor temp / backup files or directory nodes
@@ -194,7 +200,8 @@ namespace Engivix {
                         }
 
                         if (pNotify->NextEntryOffset == 0) break;
-                        pNotify = reinterpret_cast<FILE_NOTIFY_INFORMATION*>(reinterpret_cast<BYTE*>(pNotify) + pNotify->NextEntryOffset);
+                        if (pNotify->NextEntryOffset > totalBytes - offset) break;
+                        offset += pNotify->NextEntryOffset;
                     }
                 }
             } else {

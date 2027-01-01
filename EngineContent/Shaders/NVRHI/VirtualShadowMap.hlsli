@@ -29,7 +29,7 @@ float SampleVSMClipmapLevel(
     float3 normal,
     uint level,
     StructuredBuffer<VSMPageTableEntry> pageTable,
-    Texture2D physicalAtlas,
+    Texture2DArray physicalAtlas,
     SamplerComparisonState shadowSampler,
     out bool outAllocated
 )
@@ -67,17 +67,13 @@ float SampleVSMClipmapLevel(
     outAllocated = true;
 
     // Map to physical atlas texels
-    uint physPagesAxis = (uint)g_VSMPhysicalParams.y;
     float pageSize = g_VSMVirtualParams.y;
-    float invPhysicalRes = g_VSMPhysicalParams.z;
-
-    uint2 physPageOrigin = uint2(physPageID % physPagesAxis, physPageID / physPagesAxis) * (uint)pageSize;
     float2 pageFraction = frac(uv * float(pagesPerAxis));
-    float2 physicalTexel = (float2(physPageOrigin) + pageFraction * pageSize) * invPhysicalRes;
+    float2 localUV = pageFraction;
+    float2 halfTexel = 0.5f / pageSize;
 
     // 3x3 Percentage-Closer Filtering (PCF) in physical atlas
     float shadow = 0.0f;
-    float texelSize = invPhysicalRes;
 
     [unroll]
     for (int y = -1; y <= 1; ++y)
@@ -85,10 +81,11 @@ float SampleVSMClipmapLevel(
         [unroll]
         for (int x = -1; x <= 1; ++x)
         {
-            float2 offset = float2(x, y) * texelSize * g_VSMShadowParams.z;
+            float2 sampleUV = clamp(localUV + float2(x, y) * g_VSMShadowParams.z / pageSize,
+                halfTexel, 1.0f - halfTexel);
             shadow += physicalAtlas.SampleCmpLevelZero(
                 shadowSampler,
-                physicalTexel + offset,
+                float3(sampleUV, float(physPageID)),
                 currentDepth
             );
         }
@@ -105,10 +102,12 @@ float CalculateVirtualShadow(
     float3 normal,
     float viewDist,
     StructuredBuffer<VSMPageTableEntry> pageTable,
-    Texture2D physicalAtlas,
-    SamplerComparisonState shadowSampler
+    Texture2DArray physicalAtlas,
+    SamplerComparisonState shadowSampler,
+    out bool outResident
 )
 {
+    outResident = false;
     if (g_VSMShadowParams.w < 0.5f) return 1.0f;
 
     // Select base clipmap level based on distance
@@ -119,12 +118,15 @@ float CalculateVirtualShadow(
 
     bool alloc0 = false;
     float shadow0 = SampleVSMClipmapLevel(worldPos, normal, level0, pageTable, physicalAtlas, shadowSampler, alloc0);
+    outResident = alloc0;
 
     // If level 0 page was not allocated, fall back to level 1 immediately (hierarchical fallback)
     if (!alloc0)
     {
         bool alloc1 = false;
-        return SampleVSMClipmapLevel(worldPos, normal, level1, pageTable, physicalAtlas, shadowSampler, alloc1);
+        const float shadow1 = SampleVSMClipmapLevel(worldPos, normal, level1, pageTable, physicalAtlas, shadowSampler, alloc1);
+        outResident = alloc1;
+        return shadow1;
     }
 
     // If close to transition boundary, blend with next coarser level for zero seam transition

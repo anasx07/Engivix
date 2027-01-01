@@ -29,7 +29,6 @@ cbuffer SceneCB : register(b0)
     float4 g_CascadeSplits;      // x: c0, y: c1, z: c2, w: c3
     float4 g_CascadeParams;      // x: CascadeCount (4), y: BlendRange, z: DebugCascades (0/1), w: 1.0 / Resolution
     row_major float4x4 g_SpotLightSpaceMatrices[4];
-    float4 g_PointLightShadowParams[4];
     float4 g_RayTracingParams;
 };
 
@@ -71,19 +70,27 @@ Texture2D g_RoughnessTexture           : register(t2);
 Texture2D g_MetallicTexture            : register(t3);
 Texture2D g_EmissionTexture            : register(t4);
 Texture2DArray g_ShadowMapTexture      : register(t5);
-Texture2D g_SpotShadowMapTexture       : register(t6);
-TextureCube g_PointShadowMapTexture    : register(t7);
+Texture2D g_PointShadowAtlas           : register(t7);
+StructuredBuffer<float4> g_PointShadowAtlasRects : register(t8);
 
 SamplerState g_Sampler                 : register(s0);
 SamplerComparisonState g_ShadowSampler : register(s1);
 
+struct BoneMatrixEntry
+{
+    row_major float4x4 Matrix;
+};
+StructuredBuffer<BoneMatrixEntry> g_BoneMatrices : register(t9);
+
 struct VSInput
 {
-    float3 position  : POSITION;
-    float3 normal    : NORMAL;
-    float2 uv        : TEXCOORD0;
-    float3 tangent   : TANGENT;
-    float3 bitangent : BINORMAL;
+    float3 position     : POSITION;
+    float3 normal       : NORMAL;
+    float2 uv           : TEXCOORD0;
+    float3 tangent      : TANGENT;
+    float3 bitangent    : BINORMAL;
+    int4   boneIDs      : BLENDINDICES;
+    float4 boneWeights  : BLENDWEIGHT;
 };
 
 struct PSInput
@@ -99,21 +106,50 @@ struct PSInput
 // ----------------------------------------------------
 // Shadow Depth Pass Shaders (Structured Buffer & Instancing)
 // ----------------------------------------------------
-StructuredBuffer<float4x4> g_ShadowTransforms : register(t0);
+StructuredBuffer<float4x4> g_ShadowTransforms : register(t10);
+
+float3 SkinLocalPosition(VSInput input)
+{
+    float3 localPos = input.position;
+    if (g_ObjPad.y > 0)
+    {
+        float4 skPos = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        float totalW = 0.0f;
+        [unroll]
+        for (int k = 0; k < 4; ++k)
+        {
+            int bId = input.boneIDs[k];
+            float w = input.boneWeights[k];
+            if (bId >= 0 && (uint)bId < g_ObjPad.y && w > 1e-5f)
+            {
+                row_major float4x4 bm = g_BoneMatrices[g_ObjPad.x + (uint)bId].Matrix;
+                skPos += mul(float4(localPos, 1.0f), bm) * w;
+                totalW += w;
+            }
+        }
+        if (totalW > 1e-4f)
+        {
+            localPos = skPos.xyz / totalW;
+        }
+    }
+    return localPos;
+}
 
 float4 shadowVS(VSInput input, uint instanceID : SV_InstanceID) : SV_Position
 {
+    float3 localPos = SkinLocalPosition(input);
+
     float4 worldPos;
     if (g_Padding.y > 0.5f)
     {
         // g_ShadowTransforms from StructuredBuffer is always column-major in DXC/FXC.
-        // Transforming with column-major matrix is mul(Matrix, Vector):
-        worldPos = mul(g_ShadowTransforms[instanceID], float4(input.position, 1.0f));
+        // Index with g_BatchStartOffset so multiple batches/cascades never overwrite slot 0.
+        worldPos = mul(g_ShadowTransforms[g_BatchStartOffset + instanceID], float4(localPos, 1.0f));
     }
     else
     {
         // g_Model in cbuffer is row_major, so mul(Vector, Matrix) is used:
-        worldPos = mul(float4(input.position, 1.0f), g_Model);
+        worldPos = mul(float4(localPos, 1.0f), g_Model);
     }
     return mul(worldPos, g_LightSpaceMatrix);
 }
@@ -128,10 +164,19 @@ struct ShadowMaskedVSOutput
     float2 uv       : TEXCOORD0;
 };
 
-ShadowMaskedVSOutput shadowMaskedVS(VSInput input)
+ShadowMaskedVSOutput shadowMaskedVS(VSInput input, uint instanceID : SV_InstanceID)
 {
     ShadowMaskedVSOutput output;
-    float4 worldPos = mul(float4(input.position, 1.0f), g_Model);
+    float3 localPos = SkinLocalPosition(input);
+    float4 worldPos;
+    if (g_Padding.y > 0.5f)
+    {
+        worldPos = mul(g_ShadowTransforms[g_BatchStartOffset + instanceID], float4(localPos, 1.0f));
+    }
+    else
+    {
+        worldPos = mul(float4(localPos, 1.0f), g_Model);
+    }
     output.position = mul(worldPos, g_LightSpaceMatrix);
     output.uv = input.uv;
     return output;
@@ -294,60 +339,93 @@ float CalculateSpotShadow(float3 worldPos, float3 N)
         return 1.0f;
     }
 
+    float4 rect = g_PointShadowAtlasRects[768]; // Slot 0 = closest shadow-casting spot light in shared atlas
+    if (rect.z <= 0.0f || rect.w <= 0.0f)
+    {
+        return 1.0f;
+    }
+
+    float2 atlasMin = rect.xy;
+    float2 atlasMax = rect.xy + rect.zw;
+    float2 baseUV = atlasMin + saturate(shadowUV) * rect.zw;
+    const float atlasTexel = 1.0f / 4096.0f;
+
     float shadow = 0.0f;
-    float texelSize = 1.0f / 1024.0f;
     [unroll]
     for (int x = -1; x <= 1; ++x)
     {
         [unroll]
         for (int y = -1; y <= 1; ++y)
         {
-            float2 offset = float2(x, y) * texelSize;
-            shadow += g_SpotShadowMapTexture.SampleCmpLevelZero(
-                g_ShadowSampler,
-                shadowUV + offset,
-                currentDepth
-            );
+            float2 sampleUV = clamp(baseUV + float2(x, y) * atlasTexel, atlasMin, atlasMax);
+            shadow += g_PointShadowAtlas.SampleCmpLevelZero(g_ShadowSampler, sampleUV, currentDepth);
         }
     }
-    return shadow / 9.0f;
+    return shadow * (1.0f / 9.0f);
 }
 
 // ----------------------------------------------------
-// Point Light Omnidirectional PCF Shadow
+// Point Light Dynamic 2D Shadow Atlas PCF (Frostbite / HDRP standard)
 // ----------------------------------------------------
-static const float3 g_PointCubeOffsets[8] = {
-    float3( 1,  1,  1), float3( 1, -1,  1), float3(-1, -1,  1), float3(-1,  1,  1),
-    float3( 1,  1, -1), float3( 1, -1, -1), float3(-1, -1, -1), float3(-1,  1, -1)
-};
-
 float CalculatePointShadow(float3 worldPos, float3 N)
 {
     float3 biasedPos = worldPos + N * g_PointLightParams.w;
-    float3 lightToFrag = biasedPos - g_PointLightPos.xyz;
-    float currentDist = max(abs(lightToFrag.x), max(abs(lightToFrag.y), abs(lightToFrag.z)));
+    float3 d = biasedPos - g_PointLightPos.xyz;
+    float3 ad = abs(d);
+
+    int face = 0;
+    float major = 1.0f;
+    float2 uv = float2(0.5f, 0.5f);
+
+    if (ad.x >= ad.y && ad.x >= ad.z)
+    {
+        if (d.x > 0.0f) { face = 0; major = d.x;  uv = float2(-d.z, -d.y) / major * 0.5f + 0.5f; }
+        else            { face = 1; major = -d.x; uv = float2( d.z, -d.y) / major * 0.5f + 0.5f; }
+    }
+    else if (ad.y >= ad.x && ad.y >= ad.z)
+    {
+        if (d.y > 0.0f) { face = 2; major = d.y;  uv = float2( d.x,  d.z) / major * 0.5f + 0.5f; }
+        else            { face = 3; major = -d.y; uv = float2( d.x, -d.z) / major * 0.5f + 0.5f; }
+    }
+    else
+    {
+        if (d.z > 0.0f) { face = 4; major = d.z;  uv = float2( d.x, -d.y) / major * 0.5f + 0.5f; }
+        else            { face = 5; major = -d.z; uv = float2(-d.x, -d.y) / major * 0.5f + 0.5f; }
+    }
+
     float f = g_PointLightPos.w; // Radius
     float n = 0.1f;
-    if (currentDist >= f || currentDist <= n)
+    if (major >= f || major <= n)
     {
         return 1.0f;
     }
 
-    float normZ = (f / (f - n)) * (1.0f - n / currentDist);
+    float4 rect = g_PointShadowAtlasRects[face]; // Slot 0 = closest shadow-casting point light
+    if (rect.z <= 0.0f || rect.w <= 0.0f)
+    {
+        return 1.0f;
+    }
+
+    float normZ = (f / (f - n)) * (1.0f - n / major);
     float compareDepth = normZ - g_PointLightParams.z;
 
+    float2 atlasMin = rect.xy;
+    float2 atlasMax = rect.xy + rect.zw;
+    float2 baseUV = atlasMin + saturate(uv) * rect.zw;
+    const float atlasTexel = 1.0f / 4096.0f;
+
     float shadow = 0.0f;
-    float diskRadius = 0.02f;
     [unroll]
-    for (int i = 0; i < 8; ++i)
+    for (int y = -1; y <= 1; ++y)
     {
-        shadow += g_PointShadowMapTexture.SampleCmpLevelZero(
-            g_ShadowSampler,
-            lightToFrag + g_PointCubeOffsets[i] * diskRadius,
-            compareDepth
-        );
+        [unroll]
+        for (int x = -1; x <= 1; ++x)
+        {
+            float2 sampleUV = clamp(baseUV + float2(x, y) * atlasTexel, atlasMin, atlasMax);
+            shadow += g_PointShadowAtlas.SampleCmpLevelZero(g_ShadowSampler, sampleUV, compareDepth);
+        }
     }
-    return shadow * 0.125f;
+    return shadow * (1.0f / 9.0f);
 }
 
 float4 mainPS(PSInput input) : SV_Target

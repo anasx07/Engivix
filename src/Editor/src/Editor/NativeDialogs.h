@@ -68,6 +68,50 @@ public:
         return std::nullopt;
     }
 
+    static std::optional<std::string> SaveFile(const wchar_t* filterName = L"Engivix Vehicle Config (*.exveh)", const wchar_t* filterSpec = L"*.exveh", const wchar_t* defaultExt = L"exveh") {
+#ifdef _WIN32
+        std::string result;
+        HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) return std::nullopt;
+        bool needsCoUninit = (hr == S_OK || hr == S_FALSE);
+
+        IFileSaveDialog* pFileSave = nullptr;
+        hr = CoCreateInstance(CLSID_FileSaveDialog, NULL, CLSCTX_ALL, IID_IFileSaveDialog, reinterpret_cast<void**>(&pFileSave));
+        if (SUCCEEDED(hr)) {
+            COMDLG_FILTERSPEC fileTypes[] = {
+                { filterName, filterSpec },
+                { L"All Files (*.*)", L"*.*" }
+            };
+            pFileSave->SetFileTypes(ARRAYSIZE(fileTypes), fileTypes);
+            pFileSave->SetDefaultExtension(defaultExt);
+            hr = pFileSave->Show(NULL);
+            if (SUCCEEDED(hr)) {
+                IShellItem* pItem = nullptr;
+                hr = pFileSave->GetResult(&pItem);
+                if (SUCCEEDED(hr)) {
+                    PWSTR pszFilePath = nullptr;
+                    hr = pItem->GetDisplayName(SIGDN_FILESYSPATH, &pszFilePath);
+                    if (SUCCEEDED(hr)) {
+                        int size_needed = WideCharToMultiByte(CP_UTF8, 0, pszFilePath, -1, NULL, 0, NULL, NULL);
+                        if (size_needed > 0) {
+                            result.resize(size_needed - 1);
+                            WideCharToMultiByte(CP_UTF8, 0, pszFilePath, -1, &result[0], size_needed, NULL, NULL);
+                        }
+                        CoTaskMemFree(pszFilePath);
+                    }
+                    pItem->Release();
+                }
+            }
+            pFileSave->Release();
+        }
+        if (needsCoUninit) CoUninitialize();
+        return result.empty() ? std::nullopt : std::optional<std::string>(result);
+#else
+        (void)filterName; (void)filterSpec; (void)defaultExt;
+        return std::nullopt;
+#endif
+    }
+
     static std::optional<std::string> PickFolder() {
 #ifdef _WIN32
         std::string result = "";

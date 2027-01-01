@@ -1,4 +1,4 @@
-#include "Engivix/Core/SmartBuildStripper.h"
+#include "Engivix/EditorSupport/SmartBuildStripper.h"
 #include "Engivix/Core/AssetRegistry.h"
 #include "Engivix/Core/Log.h"
 #include <nlohmann/json.hpp>
@@ -35,7 +35,7 @@ namespace Engivix {
                    ext == ".exskel" || ext == ".exphysasset" || ext == ".wav" || ext == ".mp3" ||
                    ext == ".ogg" || ext == ".lua" || ext == ".exsh" || ext == ".ttf" || ext == ".otf" ||
                    ext == ".exui" || ext == ".exgui" || ext == ".exiui" || ext == ".igui" ||
-                   ext == ".exanim" || ext == ".bvh" || ext == ".hlsl" || ext == ".hlsli";
+                   ext == ".exanim" || ext == ".exvat" || ext == ".excue" || ext == ".bvh" || ext == ".hlsl" || ext == ".hlsli";
         }
 
         void TraverseJsonForReferences(
@@ -522,6 +522,29 @@ namespace Engivix {
                 }
             }
 
+            // Shipping exclusion: raw authoring sources (.fbx/.obj/.gltf/.glb) that already have a
+            // cooked engine companion (.exmesh/.exanim) or sit in an Animations folder are excluded
+            // from Shipping builds. Ensure any referenced raw source's cooked companion is retained.
+            const std::filesystem::path relFs(relStr);
+            const std::string stemLower = ToLower(relFs.stem().string());
+            const std::filesystem::path parentFs = relFs.parent_path();
+            if (lowerRel.ends_with(".fbx") || lowerRel.ends_with(".obj") ||
+                lowerRel.ends_with(".gltf") || lowerRel.ends_with(".glb")) {
+                auto tryRetain = [&](const std::filesystem::path& candidate) {
+                    std::string key = ToLower(NormalizePath(candidate.generic_string()));
+                    auto it = relativePathMap.find(key);
+                    if (it != relativePathMap.end()) {
+                        reachableRelativePaths.insert(NormalizePath(it->second.generic_string()));
+                    }
+                };
+                tryRetain(parentFs / (stemLower + ".exmesh"));
+                tryRetain(parentFs / "Models" / (stemLower + ".exmesh"));
+                tryRetain(parentFs / (stemLower + ".exanim"));
+                tryRetain(parentFs / "Animations" / (stemLower + ".exanim"));
+                tryRetain(parentFs / (stemLower + ".exskel"));
+                tryRetain(parentFs / "Skeletons" / (stemLower + ".exskel"));
+            }
+
             // Mesh cooking writes the native EXMH payload as a sibling named <source>.cooked.
             if (lowerRel.ends_with(".obj") || lowerRel.ends_with(".fbx") || lowerRel.ends_with(".gltf") ||
                 lowerRel.ends_with(".glb") || lowerRel.ends_with(".dae") || lowerRel.ends_with(".3ds") ||
@@ -544,21 +567,29 @@ namespace Engivix {
         }
 
         // 4. Categorize assets into Retained and Pruned
+        size_t excludedRawSources = 0;
         for (const auto& rel : allContentFiles) {
             std::string relStr = NormalizePath(rel.generic_string());
             std::filesystem::path fullPath = contentDir / rel;
             std::error_code ec;
             uint64_t sz = std::filesystem::file_size(fullPath, ec);
 
-            if (reachableRelativePaths.count(relStr) > 0) {
+            const bool isExcludedRawSource = AssetRegistry::IsRawSourceWithCookedCompanion(fullPath);
+            if (!isExcludedRawSource && reachableRelativePaths.count(relStr) > 0) {
                 stats.RetainedAssets++;
                 stats.RetainedBytes += sz;
                 stats.RetainedAssetPaths.push_back(relStr);
             } else {
+                if (isExcludedRawSource && reachableRelativePaths.count(relStr) > 0) {
+                    excludedRawSources++;
+                }
                 stats.PrunedAssets++;
                 stats.PrunedBytes += sz;
                 stats.PrunedAssetPaths.push_back(relStr);
             }
+        }
+        if (excludedRawSources > 0) {
+            ENG_CORE_INFO("SmartBuildStripper: Excluded {} raw source file(s) (.fbx/.obj/.gltf/.glb) with cooked companions from Shipping output.", excludedRawSources);
         }
 
         std::sort(stats.RetainedAssetPaths.begin(), stats.RetainedAssetPaths.end());

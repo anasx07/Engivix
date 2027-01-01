@@ -73,9 +73,12 @@ if(Python3_Interpreter_FOUND AND EXISTS "${ENGIVIX_SHADER_TOOL}")
             --input-dir "${CMAKE_CURRENT_SOURCE_DIR}/EngineContent/Shaders/NVRHI"
             --output-dir "${SHADER_GENERATED_DIR}"
             --namespace "Engivix::EmbeddedShaders"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/EngineContent/Shaders/NVRHI"
+            "${CMAKE_BINARY_DIR}/bin/$<IF:$<BOOL:${CMAKE_CONFIGURATION_TYPES}>,$<CONFIG>,>/EngineContent/Shaders/NVRHI"
         DEPENDS ${NVRHI_SHADER_INPUTS} "${ENGIVIX_SHADER_TOOL}" "${ENGIVIX_SHADER_EMBEDDER}"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        COMMENT "Generating embedded shader header files (.inc) using Tools/EngivixShaderTool..."
+        COMMENT "Generating embedded shader headers and syncing EngineContent/Shaders/NVRHI to bin..."
     )
 
     add_custom_target(EngivixShaderHeaders
@@ -90,6 +93,14 @@ add_subdirectory(ThirdParty)
 
 # Third-party dependencies
 include(FetchContent)
+
+# Prefer local vendored dependencies in ThirdParty/ (zero downloads when present)
+foreach(_dep glfw entt glm nlohmann_json freetype lunasvg yogacore stb spdlog box2d jolt assimp googletest)
+    if(EXISTS "${CMAKE_SOURCE_DIR}/ThirdParty/${_dep}")
+        string(TOUPPER "${_dep}" _dep_upper)
+        set(FETCHCONTENT_SOURCE_DIR_${_dep_upper} "${CMAKE_SOURCE_DIR}/ThirdParty/${_dep}")
+    endif()
+endforeach()
 
 FetchContent_Declare(
     glfw

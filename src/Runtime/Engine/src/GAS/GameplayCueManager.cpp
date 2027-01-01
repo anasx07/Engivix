@@ -1,6 +1,7 @@
 #include "Engivix/GAS/GameplayCueManager.h"
 #include "Engivix/GameplayTags/GameplayTagsManager.h"
 #include <algorithm>
+#include <cmath>
 
 namespace Engivix {
 
@@ -35,7 +36,11 @@ namespace Engivix {
     ) {
         if (!cueTag.IsValid()) return;
 
-        // Record diagnostic execution
+        // Record diagnostic execution (capped to prevent unbounded growth)
+        constexpr size_t kMaxRecentCueRecords = 512;
+        if (m_RecentRecords.size() >= kMaxRecentCueRecords) {
+            m_RecentRecords.erase(m_RecentRecords.begin(), m_RecentRecords.begin() + (kMaxRecentCueRecords / 2));
+        }
         m_RecentRecords.push_back({
             eventType,
             cueTag,
@@ -44,10 +49,11 @@ namespace Engivix {
             params.CueData
         });
 
-        // 1. Direct tag handlers
+        // 1. Direct tag handlers (snapshot to prevent iterator invalidation on reentrant Register/Unregister)
         auto it = m_Handlers.find(cueTag);
         if (it != m_Handlers.end()) {
-            for (const auto& handler : it->second) {
+            auto handlersCopy = it->second;
+            for (const auto& handler : handlersCopy) {
                 if (handler) handler(eventType, params);
             }
         } else {
@@ -56,7 +62,8 @@ namespace Engivix {
             while (parent.IsValid()) {
                 auto pIt = m_Handlers.find(parent);
                 if (pIt != m_Handlers.end()) {
-                    for (const auto& handler : pIt->second) {
+                    auto handlersCopy = pIt->second;
+                    for (const auto& handler : handlersCopy) {
                         if (handler) handler(eventType, params);
                     }
                     break;
@@ -129,15 +136,20 @@ namespace Engivix {
         const GameplayTag& cueTag,
         const GameplayCueParameters& params
     ) {
+        std::vector<std::pair<GameplayTag, GameplayCueParameters>> removed;
         auto it = std::remove_if(m_ActiveCues.begin(), m_ActiveCues.end(), [&](const ActiveGameplayCue& cue) {
             if ((!target || cue.Target == target) && (cue.Tag == cueTag || cue.Tag.MatchesTag(cueTag))) {
                 GameplayCueParameters p = params.Target ? params : cue.Parameters;
-                DispatchToHandlers(cue.Tag, EGameplayCueEvent::OnRemove, p);
+                removed.emplace_back(cue.Tag, std::move(p));
                 return true;
             }
             return false;
         });
         m_ActiveCues.erase(it, m_ActiveCues.end());
+
+        for (const auto& [tag, p] : removed) {
+            DispatchToHandlers(tag, EGameplayCueEvent::OnRemove, p);
+        }
     }
 
     void GameplayCueManager::RemoveGameplayCue(
@@ -150,19 +162,28 @@ namespace Engivix {
     }
 
     void GameplayCueManager::RemoveGameplayCueById(uint64_t instanceId) {
+        std::vector<std::pair<GameplayTag, GameplayCueParameters>> removed;
         auto it = std::remove_if(m_ActiveCues.begin(), m_ActiveCues.end(), [&](const ActiveGameplayCue& cue) {
             if (cue.InstanceId == instanceId) {
-                DispatchToHandlers(cue.Tag, EGameplayCueEvent::OnRemove, cue.Parameters);
+                removed.emplace_back(cue.Tag, cue.Parameters);
                 return true;
             }
             return false;
         });
         m_ActiveCues.erase(it, m_ActiveCues.end());
+
+        for (const auto& [tag, p] : removed) {
+            DispatchToHandlers(tag, EGameplayCueEvent::OnRemove, p);
+        }
     }
 
     void GameplayCueManager::UpdateActiveCues(float deltaTime) {
+        if (!std::isfinite(deltaTime) || deltaTime < 0.0f) return;
         for (auto& cue : m_ActiveCues) {
             cue.ElapsedTime += deltaTime;
+        }
+        auto cuesSnapshot = m_ActiveCues;
+        for (const auto& cue : cuesSnapshot) {
             DispatchToHandlers(cue.Tag, EGameplayCueEvent::WhileActive, cue.Parameters);
         }
     }

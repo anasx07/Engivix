@@ -1,6 +1,6 @@
 #include "Editor/ProjectManager.h"
 #include "Editor/ProjectTemplates.h"
-#include "Engivix/Core/AIProjectToolkit.h"
+#include "Engivix/EditorSupport/AIProjectToolkit.h"
 #include "Engivix/Core/VFS.h"
 #include "Engivix/Input.h"
 #include "Engivix/Core/KeyCodes.h"
@@ -353,15 +353,53 @@ namespace Engivix {
         OpenProject(projFilePath);
     }
 
+    static bool IsAuthoritativeContentLevel(const std::string& projectFilePath, const std::string& levelPath) {
+        if (projectFilePath.empty() || levelPath.empty()) return false;
+        std::error_code ec;
+        std::filesystem::path contentRoot = (std::filesystem::path(projectFilePath).parent_path() / "Content").lexically_normal();
+        std::filesystem::path lvlPath = std::filesystem::path(levelPath).lexically_normal();
+        if (!lvlPath.is_absolute()) {
+            lvlPath = (std::filesystem::path(projectFilePath).parent_path() / lvlPath).lexically_normal();
+        }
+        auto toLowerSlash = [](std::string s) {
+            std::replace(s.begin(), s.end(), '\\', '/');
+            std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return s;
+        };
+        std::string cRoot = toLowerSlash(contentRoot.generic_string());
+        if (!cRoot.empty() && cRoot.back() != '/') cRoot.push_back('/');
+        std::string lStr = toLowerSlash(lvlPath.generic_string());
+        return lStr.rfind(cRoot, 0) == 0;
+    }
+
     void ProjectManager::SetLastLevel(const std::string& levelPath) {
         if (!m_ActiveProjectPath.empty()) {
+            if (!IsAuthoritativeContentLevel(m_ActiveProjectPath, levelPath)) {
+                ENG_CORE_WARN("ProjectManager: Ignoring non-Content level path for LastLevel: '{}'", levelPath);
+                return;
+            }
             m_Config.SetLastLevelForProject(m_ActiveProjectPath, levelPath);
         }
     }
 
     std::string ProjectManager::GetLastLevel() const {
         if (m_ActiveProjectPath.empty()) return "";
-        return m_Config.GetLastLevelForProject(m_ActiveProjectPath);
+        std::string stored = m_Config.GetLastLevelForProject(m_ActiveProjectPath);
+        if (!stored.empty() && !IsAuthoritativeContentLevel(m_ActiveProjectPath, stored)) {
+            ENG_CORE_WARN("ProjectManager: Ignoring stale non-Content LastLevel '{}' (e.g. build/ or Saved/); falling back to Content/ StartupLevel.", stored);
+            return "";
+        }
+        return stored;
+    }
+
+    void ProjectManager::SetViewportGridForLevel(const std::string& levelPath, bool visible) {
+        if (levelPath.empty()) return;
+        m_Config.SetViewportGridForLevel(levelPath, visible);
+    }
+
+    bool ProjectManager::GetViewportGridForLevel(const std::string& levelPath) const {
+        if (levelPath.empty()) return true;
+        return m_Config.GetViewportGridForLevel(levelPath);
     }
 
     void ProjectManager::AddRecentLevel(const std::string& levelPath) {

@@ -1,5 +1,5 @@
 #include <gtest/gtest.h>
-#include "Engivix/Core/SmartAssetPipeline.h"
+#include "Engivix/EditorSupport/SmartAssetPipeline.h"
 #include "Engivix/Renderer/MeshLODGenerator.h"
 #include "Engivix/Renderer/TextureCompression.h"
 #include "Engivix/Renderer/MaterialSerializer.h"

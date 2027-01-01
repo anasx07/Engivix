@@ -10,9 +10,8 @@
 #include <Engivix/Events.h>
 #include <Engivix/Core/VFS.h>
 #include <Engivix/Core/CommandHistory.h>
-#include <Engivix/Core/SystemGraph.h>
+#include <Engivix/Scene/Scene.h>
 #include <Engivix/Core/MessageQueue.h>
-#include <Engivix/Core/RIDOwner.h>
 #include <Engivix/Core/AssetManager.h>
 #include <Engivix/Renderer/Material.h>
 #include <Engivix/Renderer/MaterialSerializer.h>
@@ -704,40 +703,43 @@ TEST(CommandHistoryInfrastructureTests, NullCommandAndClearNotification) {
 }
 
 // ═══════════════════════════════════════════════════════════════
-//  9. SystemGraph DAG Scheduling & Inversion Prevention Tests
+//  9. Scene Typed DAG Scheduling & Inversion Prevention Tests
 // ═══════════════════════════════════════════════════════════════
 
 TEST(SystemGraphInfrastructureTests, DependencyOrderPreservedAcrossBatches) {
     using namespace Engivix;
-    SystemGraph graph;
+    struct ResourceA {};
+    struct ResourceB {};
+    struct ResourceD {};
+
+    auto scene = std::make_shared<Scene>();
     std::vector<int> executionLog;
 
-    // System A (0): writes "A"
-    graph.AddSystem("SystemA", {}, { "ResourceA" }, [&]() {
+    // System A (0): writes ResourceA
+    scene->AddTypedSystem<Read<>, Write<ResourceA>>([&]() {
         executionLog.push_back(1);
-    });
+    }).Named("SystemA");
 
-    // System B (1): reads "A", writes "B" (depends on A)
-    graph.AddSystem("SystemB", { "ResourceA" }, { "ResourceB" }, [&]() {
+    // System B (1): reads ResourceA, writes ResourceB (depends on A)
+    scene->AddTypedSystem<Read<ResourceA>, Write<ResourceB>>([&]() {
         executionLog.push_back(2);
-    });
+    }).Named("SystemB");
 
-    // System C (2): reads "B" (depends on B)
-    graph.AddSystem("SystemC", { "ResourceB" }, {}, [&]() {
+    // System C (2): reads ResourceB (depends on B)
+    scene->AddTypedSystem<Read<ResourceB>, Write<>>([&]() {
         executionLog.push_back(3);
-    });
+    }).Named("SystemC");
 
-    // System D (3): writes "D" (independent, should co-run in Batch 1!)
-    graph.AddSystem("SystemD", {}, { "ResourceD" }, [&]() {
+    // System D (3): writes ResourceD (independent)
+    scene->AddTypedSystem<Read<>, Write<ResourceD>>([&]() {
         executionLog.push_back(4);
-    });
+    }).Named("SystemD");
 
-    EXPECT_EQ(graph.GetSystemCount(), 4);
-    EXPECT_EQ(graph.GetBatchCount(), 3); // Batch 1: A & D, Batch 2: B, Batch 3: C
+    EXPECT_EQ(scene->GetSystemCount(), 4u);
 
-    graph.Execute();
+    scene->UpdateRuntime(0.016f);
 
-    ASSERT_EQ(executionLog.size(), 4);
+    ASSERT_EQ(executionLog.size(), 4u);
 
     // Verify System C NEVER ran before System B, and System B NEVER ran before System A
     auto itA = std::find(executionLog.begin(), executionLog.end(), 1);
@@ -770,39 +772,6 @@ TEST(MessageQueueInfrastructureTests, DeferredFlushAndTaskExecution) {
     queue.Flush();
     EXPECT_EQ(queue.GetPendingCount(), 0);
     EXPECT_EQ(accumulator, 20); // (0 + 10) * 2 = 20
-}
-
-// ═══════════════════════════════════════════════════════════════
-//  12. RIDOwner Resource ID Lifetime Tests
-// ═══════════════════════════════════════════════════════════════
-
-struct TestResource {
-    std::string Name;
-};
-
-TEST(RIDOwnerInfrastructureTests, AllocationLookupAndFree) {
-    using namespace Engivix;
-    RIDOwner<TestResource> owner;
-
-    auto res1 = std::make_shared<TestResource>("Texture");
-    auto res2 = std::make_shared<TestResource>("Shader");
-
-    RID rid1 = owner.Allocate(res1);
-    RID rid2 = owner.Allocate(res2);
-
-    EXPECT_TRUE(rid1.IsValid());
-    EXPECT_TRUE(rid2.IsValid());
-    EXPECT_NE(rid1, rid2);
-
-    EXPECT_EQ(owner.Get(rid1)->Name, "Texture");
-    EXPECT_EQ(owner.Get(rid2)->Name, "Shader");
-
-    owner.Free(rid1);
-    EXPECT_EQ(owner.Get(rid1), nullptr);
-    EXPECT_NE(owner.Get(rid2), nullptr);
-
-    owner.Clear();
-    EXPECT_EQ(owner.Get(rid2), nullptr);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1125,26 +1094,27 @@ TEST(SceneSerializerInfrastructureTests, UnknownParentIdResolvesToNull) {
 }
 
 // ═══════════════════════════════════════════════════════════════
-//  19. SystemGraph Serial Fallback Tests
+//  19. Scene Typed DAG Serial Fallback Tests
 // ═══════════════════════════════════════════════════════════════
 
 TEST(SystemGraphInfrastructureTests, ExecutesWithoutTaskScheduler) {
     using namespace Engivix;
-    SystemGraph graph;
+    struct ResA {};
+    auto scene = std::make_shared<Scene>();
     int execOrder = 0;
     int sys1Order = -1;
     int sys2Order = -1;
 
-    graph.AddSystem("Sys1", {}, {"resA"}, [&]() {
+    scene->AddTypedSystem<Read<>, Write<ResA>>([&]() {
         sys1Order = ++execOrder;
-    });
+    }).Named("Sys1");
 
-    graph.AddSystem("Sys2", {"resA"}, {}, [&]() {
+    scene->AddTypedSystem<Read<ResA>, Write<>>([&]() {
         sys2Order = ++execOrder;
-    });
+    }).Named("Sys2");
 
     EXPECT_NO_THROW({
-        graph.Execute();
+        scene->UpdateRuntime(0.016f);
     });
 
     EXPECT_EQ(sys1Order, 1);

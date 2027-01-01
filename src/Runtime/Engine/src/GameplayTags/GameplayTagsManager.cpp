@@ -1,6 +1,7 @@
 #include "Engivix/GameplayTags/GameplayTagsManager.h"
 #include "Engivix/Core/Log.h"
 #include <sstream>
+#include <string_view>
 
 namespace Engivix {
 
@@ -305,9 +306,11 @@ namespace Engivix {
             return false;
         }
 
-        std::stringstream ss(tagString);
-        std::string token;
-        while (std::getline(ss, token, '.')) {
+        std::string_view view(tagString);
+        size_t pos = 0;
+        while (pos <= view.size()) {
+            const size_t dot = view.find('.', pos);
+            const std::string_view token = (dot == std::string_view::npos) ? view.substr(pos) : view.substr(pos, dot - pos);
             if (token.empty()) {
                 if (outError) *outError = "Tag segment cannot be empty";
                 return false;
@@ -318,6 +321,8 @@ namespace Engivix {
                     return false;
                 }
             }
+            if (dot == std::string_view::npos) break;
+            pos = dot + 1;
         }
         return true;
     }

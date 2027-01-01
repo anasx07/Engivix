@@ -1009,7 +1009,11 @@ namespace Engivix {
 
         car.AddComponent<AbilitySystemComponent>();
 
-        // 8. Script Binding
+        // 8. Data-Driven Vehicle Component + Script Binding
+        auto& vc = car.AddComponent<VehicleComponent>();
+        vc.ApplyPreset(VehiclePreset::ArcadeRacer);
+        if (settings.MaxSpeed > 0.0f) vc.MaxSpeed = settings.MaxSpeed;
+
         auto& nsc = car.AddComponent<NativeScriptComponent>();
         nsc.Bind<VehicleRigScript>();
         nsc.ScriptName = settings.ScriptName;

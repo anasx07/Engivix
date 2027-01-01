@@ -18,7 +18,8 @@ namespace Engivix {
             return false;
         }
         for (auto& node : graph->getNodes()) {
-            if (node->nodeType.find("event_") == 0) {
+            if (!node) continue;
+            if (node->nodeType.starts_with("event_")) {
                 if (GraphTraversal::HasCycle(node.get())) {
                     outError = "Cycle detected from event node '" + node->title + "'";
                     return false;
@@ -38,7 +39,7 @@ namespace Engivix {
         if (!pin || pin->links.empty()) return nullptr;
 
         for (auto& link : pin->links) {
-            if (link->endPin && link->endPin->node) {
+            if (link && link->endPin && link->endPin->node) {
                 return link->endPin->node;
             }
         }
@@ -48,14 +49,15 @@ namespace Engivix {
     void GraphTraversal::TraverseExecutionInternal(Engivix::UI::GraphNode* node,
             std::unordered_set<std::string>& visited,
             std::vector<Engivix::UI::GraphNode*>& order) {
-        if (!node) return;
+        constexpr size_t kMaxVisitedNodes = 4096;
+        if (!node || visited.size() >= kMaxVisitedNodes) return;
         if (!visited.insert(node->id).second) return;
         order.push_back(node);
 
         for (auto& pin : node->outputPins) {
-            if (pin->type == Engivix::UI::PinType::Execution) {
+            if (pin && pin->type == Engivix::UI::PinType::Execution) {
                 for (auto& link : pin->links) {
-                    if (link->endPin && link->endPin->node) {
+                    if (link && link->endPin && link->endPin->node) {
                         TraverseExecutionInternal(link->endPin->node, visited, order);
                     }
                 }
@@ -78,7 +80,7 @@ namespace Engivix {
         if (!inputPin) return nullptr;
         if (!inputPin->links.empty()) {
             auto& link = inputPin->links[0];
-            if (link->startPin) return link->startPin;
+            if (link && link->startPin) return link->startPin;
         }
         return nullptr;
     }
@@ -87,18 +89,19 @@ namespace Engivix {
         enum State { White, Gray, Black };
         std::unordered_map<std::string, State> states;
 
-        std::function<bool(Engivix::UI::GraphNode*)> dfs = [&](Engivix::UI::GraphNode* node) -> bool {
-            if (!node) return false;
+        constexpr int kMaxDfsDepth = 256;
+        std::function<bool(Engivix::UI::GraphNode*, int)> dfs = [&](Engivix::UI::GraphNode* node, int depth) -> bool {
+            if (!node || depth > kMaxDfsDepth) return false;
             auto& s = states[node->id];
             if (s == Gray) return true;
             if (s == Black) return false;
             s = Gray;
 
             for (auto& pin : node->outputPins) {
-                if (pin->type == Engivix::UI::PinType::Execution) {
+                if (pin && pin->type == Engivix::UI::PinType::Execution) {
                     for (auto& link : pin->links) {
-                        if (link->endPin && link->endPin->node) {
-                            if (dfs(link->endPin->node)) return true;
+                        if (link && link->endPin && link->endPin->node) {
+                            if (dfs(link->endPin->node, depth + 1)) return true;
                         }
                     }
                 }
@@ -108,7 +111,7 @@ namespace Engivix {
             return false;
         };
 
-        return dfs(entryNode);
+        return dfs(entryNode, 0);
     }
 
     std::vector<Engivix::UI::GraphNode*> GraphTraversal::CollectReachableNodes(Engivix::UI::GraphNode* entryNode) {

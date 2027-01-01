@@ -51,13 +51,8 @@ namespace Engivix {
             editor->ShowCreateLevelModal(projectPath, path);
         });
 
-        return SNew(SVerticalBox)
-            + vSlot().autoHeight()[
-                SNew(SBorder).backgroundColor(editor::EditorColors::BackgroundLight).padding(8)[
-                    SNew(SHorizontalBox) + hSlot().fill()[ SNew(STextBlock).text("CONTENT BROWSER").fontSize(11).bold().color(editor::EditorColors::TextSecondary) ]
-                ]
-            ]
-            + vSlot().fill()[contentBrowser];
+        // Docked tab already provides the "Content Browser" title; return the browser directly to reclaim vertical space.
+        return contentBrowser;
     }
 
     void ContentBrowserPanel::ShowInTab(EditorUI* editor) {

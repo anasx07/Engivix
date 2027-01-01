@@ -207,6 +207,14 @@ bool UIBackend::initFont(const std::string& fontPath, float fontSize) {
 }
 
 void UIBackend::setRootWidget(Ref<SWidget> root) {
+    // Clear stale input routing state (focus, capture, hover, active drag) from the previous screen
+    if (m_rootWidget.lock() != root && m_inputRouter) {
+        m_inputRouter->cancelDrag();
+        m_inputRouter->releaseMouse();
+        m_inputRouter->clearFocus();
+        m_inputRouter->clearHover();
+    }
+
     // Track root widget for DPI updates
     m_rootWidget = root;
     if (root) {
@@ -330,10 +338,9 @@ void UIBackend::buildFrame(const glm::vec2& screenSize) {
     m_renderer->setViewport(screenSize.x, screenSize.y);
     m_renderer->setDPIScale(m_dpiScaleFactor);
 
-    // Root Fix: Global Animation Awareness
-    if (m_windowManager->needsTick()) {
-        m_renderer->InvalidateRegion({0, 0, 10000.0f, 10000.0f});
-    }
+    // Granular Retained-Mode Dirty Tracking:
+    // SWidget::tick() and SWidget::invalidate() push exact per-widget dirty regions
+    // (rather than nuking the entire 10000x10000 screen whenever any widget needs ticking).
 
     try {
         m_renderer->beginFrame(projection);

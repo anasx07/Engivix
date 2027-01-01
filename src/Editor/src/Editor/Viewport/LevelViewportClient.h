@@ -208,6 +208,13 @@ namespace Engivix {
         // Viewport Context Menu (RMB click without drag)
         bool m_RMBMoved = false;
         glm::vec2 m_RMBDownPos{0.0f, 0.0f};
+
+        // Interactive 3D RoadSplineComponent Control Point Editing
+        bool m_isDraggingSplinePoint = false;
+        entt::entity m_draggedSplineEntity = entt::null;
+        int m_draggedSplinePointIndex = -1;
+        Engivix::RoadSplineComponent m_initialSplineComponent;
+        float m_splineDragPlaneY = 0.0f;
     };
 
 }

@@ -12,8 +12,10 @@ namespace Engivix {
 
     template<typename T>
     class Ref {
+        template<typename U>
+        friend class Ref;
     public:
-        Ref() : m_Ptr(nullptr) {}
+        Ref() noexcept : m_Ptr(nullptr) {}
         Ref(T* ptr) : m_Ptr(ptr) {
             if (m_Ptr) {
                 m_Ptr->Reference();
@@ -38,6 +40,12 @@ namespace Engivix {
             if (m_Ptr) {
                 m_Ptr->Reference();
             }
+        }
+
+        template<typename U>
+        requires std::is_convertible_v<U*, T*>
+        Ref(Ref<U>&& other) noexcept : m_Ptr(other.m_Ptr) {
+            other.m_Ptr = nullptr;
         }
 
         template<typename U>
@@ -74,36 +82,43 @@ namespace Engivix {
 
         Ref<T>& operator=(Ref<T>&& other) noexcept {
             if (this != &other) {
-                T* oldPtr = m_Ptr;
-                m_Ptr = other.m_Ptr;
+                T* oldPtr = std::exchange(m_Ptr, other.m_Ptr);
                 other.m_Ptr = nullptr;
-                if (oldPtr) {
-                    if (oldPtr->Unreference()) {
-                        delete oldPtr;
-                    }
+                if (oldPtr && oldPtr->Unreference()) {
+                    delete oldPtr;
                 }
             }
             return *this;
         }
 
-        void Reset() {
-            if (m_Ptr) {
-                if (m_Ptr->Unreference()) {
-                    delete m_Ptr;
+        template<typename U>
+        requires std::is_convertible_v<U*, T*>
+        Ref<T>& operator=(Ref<U>&& other) noexcept {
+            T* oldPtr = std::exchange(m_Ptr, other.m_Ptr);
+            other.m_Ptr = nullptr;
+            if (oldPtr && oldPtr->Unreference()) {
+                delete oldPtr;
+            }
+            return *this;
+        }
+
+        void Reset() noexcept {
+            if (T* oldPtr = std::exchange(m_Ptr, nullptr); oldPtr != nullptr) {
+                if (oldPtr->Unreference()) {
+                    delete oldPtr;
                 }
-                m_Ptr = nullptr;
             }
         }
 
-        void reset() { Reset(); }
+        void reset() noexcept { Reset(); }
 
-        T* GetPtr() const { return m_Ptr; }
-        T* get() const { return GetPtr(); }
-        T* operator->() const { return m_Ptr; }
-        T& operator*() const { return *m_Ptr; }
+        [[nodiscard]] T* GetPtr() const noexcept { return m_Ptr; }
+        [[nodiscard]] T* get() const noexcept { return GetPtr(); }
+        T* operator->() const noexcept { return m_Ptr; }
+        T& operator*() const noexcept { return *m_Ptr; }
 
-        explicit operator bool() const { return m_Ptr != nullptr; }
-        bool IsValid() const { return m_Ptr != nullptr; }
+        [[nodiscard]] explicit operator bool() const noexcept { return m_Ptr != nullptr; }
+        [[nodiscard]] bool IsValid() const noexcept { return m_Ptr != nullptr; }
 
         bool operator==(const Ref<T>& other) const { return m_Ptr == other.m_Ptr; }
         bool operator!=(const Ref<T>& other) const { return m_Ptr != other.m_Ptr; }

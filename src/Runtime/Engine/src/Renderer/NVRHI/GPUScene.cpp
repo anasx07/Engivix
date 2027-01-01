@@ -393,16 +393,22 @@ namespace Engivix {
 
         std::lock_guard<std::mutex> lock(m_SceneMutex);
 
+        auto writeClamped = [&](nvrhi::IBuffer* buf, const void* data, size_t bytes) {
+            if (!buf || !data || bytes == 0) return;
+            const size_t clamped = std::min<size_t>(bytes, static_cast<size_t>(buf->getDesc().byteSize));
+            if (clamped > 0) cl->writeBuffer(buf, data, clamped);
+        };
+
         // 1. Upload Geometry Buffers if new meshes registered
         if (m_MeshletGeometryDirty) {
             if (!m_Meshlets.empty() && m_MeshletsBuffer) {
-                cl->writeBuffer(m_MeshletsBuffer.Get(), m_Meshlets.data(), m_Meshlets.size() * sizeof(MeshletGPU));
+                writeClamped(m_MeshletsBuffer.Get(), m_Meshlets.data(), m_Meshlets.size() * sizeof(MeshletGPU));
             }
             if (!m_MeshletVertices.empty() && m_MeshletVerticesBuffer) {
-                cl->writeBuffer(m_MeshletVerticesBuffer.Get(), m_MeshletVertices.data(), m_MeshletVertices.size() * sizeof(GPUSceneMeshletVertex));
+                writeClamped(m_MeshletVerticesBuffer.Get(), m_MeshletVertices.data(), m_MeshletVertices.size() * sizeof(GPUSceneMeshletVertex));
             }
             if (!m_MeshletTriangles.empty() && m_MeshletTrianglesBuffer) {
-                cl->writeBuffer(m_MeshletTrianglesBuffer.Get(), m_MeshletTriangles.data(), m_MeshletTriangles.size() * sizeof(uint32_t));
+                writeClamped(m_MeshletTrianglesBuffer.Get(), m_MeshletTriangles.data(), m_MeshletTriangles.size() * sizeof(uint32_t));
             }
             m_MeshletGeometryDirty = false;
         }
@@ -410,18 +416,20 @@ namespace Engivix {
         // 2. Upload Instances
         if (m_AllInstancesDirty) {
             if (!m_Instances.empty() && m_InstancesBuffer) {
-                cl->writeBuffer(m_InstancesBuffer.Get(), m_Instances.data(), m_Instances.size() * sizeof(GPUSceneInstance));
+                writeClamped(m_InstancesBuffer.Get(), m_Instances.data(), m_Instances.size() * sizeof(GPUSceneInstance));
             }
             m_DirtyInstances.clear();
             m_AllInstancesDirty = false;
         } else if (!m_DirtyInstances.empty() && m_InstancesBuffer) {
             if (m_DirtyInstances.size() > 64) {
                 // Batch write entire buffer if many instances are dirty
-                cl->writeBuffer(m_InstancesBuffer.Get(), m_Instances.data(), m_Instances.size() * sizeof(GPUSceneInstance));
+                writeClamped(m_InstancesBuffer.Get(), m_Instances.data(), m_Instances.size() * sizeof(GPUSceneInstance));
             } else {
+                const size_t maxBytes = static_cast<size_t>(m_InstancesBuffer->getDesc().byteSize);
                 for (uint32_t dirtyID : m_DirtyInstances) {
-                    if (dirtyID < m_Instances.size()) {
-                        cl->writeBuffer(m_InstancesBuffer.Get(), &m_Instances[dirtyID], sizeof(GPUSceneInstance), dirtyID * sizeof(GPUSceneInstance));
+                    const size_t off = static_cast<size_t>(dirtyID) * sizeof(GPUSceneInstance);
+                    if (dirtyID < m_Instances.size() && off + sizeof(GPUSceneInstance) <= maxBytes) {
+                        cl->writeBuffer(m_InstancesBuffer.Get(), &m_Instances[dirtyID], sizeof(GPUSceneInstance), off);
                     }
                 }
             }
@@ -431,17 +439,19 @@ namespace Engivix {
         // 3. Upload Materials
         if (m_AllMaterialsDirty) {
             if (!m_Materials.empty() && m_MaterialsBuffer) {
-                cl->writeBuffer(m_MaterialsBuffer.Get(), m_Materials.data(), m_Materials.size() * sizeof(GPUSceneMaterial));
+                writeClamped(m_MaterialsBuffer.Get(), m_Materials.data(), m_Materials.size() * sizeof(GPUSceneMaterial));
             }
             m_DirtyMaterials.clear();
             m_AllMaterialsDirty = false;
         } else if (!m_DirtyMaterials.empty() && m_MaterialsBuffer) {
             if (m_DirtyMaterials.size() > 16) {
-                cl->writeBuffer(m_MaterialsBuffer.Get(), m_Materials.data(), m_Materials.size() * sizeof(GPUSceneMaterial));
+                writeClamped(m_MaterialsBuffer.Get(), m_Materials.data(), m_Materials.size() * sizeof(GPUSceneMaterial));
             } else {
+                const size_t maxBytes = static_cast<size_t>(m_MaterialsBuffer->getDesc().byteSize);
                 for (uint32_t dirtyID : m_DirtyMaterials) {
-                    if (dirtyID < m_Materials.size()) {
-                        cl->writeBuffer(m_MaterialsBuffer.Get(), &m_Materials[dirtyID], sizeof(GPUSceneMaterial), dirtyID * sizeof(GPUSceneMaterial));
+                    const size_t off = static_cast<size_t>(dirtyID) * sizeof(GPUSceneMaterial);
+                    if (dirtyID < m_Materials.size() && off + sizeof(GPUSceneMaterial) <= maxBytes) {
+                        cl->writeBuffer(m_MaterialsBuffer.Get(), &m_Materials[dirtyID], sizeof(GPUSceneMaterial), off);
                     }
                 }
             }

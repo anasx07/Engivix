@@ -1,4 +1,4 @@
-#include "Engivix/Core/SmartAssetPipeline.h"
+#include "Engivix/EditorSupport/SmartAssetPipeline.h"
 #include "Engivix/Core/AssetManager.h"
 #include "Engivix/Core/AssetRegistry.h"
 #include "Engivix/Core/VFS.h"
@@ -10,6 +10,7 @@
 #include "Engivix/Animation/SkeletalAnimation.h"
 #include "Engivix/Renderer/Mesh.h"
 #include "Engivix/Renderer/MeshLODGenerator.h"
+#include "Engivix/Renderer/MeshLODAutomation.h"
 #include "Engivix/Renderer/TextureCompression.h"
 #include "Engivix/Application.h"
 
@@ -889,6 +890,34 @@ namespace Engivix {
                     set.ORMPath       = texIndex.Resolve("",                      stem, ETextureMapType::ORM,       isFoliage);
                 }
 
+                // Auto-invert Spec-Gloss (Mixamo/Sketchfab) Glossiness/Smoothness maps into PBR Roughness (1 - Gloss)
+                if (!set.RoughnessPath.empty()) {
+                    std::string roughLow = ToLower(set.RoughnessPath);
+                    if (roughLow.find("gloss") != std::string::npos || roughLow.find("smooth") != std::string::npos) {
+                        std::filesystem::path glossP(set.RoughnessPath);
+                        std::filesystem::path invRoughP = glossP.parent_path() / (glossP.stem().string() + "_Roughness.png");
+                        std::error_code invEc;
+                        if (!std::filesystem::exists(invRoughP, invEc)) {
+                            int gw = 0, gh = 0, gch = 0;
+                            if (unsigned char* gData = stbi_load(set.RoughnessPath.c_str(), &gw, &gh, &gch, 4)) {
+                                const size_t pxCount = static_cast<size_t>(gw) * static_cast<size_t>(gh);
+                                for (size_t pi = 0; pi < pxCount; ++pi) {
+                                    // Clamp minimum roughness to ~0.15 (38/255) so glossy wet eyes/surfaces never become 0.0 mirror blowouts
+                                    gData[pi * 4 + 0] = static_cast<unsigned char>(std::max(38, 255 - static_cast<int>(gData[pi * 4 + 0])));
+                                    gData[pi * 4 + 1] = static_cast<unsigned char>(std::max(38, 255 - static_cast<int>(gData[pi * 4 + 1])));
+                                    gData[pi * 4 + 2] = static_cast<unsigned char>(std::max(38, 255 - static_cast<int>(gData[pi * 4 + 2])));
+                                }
+                                stbi_write_png(invRoughP.string().c_str(), gw, gh, 4, gData, gw * 4);
+                                stbi_image_free(gData);
+                                ENG_CORE_INFO("SmartAssetPipeline: Inverted Glossiness -> Roughness '{}'", invRoughP.generic_string());
+                            }
+                        }
+                        if (std::filesystem::exists(invRoughP, invEc)) {
+                            set.RoughnessPath = invRoughP.generic_string();
+                        }
+                    }
+                }
+
                 if (!set.AlbedoPath.empty()) {
                     std::string albLow = ToLower(set.AlbedoPath);
                     if (albLow.find("_c.") != std::string::npos || albLow.find("_cutout") != std::string::npos) {
@@ -899,6 +928,29 @@ namespace Engivix {
                 if (isFoliage && !set.Translucent) {
                     set.AlphaMasked = true;
                     set.DoubleSided = true;
+                }
+                {
+                    // Auto-detect automotive / architectural glass materials (UE5/Unity-style smart default)
+                    const std::string matLow = ToLower(effectiveName);
+                    const bool looksLikeGlass =
+                        matLow.find("glass") != std::string::npos ||
+                        matLow.find("windscreen") != std::string::npos ||
+                        matLow.find("windshield") != std::string::npos ||
+                        (matLow.find("window") != std::string::npos &&
+                         matLow.find("frame") == std::string::npos &&
+                         matLow.find("seal") == std::string::npos &&
+                         matLow.find("trim") == std::string::npos &&
+                         matLow.find("rubber") == std::string::npos &&
+                         matLow.find("wiper") == std::string::npos);
+                    if (looksLikeGlass) {
+                        set.Translucent = true;
+                        set.AlphaMasked = false;
+                        set.DoubleSided = true;
+                        set.Roughness = std::min(set.Roughness, 0.08f);
+                        if (set.BaseColor.a >= 0.99f) {
+                            set.BaseColor = glm::vec4(0.06f, 0.09f, 0.13f, 0.30f);
+                        }
+                    }
                 }
                 if (set.AlphaMasked && set.AlphaCutoff <= 0.0f) {
                     set.AlphaCutoff = 0.25f;
@@ -1346,6 +1398,8 @@ namespace Engivix {
         p.CollisionStatic = false;
         p.CollisionFriction = 0.8f;
         p.CollisionRestitution = 0.1f;
+        p.CompressTextures = true;
+        p.GenerateMipmaps = true;
         return p;
     }
 
@@ -1413,7 +1467,7 @@ namespace Engivix {
         bool hasSkeleton = false;
         uint32_t boneCount = 0;
         uint32_t animCount = 0;
-        if (Mesh::InspectAssetInfo(meshPath, hasSkeleton, boneCount, animCount) && hasSkeleton) {
+        if (Mesh::InspectAssetInfo(meshPath, hasSkeleton, boneCount, animCount) && (hasSkeleton || animCount > 0)) {
             SkeletalImportResult skelRes = ImportSkeletalCharacterZeroTouch(meshPath, profile, progressCb, false);
             return skelRes.Success;
         }
@@ -1717,20 +1771,7 @@ namespace Engivix {
     }
 
     bool SmartAssetPipeline::AutoGenerateMeshLODs(Entity entity, const std::string& meshPath, const std::vector<float>& ratios, const std::vector<float>& distances) {
-        if (!entity || !entity.HasComponent<MeshRendererComponent>()) return false;
-
-        std::vector<AssetHandle> lodHandles;
-        std::vector<float> lodDistances;
-
-        if (MeshLODGenerator::GenerateLODFiles(meshPath, lodHandles, lodDistances, ratios, distances)) {
-            auto& mrc = entity.GetComponent<MeshRendererComponent>();
-            mrc.LODMeshes = lodHandles;
-            mrc.LODDistances = lodDistances;
-            ENG_CORE_INFO("SmartAssetPipeline: Auto-generated {} LODs for entity '{}'", lodHandles.size(), entity.GetComponent<TagComponent>().Tag);
-            return true;
-        }
-
-        return false;
+        return MeshLODAutomation::GenerateAndAssign(entity, meshPath, ratios, distances);
     }
 
     bool SmartAssetPipeline::ProcessMeshAutomations(Entity entity, const std::string& meshPath, bool generateCollision, bool generateLODs, bool autoAssignMaterial, const AutoColliderSettings& colliderSettings) {
@@ -2064,6 +2105,42 @@ namespace Engivix {
                     result.CreatedAssetPaths.push_back(sceneMaterialPaths[i]);
                 }
             }
+
+            // Auto-cook extracted PBR textures to native GPU block-compressed .dds (BC7/BC5/BC4 + mipmaps)
+            const std::filesystem::path texDir = outputDir / "Textures";
+            if (profile.CompressTextures && std::filesystem::exists(texDir, ec)) {
+                if (progressCb) progressCb("Compressing PBR textures to BC7/BC5/BC4 .dds...", 0.24f);
+                for (const auto& entry : std::filesystem::directory_iterator(texDir, ec)) {
+                    if (!entry.is_regular_file()) continue;
+                    std::string ext = entry.path().extension().string();
+                    for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".tga" && ext != ".bmp") continue;
+
+                    std::string lowStem = entry.path().stem().string();
+                    for (char& ch : lowStem) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    ETextureMapType mapType = ETextureMapType::Albedo;
+                    if (lowStem.find("norm") != std::string::npos || lowStem.find("nrm") != std::string::npos || lowStem.find("bump") != std::string::npos) {
+                        mapType = ETextureMapType::Normal;
+                    } else if (lowStem.find("rough") != std::string::npos) {
+                        mapType = ETextureMapType::Roughness;
+                    } else if (lowStem.find("metal") != std::string::npos) {
+                        mapType = ETextureMapType::Metallic;
+                    } else if (lowStem.find("_ao") != std::string::npos || lowStem.find("ambient") != std::string::npos || lowStem.find("alpha") != std::string::npos || lowStem.find("mask") != std::string::npos) {
+                        mapType = ETextureMapType::AO;
+                    } else if (lowStem.find("orm") != std::string::npos) {
+                        mapType = ETextureMapType::ORM;
+                    }
+
+                    std::string srcTex = entry.path().generic_string();
+                    std::string ddsPath = CompressTextureToDDSForPipeline(srcTex, mapType, profile.GenerateMipmaps, texDir.generic_string());
+                    if (!ddsPath.empty()) {
+                        nlohmann::json srcMeta;
+                        srcMeta["CompressedDDSPath"] = VFS::ToVirtualPath(ddsPath);
+                        WriteMetaPreservingExisting(srcTex + ".meta", srcMeta);
+                        result.CreatedAssetPaths.push_back(ddsPath);
+                    }
+                }
+            }
         }
 
         // 2. Extract node hierarchy and deduplicated local-space unique meshes via Assimp
@@ -2079,9 +2156,39 @@ namespace Engivix {
         std::filesystem::create_directories(meshesDir, ec);
 
         std::vector<AssetHandle> uniqueMeshHandles(hierarchy.UniqueMeshes.size(), 0);
+        std::vector<glm::vec3> uniqueMeshPivotShifts(hierarchy.UniqueMeshes.size(), glm::vec3(0.0f));
         std::vector<std::vector<AssetHandle>> uniqueMeshMaterials(hierarchy.UniqueMeshes.size());
         std::vector<std::vector<AssetHandle>> uniqueMeshLODs(hierarchy.UniqueMeshes.size());
         std::vector<std::vector<float>> uniqueMeshLODDists(hierarchy.UniqueMeshes.size());
+
+        const std::string lowerOutDir = [&]() {
+            std::string s = outputDir.generic_string();
+            for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            return s;
+        }();
+        const bool isVehicleImport = (lowerOutDir.find("/vehicle") != std::string::npos ||
+                                      lowerOutDir.find("\\vehicle") != std::string::npos ||
+                                      profile.ColliderType == EAutoColliderType::Box && !profile.CollisionStatic && profile.CollisionFriction > 0.75f);
+
+        auto isWheelOrDiscName = [](const std::string& name) -> bool {
+            std::string low = name;
+            for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (low.find("steering") != std::string::npos ||
+                low.find("spare") != std::string::npos ||
+                low.find("arch") != std::string::npos ||
+                low.find("well") != std::string::npos ||
+                low.find("liner") != std::string::npos ||
+                low.find("mud") != std::string::npos ||
+                low.find("bolt") != std::string::npos) {
+                return false;
+            }
+            return low.find("wheel") != std::string::npos ||
+                   low.find("tyre") != std::string::npos ||
+                   low.find("tire") != std::string::npos ||
+                   low.find("rim") != std::string::npos ||
+                   low.find("disc") != std::string::npos ||
+                   low.find("rotor") != std::string::npos;
+        };
 
         std::string colTypeStr = "Box";
         if (options.ColliderType == EAutoColliderType::Sphere) colTypeStr = "Sphere";
@@ -2103,7 +2210,33 @@ namespace Engivix {
             }
             std::string exmeshStr = exmeshPath.generic_string();
 
-            if (!Mesh::SaveToExMesh(exmeshStr, um.Vertices, um.Indices, um.Submeshes)) {
+            bool saved = false;
+            if (isVehicleImport && isWheelOrDiscName(um.Name) && !um.Vertices.empty()) {
+                glm::vec3 mn(std::numeric_limits<float>::max());
+                glm::vec3 mx(std::numeric_limits<float>::lowest());
+                for (const auto& v : um.Vertices) {
+                    mn = glm::min(mn, v.Position);
+                    mx = glm::max(mx, v.Position);
+                }
+                const glm::vec3 c = 0.5f * (mn + mx);
+                if (glm::length(c) > 0.0005f) {
+                    auto shiftedVerts = um.Vertices;
+                    auto shiftedSubs = um.Submeshes;
+                    for (auto& v : shiftedVerts) v.Position -= c;
+                    for (auto& sm : shiftedSubs) {
+                        sm.Bounds.Center -= c;
+                        sm.Bounds.Min -= c;
+                        sm.Bounds.Max -= c;
+                    }
+                    saved = Mesh::SaveToExMesh(exmeshStr, shiftedVerts, um.Indices, shiftedSubs);
+                    if (saved) uniqueMeshPivotShifts[u] = c;
+                } else {
+                    saved = Mesh::SaveToExMesh(exmeshStr, um.Vertices, um.Indices, um.Submeshes);
+                }
+            } else {
+                saved = Mesh::SaveToExMesh(exmeshStr, um.Vertices, um.Indices, um.Submeshes);
+            }
+            if (!saved) {
                 result.Messages.push_back("Failed to save split mesh: " + exmeshStr);
                 continue;
             }
@@ -2195,6 +2328,9 @@ namespace Engivix {
             Entity ent = buildScene->CreateEntity(node.Name);
             auto& tc = ent.GetComponent<TransformComponent>();
             tc.Translation = node.LocalTranslation;
+            if (node.UniqueMeshIndex >= 0 && node.UniqueMeshIndex < static_cast<int>(uniqueMeshPivotShifts.size())) {
+                tc.Translation += uniqueMeshPivotShifts[node.UniqueMeshIndex];
+            }
             tc.SetRotation(node.LocalRotation);
             tc.Scale = node.LocalScale;
 
@@ -2278,7 +2414,8 @@ namespace Engivix {
         const std::string& meshPath,
         const ImportProfile& profile,
         PipelineProgressCallback progressCb,
-        bool createCharacterPrefab
+        bool createCharacterPrefab,
+        const std::string& outputDirOverride
     ) {
         SkeletalImportResult result;
         result.MeshPath = meshPath;
@@ -2290,6 +2427,12 @@ namespace Engivix {
         }
 
         const std::filesystem::path dir = p.has_parent_path() ? p.parent_path() : std::filesystem::current_path();
+        const std::filesystem::path outBaseDir = !outputDirOverride.empty()
+            ? std::filesystem::path(outputDirOverride)
+            : dir;
+        if (!outputDirOverride.empty()) {
+            std::filesystem::create_directories(outBaseDir, ec);
+        }
         const std::string stem = p.stem().string();
         const std::string safeStem = SanitizeAssetFileName(stem);
 
@@ -2299,9 +2442,9 @@ namespace Engivix {
         Mesh::InspectAssetInfo(meshPath, hasSkel, boneCount, animCount);
         result.BoneCount = boneCount;
 
-        // 1. Extract & create PBR materials
+        // 1. Extract & create PBR materials (skip for animation-only FBX without skin)
         std::string firstMatPath;
-        if (profile.AutoAssignMaterial) {
+        if (profile.AutoAssignMaterial && hasSkel) {
             if (progressCb) progressCb("Extracting character PBR materials for " + stem + "...", 0.15f);
             if (ExtractAndCreateMaterialsForMesh(meshPath, profile, result.MaterialPaths)) {
                 for (const auto& mp : result.MaterialPaths) {
@@ -2319,7 +2462,7 @@ namespace Engivix {
         if (skeleton && skeleton->BoneCounter > 0) {
             result.IsSkeletalMesh = true;
             result.BoneCount = static_cast<uint32_t>(skeleton->BoneCounter);
-            std::filesystem::path skelOut = dir / "Skeletons" / ("SK_" + safeStem + ".exskel");
+            std::filesystem::path skelOut = outBaseDir / "Skeletons" / ("SK_" + safeStem + ".exskel");
             if (skeleton->SaveToExskel(skelOut.generic_string())) {
                 result.SkeletonPath = skelOut.generic_string();
             }
@@ -2329,7 +2472,7 @@ namespace Engivix {
         if (profile.ImportAnimations && animCount > 0) {
             if (progressCb) progressCb("Extracting " + std::to_string(animCount) + " animation clip(s)...", 0.55f);
             std::vector<Ref<AnimationClip>> clips = AnimationClip::LoadAllFromFile(meshPath, skeleton);
-            std::filesystem::path animDir = dir / "Animations";
+            std::filesystem::path animDir = !outputDirOverride.empty() ? outBaseDir : (dir / "Animations");
             std::unordered_map<std::string, int> usedClipNames;
 
             for (size_t i = 0; i < clips.size(); ++i) {
@@ -2373,12 +2516,12 @@ namespace Engivix {
             }
         }
 
-        // 5. Compute tight bounds for Character Capsule & save Skeletal .meta
+        // 5. Compute tight bounds for Character Capsule & save Skeletal .meta (skip mesh load for animation-only FBX)
         glm::vec3 boundsMin(-0.4f, 0.0f, -0.4f);
         glm::vec3 boundsMax(0.4f, 1.8f, 0.4f);
         glm::vec3 boundsCenter(0.0f, 0.9f, 0.0f);
         float boundsRadius = 0.9f;
-        {
+        if (hasSkel) {
             std::vector<Vertex> verts;
             std::vector<uint32_t> inds;
             if (Mesh::LoadFromFile(meshPath, verts, inds) && !verts.empty()) {

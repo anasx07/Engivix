@@ -80,7 +80,7 @@ namespace Engivix {
         Ref<Texture2D> WhiteTexture;
 
         uint32_t QuadIndexCount = 0;
-        QuadInstance* QuadVertexBufferBase = nullptr; // holds instances in memory
+        std::unique_ptr<QuadInstance[]> QuadVertexBufferBase; // holds instances in memory
         QuadInstance* QuadVertexBufferPtr = nullptr;
 
         std::array<Ref<Texture2D>, MaxTextureSlots> TextureSlots;
@@ -93,6 +93,14 @@ namespace Engivix {
 
         Renderer2D::Statistics Stats;
     };
+
+    static constexpr std::array<int, Renderer2DData::MaxTextureSlots> MakeTextureSamplerArray() noexcept {
+        std::array<int, Renderer2DData::MaxTextureSlots> samplers{};
+        for (uint32_t i = 0; i < Renderer2DData::MaxTextureSlots; ++i) {
+            samplers[i] = static_cast<int>(i);
+        }
+        return samplers;
+    }
 
     static std::unique_ptr<Renderer2DData> s_Data = nullptr;
 
@@ -317,7 +325,7 @@ namespace Engivix {
             if (i != 2) GraphicsAPI::VertexAttribDivisor(i, 1);
         }
 
-        s_Data->QuadVertexBufferBase = new QuadInstance[s_Data->MaxVertices];
+        s_Data->QuadVertexBufferBase = std::make_unique<QuadInstance[]>(s_Data->MaxVertices);
 
         s_Data->WhiteTexture = CreateRef<Texture2D>(1, 1);
         uint32_t whiteTextureData = 0xffffffff;
@@ -327,9 +335,7 @@ namespace Engivix {
 
         s_Data->TextureShader = std::make_unique<Shader>("assets/shaders/Renderer2D.exsh");
         s_Data->TextureShader->Bind();
-        std::vector<int> samplers(Renderer2DData::MaxTextureSlots);
-        for (uint32_t i = 0; i < Renderer2DData::MaxTextureSlots; i++)
-            samplers[i] = i;
+        auto samplers = MakeTextureSamplerArray();
         s_Data->TextureShader->SetIntArray("u_Textures", samplers.data(), Renderer2DData::MaxTextureSlots);
 
         s_Data->QuadVertexPositions[0] = { -0.5f, -0.5f, 0.0f, 1.0f };
@@ -341,11 +347,14 @@ namespace Engivix {
     void Renderer2D::Shutdown()
     {
         if (!s_Data) return;
-        delete[] s_Data->QuadVertexBufferBase;
-        GraphicsAPI::DeleteVertexArrays(1, &s_Data->QuadVertexArray);
-        GraphicsAPI::DeleteBuffers(1, &s_Data->QuadVertexBuffer);
-        GraphicsAPI::DeleteBuffers(1, &s_Data->StaticQuadVBO);
-        GraphicsAPI::DeleteBuffers(1, &s_Data->QuadIndexBuffer);
+        if (GraphicsAPI::GetImpl()) {
+            GraphicsAPI::DeleteVertexArrays(1, &s_Data->QuadVertexArray);
+            GraphicsAPI::DeleteBuffers(1, &s_Data->QuadVertexBuffer);
+            GraphicsAPI::DeleteBuffers(1, &s_Data->StaticQuadVBO);
+            GraphicsAPI::DeleteBuffers(1, &s_Data->QuadIndexBuffer);
+        }
+        s_ContextVAOs.clear();
+        s_MainWindowHandleForRenderer = nullptr;
         s_Data.reset();
     }
 
@@ -355,9 +364,7 @@ namespace Engivix {
         if (s_Data->TextureShader) {
             s_Data->TextureShader->Reload(false);
             s_Data->TextureShader->Bind();
-            std::vector<int> samplers(Renderer2DData::MaxTextureSlots);
-            for (uint32_t i = 0; i < Renderer2DData::MaxTextureSlots; i++)
-                samplers[i] = i;
+            auto samplers = MakeTextureSamplerArray();
             s_Data->TextureShader->SetIntArray("u_Textures", samplers.data(), Renderer2DData::MaxTextureSlots);
         }
     }
@@ -386,9 +393,11 @@ namespace Engivix {
         if (s_Data->QuadIndexCount == 0)
             return;
 
-        uint32_t dataSize = (uint32_t)((uint8_t*)s_Data->QuadVertexBufferPtr - (uint8_t*)s_Data->QuadVertexBufferBase);
+        uint32_t dataSize = static_cast<uint32_t>(
+            reinterpret_cast<uint8_t*>(s_Data->QuadVertexBufferPtr) -
+            reinterpret_cast<uint8_t*>(s_Data->QuadVertexBufferBase.get()));
         GraphicsAPI::BindBuffer(GL_ARRAY_BUFFER, s_Data->QuadVertexBuffer);
-        GraphicsAPI::BufferSubData(GL_ARRAY_BUFFER, 0, dataSize, s_Data->QuadVertexBufferBase);
+        GraphicsAPI::BufferSubData(GL_ARRAY_BUFFER, 0, dataSize, s_Data->QuadVertexBufferBase.get());
 
         for (uint32_t i = 0; i < s_Data->TextureSlotIndex; i++)
         {
@@ -406,7 +415,7 @@ namespace Engivix {
 
         // Reset batch state so next batch has clean slot count and vertex data
         s_Data->QuadIndexCount = 0;
-        s_Data->QuadVertexBufferPtr = s_Data->QuadVertexBufferBase;
+        s_Data->QuadVertexBufferPtr = s_Data->QuadVertexBufferBase.get();
         s_Data->TextureSlotIndex = 1;
         for (uint32_t i = 1; i < s_Data->MaxTextureSlots; i++)
         {
@@ -417,8 +426,9 @@ namespace Engivix {
 
     void Renderer2D::StartBatch()
     {
+        if (!s_Data) return;
         s_Data->QuadIndexCount = 0;
-        s_Data->QuadVertexBufferPtr = s_Data->QuadVertexBufferBase;
+        s_Data->QuadVertexBufferPtr = s_Data->QuadVertexBufferBase.get();
         s_Data->TextureSlotIndex = 1;
         for (uint32_t i = 1; i < s_Data->MaxTextureSlots; i++)
         {
@@ -441,12 +451,18 @@ namespace Engivix {
 
         // 2. Clear current batch state
         s_Data->QuadIndexCount = 0;
-        s_Data->QuadVertexBufferPtr = s_Data->QuadVertexBufferBase;
+        s_Data->QuadVertexBufferPtr = s_Data->QuadVertexBufferBase.get();
         s_Data->TextureSlotIndex = 1;
 
         // 3. Process and batch sorted quads
         for (const auto& call : s_Data->QuadDrawCalls)
         {
+            // Flush BEFORE assigning texture slot so RenderBatch() never invalidates the current quad's slot
+            if (s_Data->QuadIndexCount >= s_Data->MaxIndices)
+            {
+                RenderBatch();
+            }
+
             float textureIndex = 0.0f;
             if (call.Texture)
             {
@@ -493,11 +509,6 @@ namespace Engivix {
                     s_Data->RawTextureSlots[s_Data->TextureSlotIndex] = call.TextureID;
                     s_Data->TextureSlotIndex++;
                 }
-            }
-
-            if (s_Data->QuadIndexCount >= s_Data->MaxIndices)
-            {
-                RenderBatch();
             }
 
             s_Data->QuadVertexBufferPtr->Position = call.Position;
@@ -560,9 +571,7 @@ namespace Engivix {
 
         s_Data->TextureShader->Bind();
 
-        std::vector<int> samplers(Renderer2DData::MaxTextureSlots);
-        for (uint32_t i = 0; i < Renderer2DData::MaxTextureSlots; i++)
-            samplers[i] = i;
+        auto samplers = MakeTextureSamplerArray();
         s_Data->TextureShader->SetIntArray("u_Textures", samplers.data(), Renderer2DData::MaxTextureSlots);
     }
 
@@ -573,6 +582,7 @@ namespace Engivix {
 
     void Renderer2D::DrawQuad(const glm::vec3& position, const glm::vec2& size, const glm::vec4& color)
     {
+        if (!s_Data) return;
         QuadDrawCall call;
         call.Position = position;
         call.Size = size;
@@ -588,6 +598,7 @@ namespace Engivix {
 
     void Renderer2D::DrawQuad(const glm::vec3& position, const glm::vec2& size, const Ref<Texture2D>& texture, const glm::vec4& tintColor)
     {
+        if (!s_Data) return;
         QuadDrawCall call;
         call.Position = position;
         call.Size = size;
@@ -603,6 +614,7 @@ namespace Engivix {
 
     void Renderer2D::DrawUIQuad(const glm::vec3& position, const glm::vec2& size, const glm::vec4& color, const UIQuadParams& params)
     {
+        if (!s_Data) return;
         QuadDrawCall call;
         call.Position = position;
         call.Size = size;
@@ -631,6 +643,7 @@ namespace Engivix {
 
     void Renderer2D::DrawUIQuad(const glm::vec3& position, const glm::vec2& size, const Ref<Texture2D>& texture, const glm::vec4& tintColor, const UIQuadParams& params)
     {
+        if (!s_Data) return;
         QuadDrawCall call;
         call.Position = position;
         call.Size = size;
@@ -659,6 +672,7 @@ namespace Engivix {
 
     void Renderer2D::DrawUIQuad(const glm::vec3& position, const glm::vec2& size, uint32_t textureID, const glm::vec4& tintColor, const UIQuadParams& params)
     {
+        if (!s_Data) return;
         QuadDrawCall call;
         call.Position = position;
         call.Size = size;
@@ -683,11 +697,13 @@ namespace Engivix {
 
     void Renderer2D::ResetStats()
     {
+        if (!s_Data) return;
         memset(&s_Data->Stats, 0, sizeof(Statistics));
     }
 
     Renderer2D::Statistics Renderer2D::GetStats()
     {
+        if (!s_Data) return {};
         return s_Data->Stats;
     }
 

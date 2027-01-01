@@ -7,6 +7,7 @@
 #include "Engivix/Core/BlueprintFiber.h"
 #include "Engivix/Core/BlueprintAsset.h"
 #include "Engivix/Core/AssetManager.h"
+#include "Engivix/Core/DerivedDataCache.h"
 #include "Engivix/Core/GraphSerialization.h"
 #include "Engivix/Gameplay/CharacterMovementComponent.h"
 #include "Engivix/Gameplay/Combat/MeleeWeaponTracerComponent.h"
@@ -101,6 +102,54 @@ TEST(SkeletalAnimationTests, BoneChannelMultiKeyBinarySearchInterpolation) {
 
     glm::vec3 posBeyond = channel.InterpolatePosition(25.0f);
     EXPECT_NEAR(posBeyond.x, 190.0f, 0.001f);
+}
+
+TEST(SkeletalAnimationTests, MixamoPrefixAutoRetargeting) {
+    // Skeleton uses "mixamorig:*" (e.g. Vanguard)
+    auto skeleton = CreateRef<Skeleton>();
+    skeleton->BoneCounter = 2;
+    skeleton->GlobalInverseTransform = glm::mat4(1.0f);
+    skeleton->BoneInfoMap["mixamorig:Hips"] = { 0, glm::mat4(1.0f) };
+    skeleton->BoneInfoMap["mixamorig:Spine"] = { 1, glm::mat4(1.0f) };
+
+    SkeletonNode hips;
+    hips.Name = "mixamorig:Hips";
+    hips.Transformation = glm::mat4(1.0f);
+    SkeletonNode spine;
+    spine.Name = "mixamorig:Spine";
+    spine.Transformation = glm::mat4(1.0f);
+    hips.Children.push_back(spine);
+    skeleton->RootNode = hips;
+
+    // Animation clip uses "mixamorig5:*" (e.g. Footballer) and "Armature|*" (Blender)
+    auto clip = CreateRef<AnimationClip>();
+    clip->Name = "CrossMixamoRetargetTest";
+    clip->Duration = 1.0f;
+    clip->TicksPerSecond = 1.0f;
+
+    BoneChannel hipsCh;
+    hipsCh.Name = "mixamorig5:Hips";
+    hipsCh.Positions.push_back({ glm::vec3(1.0f, 2.0f, 3.0f), 0.0f });
+    hipsCh.Positions.push_back({ glm::vec3(1.0f, 2.0f, 3.0f), 1.0f });
+    clip->Channels[hipsCh.Name] = hipsCh;
+
+    BoneChannel spineCh;
+    spineCh.Name = "Armature|Spine";
+    spineCh.Positions.push_back({ glm::vec3(0.0f, 0.5f, 0.0f), 0.0f });
+    spineCh.Positions.push_back({ glm::vec3(0.0f, 0.5f, 0.0f), 1.0f });
+    clip->Channels[spineCh.Name] = spineCh;
+
+    Animator animator(skeleton);
+    animator.PlayAnimation(clip, true);
+    animator.UpdateAnimation(0.5f);
+
+    glm::mat4 hipsWorld(1.0f), spineWorld(1.0f);
+    ASSERT_TRUE(animator.GetSocketTransform("mixamorig:Hips", hipsWorld));
+    ASSERT_TRUE(animator.GetSocketTransform("mixamorig:Spine", spineWorld));
+    EXPECT_NEAR(hipsWorld[3].x, 1.0f, 0.001f);
+    EXPECT_NEAR(hipsWorld[3].y, 2.0f, 0.001f);
+    EXPECT_NEAR(hipsWorld[3].z, 3.0f, 0.001f);
+    EXPECT_NEAR(spineWorld[3].y, 2.5f, 0.001f);
 }
 
 TEST(SkeletalAnimationTests, SkeletonHierarchyAndSocketTransform) {
@@ -985,11 +1034,12 @@ TEST(SkeletalAnimationTests, ThirdPersonCharacterScript_AnimGraphJumpCycleIntegr
     jsm->landCancelSpeedThreshold = 2.0f;
     graph->addNode(jsm);
 
-    std::string tempGraphPath = "build/test_jump_animgraph.exanim";
+    std::string tempGraphPath = (std::filesystem::temp_directory_path() / "engivix_test_jump_animgraph.exanim").string();
     {
         nlohmann::json j;
         GraphSerialization::SerializeGraph(j, graph.get());
-        std::ofstream out(tempGraphPath);
+        std::ofstream out(tempGraphPath, std::ios::trunc);
+        ASSERT_TRUE(out.is_open());
         out << j.dump(2);
     }
 
@@ -1338,6 +1388,182 @@ end
     scene->OnRuntimeStop();
     std::filesystem::remove(tempLuaPath);
 }
+
+TEST(SkeletalAnimationTests, Inertialization_SingleClipSwitchDecayAndRapidInterrupts) {
+    auto skeleton = CreateRef<Skeleton>();
+    skeleton->RootNode.Name = "Root";
+    skeleton->RootNode.Transformation = glm::mat4(1.0f);
+    SkeletonNode hip;
+    hip.Name = "Hips";
+    hip.Transformation = glm::mat4(1.0f);
+    skeleton->RootNode.Children.push_back(hip);
+    BoneInfo info;
+    info.ID = 0;
+    info.OffsetMatrix = glm::mat4(1.0f);
+    skeleton->BoneInfoMap["Hips"] = info;
+    skeleton->BoneCounter = 1;
+    skeleton->GlobalInverseTransform = glm::mat4(1.0f);
+
+    auto makeSingleBoneClip = [&](const std::string& name, float posX, float rotZDeg, float durationTicks = 30.0f) {
+        auto clip = CreateRef<AnimationClip>();
+        clip->Name = name;
+        clip->TicksPerSecond = 30.0f;
+        clip->Duration = durationTicks;
+        clip->SkeletonRef = skeleton;
+
+        BoneChannel ch;
+        ch.Name = "Hips";
+        ch.Positions.push_back({ glm::vec3(posX, 1.0f, 0.0f), 0.0f });
+        ch.Positions.push_back({ glm::vec3(posX, 1.0f, 0.0f), durationTicks });
+        glm::quat q = glm::angleAxis(glm::radians(rotZDeg), glm::vec3(0.0f, 0.0f, 1.0f));
+        ch.Rotations.push_back({ q, 0.0f });
+        ch.Rotations.push_back({ q, durationTicks });
+        ch.Scales.push_back({ glm::vec3(1.0f), 0.0f });
+        ch.Scales.push_back({ glm::vec3(1.0f), durationTicks });
+        clip->Channels["Hips"] = ch;
+        return clip;
+    };
+
+    auto clipA = makeSingleBoneClip("Attack", 0.0f, 0.0f);
+    auto clipB = makeSingleBoneClip("Dodge",  2.0f, 45.0f);
+    auto clipC = makeSingleBoneClip("Run",   -1.0f, -30.0f);
+
+    Animator animator(skeleton);
+    animator.PlayAnimation(clipA, true);
+    animator.SetInertializationEnabled(true);
+    EXPECT_TRUE(animator.IsInertializationEnabled());
+
+    // Start in Attack pose
+    animator.UpdateAnimation(0.05f);
+    EXPECT_FALSE(animator.IsInertializing());
+
+    // CrossFade Attack -> Dodge: should route through single-clip Inertialization
+    animator.CrossFade(clipB, 0.20f, true);
+    EXPECT_FALSE(animator.IsCrossFading());
+    EXPECT_TRUE(animator.IsInertializing());
+    EXPECT_EQ(animator.GetCurrentAnimation(), clipB);
+    EXPECT_NEAR(animator.GetInertializationWeight(), 1.0f, 1e-4f);
+
+    // Advance halfway (0.10s / 0.20s): quintic weight should be 0.5 and smoothly blended
+    animator.UpdateAnimation(0.10f);
+    EXPECT_TRUE(animator.IsInertializing());
+    EXPECT_NEAR(animator.GetInertializationWeight(), 0.5f, 1e-2f);
+    const auto& matsMid = animator.GetFinalBoneMatrices();
+    ASSERT_FALSE(matsMid.empty());
+    EXPECT_TRUE(std::isfinite(matsMid[0][3][0]));
+    EXPECT_GT(matsMid[0][3][0], 0.2f);
+    EXPECT_LT(matsMid[0][3][0], 1.8f);
+
+    // Rapid mid-blend interrupt Dodge -> Run (no double-blend explosion!)
+    animator.CrossFade(clipC, 0.20f, true);
+    EXPECT_FALSE(animator.IsCrossFading());
+    EXPECT_TRUE(animator.IsInertializing());
+    EXPECT_EQ(animator.GetCurrentAnimation(), clipC);
+
+    // Advance past blend duration -> inertialization completes cleanly at Run pose
+    animator.UpdateAnimation(0.25f);
+    EXPECT_FALSE(animator.IsInertializing());
+    EXPECT_NEAR(animator.GetInertializationWeight(), 0.0f, 1e-5f);
+    const auto& matsEnd = animator.GetFinalBoneMatrices();
+    ASSERT_FALSE(matsEnd.empty());
+    EXPECT_NEAR(matsEnd[0][3][0], -1.0f, 1e-3f);
+}
+
+TEST(SkeletalAnimationTests, AnimationClip_DualFormatCookedBinaryDDCRoundTrip) {
+    // 1. Direct binary round-trip preserves tracks & notifies
+    AnimationClip src;
+    src.Name = "CookedSlash";
+    src.Duration = 22.0f;
+    src.TicksPerSecond = 30.0f;
+    src.AddNotify("Attack_Swing_Start", 0.25f, "sword");
+    src.AddNotify("Footstep_Left", 0.60f, "L");
+    BoneChannel ch;
+    ch.Name = "Hips";
+    ch.Positions.push_back({ glm::vec3(1.0f, 2.0f, 3.0f), 0.0f });
+    ch.Positions.push_back({ glm::vec3(4.0f, 5.0f, 6.0f), 22.0f });
+    ch.Rotations.push_back({ glm::quat(1.0f, 0.0f, 0.0f, 0.0f), 0.0f });
+    ch.Scales.push_back({ glm::vec3(1.0f), 0.0f });
+    src.Channels["Hips"] = ch;
+
+    std::vector<uint8_t> blob;
+    ASSERT_TRUE(src.SerializeCookedBinary(blob));
+    ASSERT_GT(blob.size(), 32u);
+
+    AnimationClip dst;
+    ASSERT_TRUE(dst.DeserializeCookedBinary(blob.data(), blob.size()));
+    EXPECT_EQ(dst.Name, "CookedSlash");
+    EXPECT_FLOAT_EQ(dst.Duration, 22.0f);
+    EXPECT_FLOAT_EQ(dst.TicksPerSecond, 30.0f);
+    ASSERT_EQ(dst.Channels.size(), 1u);
+    ASSERT_TRUE(dst.Channels.count("Hips") == 1u);
+    EXPECT_EQ(dst.Channels["Hips"].Positions.size(), 2u);
+    EXPECT_FLOAT_EQ(dst.Channels["Hips"].Positions[1].Position.x, 4.0f);
+    ASSERT_EQ(dst.Notifies.size(), 2u);
+    EXPECT_EQ(dst.Notifies[0].Name, "Attack_Swing_Start");
+    EXPECT_EQ(dst.Notifies[0].Payload, "sword");
+
+    // 2. Truncated / corrupt blob safely fails
+    EXPECT_FALSE(dst.DeserializeCookedBinary(blob.data(), 10));
+    std::vector<uint8_t> bad = blob;
+    bad[0] = 'X';
+    EXPECT_FALSE(dst.DeserializeCookedBinary(bad.data(), bad.size()));
+
+    // 3. End-to-end JSON .exanim -> DDC miss (cook) -> RAM clear -> DDC hit -> JSON edit invalidates
+    const std::string prevDdc = DerivedDataCache::GetCacheDirectory();
+    const auto tempDir = std::filesystem::temp_directory_path() / "engivix_anim_ddc_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+    DerivedDataCache::SetCacheDirectory((tempDir / "ddc").string());
+    DerivedDataCache::ResetStats();
+
+    const std::string exanimPath = (tempDir / "test_run.exanim").string();
+    auto writeExanimJson = [&](const std::string& clipName, float posX) {
+        nlohmann::json j = {
+            { "name", clipName },
+            { "fps", 30.0f },
+            { "duration", 1.0f },
+            { "tracks", {
+                { "Hips", {
+                    { "positions", { { 0.0f, posX, 1.0f, 0.0f }, { 30.0f, posX, 1.0f, 0.0f } } },
+                    { "rotations", { { 0.0f, 1.0f, 0.0f, 0.0f, 0.0f } } },
+                    { "scales", { { 0.0f, 1.0f, 1.0f, 1.0f } } }
+                }}
+            }}
+        };
+        std::ofstream out(exanimPath);
+        out << j.dump();
+    };
+
+    writeExanimJson("RunV1", 1.5f);
+    AnimationClip::ClearCache();
+    auto first = AnimationClip::LoadFromFile(exanimPath);
+    ASSERT_NE(first, nullptr);
+    EXPECT_EQ(first->Name, "RunV1");
+    EXPECT_FLOAT_EQ(first->Channels["Hips"].Positions[0].Position.x, 1.5f);
+    EXPECT_GE(DerivedDataCache::GetStats().Misses, 1u);
+
+    // Clear RAM cache -> second load MUST hit binary DDC cache!
+    const uint64_t hitsBefore = DerivedDataCache::GetStats().Hits;
+    AnimationClip::ClearCache();
+    auto second = AnimationClip::LoadFromFile(exanimPath);
+    ASSERT_NE(second, nullptr);
+    EXPECT_EQ(second->Name, "RunV1");
+    EXPECT_FLOAT_EQ(second->Channels["Hips"].Positions[0].Position.x, 1.5f);
+    EXPECT_EQ(DerivedDataCache::GetStats().Hits, hitsBefore + 1u);
+
+    // Edit source JSON (as AI or user would) -> content hash changes -> auto re-cooks RunV2!
+    writeExanimJson("RunV2", 9.25f);
+    AnimationClip::ClearCache();
+    auto third = AnimationClip::LoadFromFile(exanimPath);
+    ASSERT_NE(third, nullptr);
+    EXPECT_EQ(third->Name, "RunV2");
+    EXPECT_FLOAT_EQ(third->Channels["Hips"].Positions[0].Position.x, 9.25f);
+
+    DerivedDataCache::SetCacheDirectory(prevDdc);
+    std::filesystem::remove_all(tempDir, ec);
+}
+
 
 
 

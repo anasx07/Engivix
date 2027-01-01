@@ -10,8 +10,10 @@
 #include "Engivix/Renderer/MaterialGraph.h"
 #include "Engivix/Renderer/Shader.h"
 #include "Engivix/Renderer/Renderer3D.h"
+#include <charconv>
 #include <fstream>
 #include <iomanip>
+#include <string_view>
 #include <unordered_set>
 
 namespace Engivix {
@@ -29,7 +31,13 @@ static const char* ParamTypeToString(MaterialParameter::Type t) {
     return "Scalar";
 }
 
-static MaterialParameter::Type ParamTypeFromString(const std::string& s) {
+template<typename EnumT>
+[[nodiscard]] static constexpr EnumT ClampEnum(int raw, EnumT minVal, EnumT maxVal, EnumT fallback) noexcept {
+    if (raw < static_cast<int>(minVal) || raw > static_cast<int>(maxVal)) return fallback;
+    return static_cast<EnumT>(raw);
+}
+
+[[nodiscard]] static constexpr MaterialParameter::Type ParamTypeFromString(std::string_view s) noexcept {
     if (s == "Scalar")  return MaterialParameter::Type::Scalar;
     if (s == "Vector2") return MaterialParameter::Type::Vector2;
     if (s == "Vector3") return MaterialParameter::Type::Vector3;
@@ -41,24 +49,33 @@ static MaterialParameter::Type ParamTypeFromString(const std::string& s) {
 }
 
     void MaterialSerializer::Serialize(const std::string& filePath, const Ref<MaterialAsset>& material, const Engivix::UI::Graph* graph) {
+        if (!material) return;
         nlohmann::json j;
 
         j["Version"] = 1; // Material format version number
         j["CompilerVersion"] = CURRENT_MATERIAL_COMPILER_VERSION;
 
+        AssetMetadata meta;
+        const bool hasMeta = AssetRegistry::GetAssetData(filePath, meta);
         if (material->Handle == 0) {
-            AssetMetadata metadata;
-            if (AssetRegistry::GetAssetData(filePath, metadata) && metadata.Handle != 0) {
-                material->Handle = metadata.Handle;
-            } else {
-                material->Handle = AssetHandle();
-            }
+            material->Handle = (hasMeta && meta.Handle != 0) ? meta.Handle : AssetHandle();
         }
         j["Handle"] = static_cast<uint64_t>(material->Handle);
 
-        AssetMetadata meta;
-        if (AssetRegistry::GetAssetData(filePath, meta) && !meta.ThumbnailPath.empty()) {
-            j["ThumbnailPath"] = meta.ThumbnailPath;
+        if (hasMeta && !meta.ThumbnailPath.empty()) {
+            std::string serializedThumb = meta.ThumbnailPath;
+            const std::string projRoot = VFS::GetActiveProjectRoot();
+            if (!projRoot.empty()) {
+                std::filesystem::path normThumb = std::filesystem::path(serializedThumb).lexically_normal();
+                std::filesystem::path normRoot = std::filesystem::path(projRoot).lexically_normal();
+                if (normThumb.is_absolute()) {
+                    std::filesystem::path rel = normThumb.lexically_relative(normRoot);
+                    if (!rel.empty() && rel.native().find(L"..") != 0) {
+                        serializedThumb = rel.generic_string();
+                    }
+                }
+            }
+            j["ThumbnailPath"] = serializedThumb;
         }
 
         // Parameters are already maintained by the compiler/editor, just serialize them
@@ -178,7 +195,12 @@ static MaterialParameter::Type ParamTypeFromString(const std::string& s) {
                 if (j["Handle"].is_number()) {
                     material->Handle = AssetHandle(j["Handle"].get<uint64_t>());
                 } else if (j["Handle"].is_string()) {
-                    material->Handle = AssetHandle(std::stoull(j["Handle"].get<std::string>()));
+                    const auto s = j["Handle"].get<std::string>();
+                    uint64_t parsed = 0;
+                    const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), parsed);
+                    if (ec == std::errc{} && ptr == s.data() + s.size()) {
+                        material->Handle = AssetHandle(parsed);
+                    }
                 }
             } else {
                 AssetMetadata metadata;
@@ -189,8 +211,9 @@ static MaterialParameter::Type ParamTypeFromString(const std::string& s) {
             material->Data.Parameters.clear();
             AssetManager::ClearDependencies(material->Handle);
 
-            if (j.contains("Parameters")) {
+            if (j.contains("Parameters") && j["Parameters"].is_object()) {
                 for (auto& [name, pj] : j["Parameters"].items()) {
+                    if (!pj.is_object()) continue;
                     auto type = ParamTypeFromString(pj.value("type", "Scalar"));
                     switch (type) {
                         case MaterialParameter::Type::Scalar:
@@ -259,13 +282,13 @@ static MaterialParameter::Type ParamTypeFromString(const std::string& s) {
                 // Backward compat: read legacy field format
                 if (j.contains("AlbedoColor") && j["AlbedoColor"].is_array() && j["AlbedoColor"].size() >= 4) {
                     auto& c = j["AlbedoColor"];
-                    material->SetColor("AlbedoColor", { (float)c[0], (float)c[1], (float)c[2], (float)c[3] });
+                    material->SetColor("AlbedoColor", { c[0].get<float>(), c[1].get<float>(), c[2].get<float>(), c[3].get<float>() });
                 } else {
                     material->SetColor("AlbedoColor", {1.0f, 1.0f, 1.0f, 1.0f});
                 }
                 if (j.contains("EmissiveColor") && j["EmissiveColor"].is_array() && j["EmissiveColor"].size() >= 3) {
                     auto& c = j["EmissiveColor"];
-                    material->SetVector3("EmissiveColor", { (float)c[0], (float)c[1], (float)c[2] });
+                    material->SetVector3("EmissiveColor", { c[0].get<float>(), c[1].get<float>(), c[2].get<float>() });
                 }
                 material->SetScalar("Opacity", j.value("Opacity", 1.0f));
                 material->SetScalar("Metallic", j.value("Metallic", 0.0f));
@@ -346,11 +369,11 @@ static MaterialParameter::Type ParamTypeFromString(const std::string& s) {
             if (material->Data.Parameters.find("Roughness") == material->Data.Parameters.end())
                 material->SetScalar("Roughness", 0.5f);
 
-            if (j.contains("Properties")) {
+            if (j.contains("Properties") && j["Properties"].is_object()) {
                 auto& p = j["Properties"];
-                material->Properties.Domain                   = static_cast<EMaterialDomain>(p.value("Domain", 0));
-                material->Properties.BlendMode                = static_cast<EBlendMode>(p.value("BlendMode", 0));
-                material->Properties.ShadingModel             = static_cast<EShadingModel>(p.value("ShadingModel", 0));
+                material->Properties.Domain                   = ClampEnum(p.value("Domain", 0), EMaterialDomain::Surface, EMaterialDomain::UserInterface, EMaterialDomain::Surface);
+                material->Properties.BlendMode                = ClampEnum(p.value("BlendMode", 0), EBlendMode::Opaque, EBlendMode::Modulate, EBlendMode::Opaque);
+                material->Properties.ShadingModel             = ClampEnum(p.value("ShadingModel", 0), EShadingModel::DefaultLit, EShadingModel::TwoSidedFoliage, EShadingModel::DefaultLit);
                 material->Properties.TwoSided                 = p.value("TwoSided", false);
                 material->Properties.IsThinSurface            = p.value("IsThinSurface", false);
                 material->Properties.UseMaterialAttributes     = p.value("UseMaterialAttributes", false);

@@ -20,7 +20,7 @@
 #include "Editor/AssetImportWizard.h"
 #include "Editor/NativeDialogs.h"
 #include "Engivix/Application.h"
-#include "Engivix/Core/AutoSaveManager.h"
+#include "Engivix/EditorSupport/AutoSaveManager.h"
 #include "Engivix/Core/CommandHistory.h"
 #include "EngivixUI/Runtime/Widgets/Menu/SMenuBar.h"
 #include "EngivixUI/Runtime/Widgets/Menu/SMenu.h"
@@ -114,6 +114,46 @@ namespace Engivix {
             .Menu("Edit", [editor, projectPath](FMenuBuilder& menu) {
                 menu.Item("Undo", [editor](){ CommandHistory::Undo(); DetailsPanel::Refresh(editor); }, "rotate-ccw", "Ctrl+Z")
                     .Item("Redo", [editor](){ CommandHistory::Redo(); DetailsPanel::Refresh(editor); }, "rotate-cw", "Ctrl+Y")
+                    .Submenu("Undo History", [editor](FMenuBuilder& histMenu) {
+                        const auto& undoStack = CommandHistory::GetUndoStack();
+                        const auto& redoStack = CommandHistory::GetRedoStack();
+                        if (undoStack.empty() && redoStack.empty()) {
+                            histMenu.Item("(Empty)", []() {}, "clock");
+                            return;
+                        }
+                        if (!undoStack.empty()) {
+                            const size_t maxUndo = std::min<size_t>(undoStack.size(), 12);
+                            for (size_t i = 0; i < maxUndo; ++i) {
+                                const size_t idx = undoStack.size() - 1 - i;
+                                std::string desc = undoStack[idx] ? undoStack[idx]->GetDescription() : "";
+                                if (desc.empty()) desc = "Action #" + std::to_string(idx + 1);
+                                const size_t steps = i + 1;
+                                histMenu.Item("Undo: " + desc, [editor, steps]() {
+                                    for (size_t s = 0; s < steps; ++s) CommandHistory::Undo();
+                                    DetailsPanel::Refresh(editor);
+                                }, "rotate-ccw");
+                            }
+                        }
+                        if (!redoStack.empty()) {
+                            histMenu.Separator();
+                            const size_t maxRedo = std::min<size_t>(redoStack.size(), 8);
+                            for (size_t i = 0; i < maxRedo; ++i) {
+                                const size_t idx = redoStack.size() - 1 - i;
+                                std::string desc = redoStack[idx] ? redoStack[idx]->GetDescription() : "";
+                                if (desc.empty()) desc = "Action #" + std::to_string(idx + 1);
+                                const size_t steps = i + 1;
+                                histMenu.Item("Redo: " + desc, [editor, steps]() {
+                                    for (size_t s = 0; s < steps; ++s) CommandHistory::Redo();
+                                    DetailsPanel::Refresh(editor);
+                                }, "rotate-cw");
+                            }
+                        }
+                        histMenu.Separator()
+                            .Item("Clear History", [editor]() {
+                                CommandHistory::Clear();
+                                if (editor) editor->ShowNotification("Undo/Redo history cleared.", 0);
+                            }, "trash-2");
+                    }, "clock")
                     .Separator()
                     .Item("Project Settings...", [editor](){ ProjectSettingsPanel::Show(editor); }, "settings")
                     .Item("Input Settings...", [editor, projectPath](){

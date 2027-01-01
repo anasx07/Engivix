@@ -819,15 +819,12 @@ namespace Engivix::UI {
             cl->writeBuffer(m_ViewProjectionCB.Get(), &cbData, sizeof(cbData));
         }
 
-        // Collect instance data
+        // Collect instance data (reuse member buffer to avoid per-frame heap allocation)
         m_InstanceData.clear();
-        struct BatchDispatchInfo {
-            nvrhi::ITexture* Texture = nullptr;
-            uint32_t InstanceStart = 0;
-            uint32_t InstanceCount = 0;
-        };
-        std::vector<BatchDispatchInfo> dispatchList;
-        dispatchList.reserve(batches.size());
+        m_DispatchList.clear();
+        if (m_DispatchList.capacity() < batches.size()) {
+            m_DispatchList.reserve(batches.size());
+        }
 
         for (const auto& batch : batches) {
             uint32_t startIdx = static_cast<uint32_t>(m_InstanceData.size());
@@ -878,7 +875,14 @@ namespace Engivix::UI {
 
             uint32_t count = static_cast<uint32_t>(m_InstanceData.size()) - startIdx;
             if (count > 0) {
-                dispatchList.push_back({ tex, startIdx, count });
+                // Coalesce consecutive dispatches sharing the same bound texture:
+                // ClipRect, ClipCornerRadii, EffectType, and UVRect are all per-instance attributes.
+                if (!m_DispatchList.empty() && m_DispatchList.back().Texture == tex &&
+                    m_DispatchList.back().InstanceStart + m_DispatchList.back().InstanceCount == startIdx) {
+                    m_DispatchList.back().InstanceCount += count;
+                } else {
+                    m_DispatchList.push_back({ tex, startIdx, count });
+                }
             }
         }
 
@@ -887,26 +891,31 @@ namespace Engivix::UI {
         // Write instance data to GPU
         cl->writeBuffer(m_InstanceBuffer.Get(), m_InstanceData.data(), m_InstanceData.size() * sizeof(NVRHIUIQuadInstance));
 
+        // Build invariant graphics state once outside the per-batch loop
+        nvrhi::GraphicsState baseState;
+        baseState.setPipeline(m_Pipeline.Get());
+        baseState.setFramebuffer(targetFB);
+        baseState.addVertexBuffer(nvrhi::VertexBufferBinding().setBuffer(m_StaticQuadVB.Get()).setSlot(0).setOffset(0));
+        baseState.addVertexBuffer(nvrhi::VertexBufferBinding().setBuffer(m_InstanceBuffer.Get()).setSlot(1).setOffset(0));
+        baseState.setIndexBuffer(nvrhi::IndexBufferBinding().setBuffer(m_StaticQuadIB.Get()).setFormat(nvrhi::Format::R16_UINT).setOffset(0));
+        baseState.viewport.addViewportAndScissorRect(nvrhi::Viewport(0.0f, vpW, 0.0f, vpH, 0.0f, 1.0f));
+
+        nvrhi::DrawArguments args;
+        args.vertexCount = 6;
+        args.startIndexLocation = 0;
+        args.startVertexLocation = 0;
+        args.startInstanceLocation = 0;
+
         // Submit draw calls
-        for (const auto& disp : dispatchList) {
+        for (const auto& disp : m_DispatchList) {
             nvrhi::IBindingSet* bs = GetOrCreateBindingSet(disp.Texture);
             if (!bs) continue;
 
-            nvrhi::GraphicsState state;
-            state.setPipeline(m_Pipeline.Get());
-            state.setFramebuffer(targetFB);
-            state.addVertexBuffer(nvrhi::VertexBufferBinding().setBuffer(m_StaticQuadVB.Get()).setSlot(0).setOffset(0));
-            state.addVertexBuffer(nvrhi::VertexBufferBinding().setBuffer(m_InstanceBuffer.Get()).setSlot(1).setOffset(disp.InstanceStart * sizeof(NVRHIUIQuadInstance)));
-            state.setIndexBuffer(nvrhi::IndexBufferBinding().setBuffer(m_StaticQuadIB.Get()).setFormat(nvrhi::Format::R16_UINT).setOffset(0));
+            nvrhi::GraphicsState state = baseState;
+            state.vertexBuffers[1].offset = disp.InstanceStart * sizeof(NVRHIUIQuadInstance);
             state.addBindingSet(bs);
-            state.viewport.addViewportAndScissorRect(nvrhi::Viewport(0.0f, vpW, 0.0f, vpH, 0.0f, 1.0f));
 
-            nvrhi::DrawArguments args;
-            args.vertexCount = 6;
             args.instanceCount = disp.InstanceCount;
-            args.startIndexLocation = 0;
-            args.startVertexLocation = 0;
-            args.startInstanceLocation = 0;
 
             cl->setGraphicsState(state);
             cl->drawIndexed(args);

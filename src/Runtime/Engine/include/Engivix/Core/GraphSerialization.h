@@ -17,15 +17,37 @@ namespace Engivix {
 namespace GraphSerialization {
 
     inline void WriteJSON(const std::string& path, const nlohmann::json& j) {
-        std::ofstream out(path);
-        out << std::setw(4) << j << std::endl;
+        std::string resolved = path;
+        if (!VFS::Resolve(path).empty() && path.find(':') == std::string::npos) {
+            resolved = VFS::Resolve(path);
+        }
+        std::ofstream out(resolved);
+        if (out.is_open()) {
+            out << std::setw(4) << j << std::endl;
+        }
     }
 
     inline bool ReadJSON(const std::string& path, nlohmann::json& out) {
         std::ifstream in(path);
         if (in.is_open()) {
-            in >> out;
-            return true;
+            try {
+                in >> out;
+                return true;
+            } catch (...) {
+                return false;
+            }
+        }
+        const std::string resolved = VFS::Resolve(path);
+        if (!resolved.empty() && resolved != path) {
+            std::ifstream rin(resolved);
+            if (rin.is_open()) {
+                try {
+                    rin >> out;
+                    return true;
+                } catch (...) {
+                    return false;
+                }
+            }
         }
         if (VFS::Exists(path)) {
             std::vector<uint8_t> bytes = VFS::ReadFile(path);

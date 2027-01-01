@@ -39,12 +39,14 @@ namespace Engivix {
         HitResult Raycast(const glm::vec3& origin, const glm::vec3& direction, float distance);
         HitResult RaycastIgnoring(const glm::vec3& origin, const glm::vec3& direction, float distance, uint32_t ignoreEntityID);
         HitResult SphereCast(const glm::vec3& origin, const glm::vec3& direction, float radius, float distance);
+        HitResult SphereCastIgnoring(const glm::vec3& origin, const glm::vec3& direction, float radius, float distance, uint32_t ignoreEntityID);
 
         // ────── Rigidbody ──────
 
         void DestroyBody(uint32_t entityID);
         void AddLinearImpulse(uint32_t entityID, const glm::vec3& impulse);
         void AddForce(uint32_t entityID, const glm::vec3& force);
+        void AddForceAtPosition(uint32_t entityID, const glm::vec3& force, const glm::vec3& worldPosition);
         void AddTorque(uint32_t entityID, const glm::vec3& torque);
         void AddAngularImpulse(uint32_t entityID, const glm::vec3& angularImpulse);
         void SetLinearVelocity(uint32_t entityID, const glm::vec3& velocity);
@@ -54,6 +56,7 @@ namespace Engivix {
         void SetUseCCD(uint32_t entityID, bool useCCD);
         bool IsUsingCCD(uint32_t entityID);
         void Teleport(uint32_t entityID, const glm::vec3& position, bool resetVelocity = false);
+        void TeleportTransform(uint32_t entityID, const glm::vec3& position, const glm::vec3& eulerRotation, bool resetVelocity = true);
         void SetFriction(uint32_t entityID, float friction);
         float GetFriction(uint32_t entityID);
         void SetRestitution(uint32_t entityID, float restitution);

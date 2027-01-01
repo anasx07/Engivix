@@ -1,5 +1,8 @@
 #include "LevelViewportClient.h"
 #include "SViewportWidget.h"
+#include "../Panels/DetailsPanel/DetailsPanel.h"
+#include "../Panels/DetailsPanel/DetailCustomizations.h"
+#include "Editor/ActorSpawner.h"
 #include "Engivix/Application.h"
 #include "EditorApp.h"
 #include "Engivix/Scene/Scene.h"
@@ -14,7 +17,7 @@
 #include "Engivix/Core/KeyCodes.h"
 #include "Engivix/Renderer/Mesh.h"
 #include "Engivix/Renderer/Renderer3D.h"
-#include "Engivix/Core/SmartAssetPipeline.h"
+#include "Engivix/EditorSupport/SmartAssetPipeline.h"
 #include "Engivix/Core/EnvironmentAtmosphereManager.h"
 #include "Engivix/Core/GameplayPhysicsAutomations.h"
 #include "Engivix/Navigation/NavMeshManager.h"
@@ -178,9 +181,10 @@ namespace Engivix {
         float width = m_ViewportRect.z;
         float height = m_ViewportRect.w;
         float aspect = (width > 0.0f && height > 0.0f) ? (width / height) : 1.778f;
-        float orthoH = distance * 2.0f;
+        float orthoH = std::clamp(distance * 0.9f, 12.0f, 220.0f);
         float orthoW = orthoH * aspect;
-        return glm::ortho(-orthoW * 0.5f, orthoW * 0.5f, -orthoH * 0.5f, orthoH * 0.5f, -1000.0f, 1000.0f);
+        // Use [0, 1] clip-space depth (matches NVRHI D3D12/Vulkan NDC instead of OpenGL [-1, 1])
+        return glm::orthoRH_ZO(-orthoW * 0.5f, orthoW * 0.5f, -orthoH * 0.5f, orthoH * 0.5f, -500.0f, 500.0f);
     }
 
     glm::mat4 LevelViewportClient::GetViewProjection() const {
@@ -196,6 +200,7 @@ namespace Engivix {
     }
 
     void LevelViewportClient::OnViewportResized(uint32_t width, uint32_t height) {
+        if (width == 0 || height == 0 || !Application::HasInstance()) return;
         if (auto scene = Application::Get().GetActiveScene()) {
             scene->OnViewportResize(width, height);
         }
@@ -472,7 +477,10 @@ namespace Engivix {
                 !registry.all_of<Engivix::BoxColliderComponent>(other) &&
                 !registry.all_of<Engivix::SphereColliderComponent>(other) &&
                 !registry.all_of<Engivix::CapsuleColliderComponent>(other) &&
-                !registry.all_of<Engivix::CameraComponent>(other)) {
+                !registry.all_of<Engivix::CameraComponent>(other) &&
+                !registry.all_of<Engivix::PlayerStartComponent>(other) &&
+                !registry.all_of<Engivix::ParticleEmitterComponent>(other) &&
+                !registry.all_of<Engivix::PointLightComponent>(other)) {
                 continue;
             }
 
@@ -487,6 +495,78 @@ namespace Engivix {
             glm::vec3 locMin, locMax;
             float radius;
             CalculateEntityBounds(scene, other, locMin, locMax, radius);
+
+            if (registry.all_of<Engivix::PlayerStartComponent>(other) && !registry.all_of<Engivix::MeshRendererComponent>(other)) {
+                const auto& ps = registry.get<Engivix::PlayerStartComponent>(other);
+                const float pickRadius = std::max(0.65f, ps.SpawnRadius);
+                const glm::vec3 proxyCenter = glm::vec3(0.0f, 0.85f, 0.0f);
+                const glm::vec3 oc = localRayOrigin - proxyCenter;
+                const float b = glm::dot(oc, localRayDir);
+                const float c = glm::dot(oc, oc) - pickRadius * pickRadius;
+                const float disc = b * b - c;
+                if (disc >= 0.0f) {
+                    const float sqrtDisc = std::sqrt(disc);
+                    float t = -b - sqrtDisc;
+                    if (t < 0.001f) t = -b + sqrtDisc;
+                    if (t > 0.001f) {
+                        const glm::vec3 localHit = localRayOrigin + localRayDir * t;
+                        const glm::vec3 worldHit = glm::vec3(worldTr * glm::vec4(localHit, 1.0f));
+                        const float dist = glm::distance(rayOrigin, worldHit);
+                        if (dist < result.Distance) {
+                            result.Hit = true;
+                            result.Distance = dist;
+                            result.Point = worldHit;
+                            result.Normal = glm::normalize(worldHit - glm::vec3(worldTr * glm::vec4(proxyCenter, 1.0f)));
+                            result.Entity = other;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if (registry.all_of<Engivix::ParticleEmitterComponent>(other) && !registry.all_of<Engivix::MeshRendererComponent>(other)) {
+                const auto& pe = registry.get<Engivix::ParticleEmitterComponent>(other);
+                glm::vec3 boxMin, boxMax;
+                if (pe.Type == Engivix::GPUParticleType::Fire || pe.Type == Engivix::GPUParticleType::Smoke) {
+                    const float halfW = std::clamp(pe.Size * 2.2f, 0.45f, 1.25f);
+                    const float plumeH = std::clamp(pe.InitialSpeed * pe.Lifetime * 0.9f, 0.9f, 2.8f);
+                    boxMin = glm::vec3(-halfW, -0.15f, -halfW);
+                    boxMax = glm::vec3( halfW, plumeH,  halfW);
+                } else {
+                    const float r = std::clamp(pe.Size * 2.5f, 0.50f, 1.20f);
+                    boxMin = glm::vec3(-r, -r, -r);
+                    boxMax = glm::vec3( r,  r,  r);
+                }
+                float tMin = 0.0f, tMax = 1e9f;
+                bool hitBox = true;
+                for (int axis = 0; axis < 3; ++axis) {
+                    if (std::abs(localRayDir[axis]) < 1e-6f) {
+                        if (localRayOrigin[axis] < boxMin[axis] || localRayOrigin[axis] > boxMax[axis]) { hitBox = false; break; }
+                    } else {
+                        float invD = 1.0f / localRayDir[axis];
+                        float t0 = (boxMin[axis] - localRayOrigin[axis]) * invD;
+                        float t1 = (boxMax[axis] - localRayOrigin[axis]) * invD;
+                        if (t0 > t1) std::swap(t0, t1);
+                        tMin = std::max(tMin, t0);
+                        tMax = std::min(tMax, t1);
+                        if (tMin > tMax) { hitBox = false; break; }
+                    }
+                }
+                if (hitBox && tMax > 0.001f) {
+                    const float t = (tMin > 0.001f) ? tMin : tMax;
+                    const glm::vec3 localHit = localRayOrigin + localRayDir * t;
+                    const glm::vec3 worldHit = glm::vec3(worldTr * glm::vec4(localHit, 1.0f));
+                    const float dist = glm::distance(rayOrigin, worldHit);
+                    if (dist < result.Distance) {
+                        result.Hit = true;
+                        result.Distance = dist;
+                        result.Point = worldHit;
+                        result.Normal = glm::vec3(0.0f, 1.0f, 0.0f);
+                        result.Entity = other;
+                    }
+                }
+                continue;
+            }
 
             if (registry.all_of<Engivix::CameraComponent>(other) && !registry.all_of<Engivix::MeshRendererComponent>(other)) {
                 glm::vec3 oc = localRayOrigin;
@@ -1412,165 +1492,18 @@ namespace Engivix {
             surfaceNormal = glm::vec3(0.0f, 1.0f, 0.0f);
         }
 
-        // Branch for non-mesh actor types (Volumes, Lights, Cameras, Audio, Empty)
-        if (shapeType == "PostProcessVolume") {
-            auto entity = scene->CreateEntity("PostProcess Volume");
-            auto& transform = entity.GetComponent<Engivix::TransformComponent>();
-            transform.Translation = spawnPos;
-            auto& pp = entity.AddComponent<Engivix::PostProcessVolumeComponent>();
-            pp.Unbound = true;
+        ActorSpawnOptions spawnOpts;
+        spawnOpts.AlignToSurface = is3D;
+        spawnOpts.SurfaceNormal = surfaceNormal;
+        spawnOpts.ApplyDropOffsets = is3D;
+        entt::entity spawned = ActorSpawner::SpawnAt(scene, shapeType, spawnPos, spawnOpts);
+        if (spawned != entt::null) {
             if (m_selectionState) {
-                m_selectionState->SetSelection((entt::entity)entity);
+                m_selectionState->SetSelection(spawned);
             }
-            CommandHistory::ExecuteCommand(std::make_shared<EntityCreateCommand>(scene, entity.GetHandle()));
-            Engivix::UI::UILogger::info("Created 'PostProcess Volume' at ({}, {}, {})", spawnPos.x, spawnPos.y, spawnPos.z);
-            return;
-        } else if (shapeType == "SkyAtmosphere" || shapeType == "SkySphere") {
-            auto entity = scene->CreateEntity("Sky Atmosphere");
-            auto& transform = entity.GetComponent<Engivix::TransformComponent>();
-            transform.Translation = spawnPos;
-            entity.AddComponent<Engivix::SkySphereComponent>();
-            if (m_selectionState) {
-                m_selectionState->SetSelection((entt::entity)entity);
-            }
-            CommandHistory::ExecuteCommand(std::make_shared<EntityCreateCommand>(scene, entity.GetHandle()));
-            Engivix::UI::UILogger::info("Created 'Sky Atmosphere' at ({}, {}, {})", spawnPos.x, spawnPos.y, spawnPos.z);
-            return;
-        } else if (shapeType == "DirectionalLight") {
-            auto entity = scene->CreateEntity("Directional Light");
-            auto& transform = entity.GetComponent<Engivix::TransformComponent>();
-            transform.Translation = spawnPos + glm::vec3(0.0f, 5.0f, 0.0f);
-            transform.Rotation = { glm::radians(-45.0f), glm::radians(45.0f), 0.0f };
-            entity.AddComponent<Engivix::DirectionalLightComponent>();
-            if (m_selectionState) {
-                m_selectionState->SetSelection((entt::entity)entity);
-            }
-            CommandHistory::ExecuteCommand(std::make_shared<EntityCreateCommand>(scene, entity.GetHandle()));
-            Engivix::UI::UILogger::info("Created 'Directional Light' at ({}, {}, {})", spawnPos.x, spawnPos.y, spawnPos.z);
-            return;
-        } else if (shapeType == "PointLight") {
-            auto entity = scene->CreateEntity("Point Light");
-            auto& transform = entity.GetComponent<Engivix::TransformComponent>();
-            transform.Translation = spawnPos + glm::vec3(0.0f, 1.0f, 0.0f);
-            entity.AddComponent<Engivix::PointLightComponent>();
-            if (m_selectionState) {
-                m_selectionState->SetSelection((entt::entity)entity);
-            }
-            CommandHistory::ExecuteCommand(std::make_shared<EntityCreateCommand>(scene, entity.GetHandle()));
-            Engivix::UI::UILogger::info("Created 'Point Light' at ({}, {}, {})", spawnPos.x, spawnPos.y, spawnPos.z);
-            return;
-        } else if (shapeType == "Camera") {
-            auto entity = scene->CreateEntity("Camera");
-            auto& transform = entity.GetComponent<Engivix::TransformComponent>();
-            transform.Translation = spawnPos + glm::vec3(0.0f, 1.5f, 0.0f);
-            entity.AddComponent<Engivix::CameraComponent>();
-            if (m_selectionState) {
-                m_selectionState->SetSelection((entt::entity)entity);
-            }
-            CommandHistory::ExecuteCommand(std::make_shared<EntityCreateCommand>(scene, entity.GetHandle()));
-            Engivix::UI::UILogger::info("Created 'Camera' at ({}, {}, {})", spawnPos.x, spawnPos.y, spawnPos.z);
-            return;
-        } else if (shapeType == "ReflectionProbe") {
-            auto entity = scene->CreateEntity("Reflection Probe");
-            auto& transform = entity.GetComponent<Engivix::TransformComponent>();
-            transform.Translation = spawnPos + glm::vec3(0.0f, 1.0f, 0.0f);
-            entity.AddComponent<Engivix::ReflectionProbeComponent>();
-            if (m_selectionState) {
-                m_selectionState->SetSelection((entt::entity)entity);
-            }
-            CommandHistory::ExecuteCommand(std::make_shared<EntityCreateCommand>(scene, entity.GetHandle()));
-            Engivix::UI::UILogger::info("Created 'Reflection Probe' at ({}, {}, {})", spawnPos.x, spawnPos.y, spawnPos.z);
-            return;
-        } else if (shapeType == "AudioSource") {
-            auto entity = scene->CreateEntity("Audio Source");
-            auto& transform = entity.GetComponent<Engivix::TransformComponent>();
-            transform.Translation = spawnPos + glm::vec3(0.0f, 1.0f, 0.0f);
-            entity.AddComponent<Engivix::AudioSourceComponent>();
-            if (m_selectionState) {
-                m_selectionState->SetSelection((entt::entity)entity);
-            }
-            CommandHistory::ExecuteCommand(std::make_shared<EntityCreateCommand>(scene, entity.GetHandle()));
-            Engivix::UI::UILogger::info("Created 'Audio Source' at ({}, {}, {})", spawnPos.x, spawnPos.y, spawnPos.z);
-            return;
-        } else if (shapeType == "EmptyActor" || shapeType == "EmptyEntity") {
-            auto entity = scene->CreateEntity("Empty Actor");
-            auto& transform = entity.GetComponent<Engivix::TransformComponent>();
-            transform.Translation = spawnPos;
-            if (m_selectionState) {
-                m_selectionState->SetSelection((entt::entity)entity);
-            }
-            CommandHistory::ExecuteCommand(std::make_shared<EntityCreateCommand>(scene, entity.GetHandle()));
-            Engivix::UI::UILogger::info("Created 'Empty Actor' at ({}, {}, {})", spawnPos.x, spawnPos.y, spawnPos.z);
-            return;
+            CommandHistory::ExecuteCommand(std::make_shared<EntityCreateCommand>(scene, spawned));
+            Engivix::UI::UILogger::info("Dropped '{}' at ({}, {}, {})", shapeType, spawnPos.x, spawnPos.y, spawnPos.z);
         }
-
-        struct Config { std::string name; float r, g, b, a, width, height; };
-        Config config;
-
-        if (shapeType == "Cube") {
-            config = { "Cube", 0.7f, 0.7f, 0.7f, 1.0f, 1.0f, 1.0f };
-        } else if (shapeType == "Sphere") {
-            config = { "Sphere", 0.9f, 0.3f, 0.3f, 1.0f, 1.0f, 1.0f };
-        } else if (shapeType == "Cylinder") {
-            config = { "Cylinder", 0.3f, 0.9f, 0.3f, 1.0f, 1.0f, 1.5f };
-        } else if (shapeType == "Plane") {
-            config = { "Plane", 0.5f, 0.5f, 0.5f, 1.0f, 5.0f, 5.0f };
-        } else if (shapeType == "Torus") {
-            config = { "Torus", 0.85f, 0.25f, 0.45f, 1.0f, 1.2f, 1.2f };
-        } else {
-            config = { shapeType, 0.6f, 0.6f, 0.6f, 1.0f, 1.0f, 1.0f };
-        }
-
-        glm::quat alignQuat = ComputeSurfaceAlignment(surfaceNormal);
-        float bottomOffset = config.height * 0.5f;
-        if (shapeType == "Plane") bottomOffset = 0.02f;
-
-        auto entity = scene->CreateEntity(config.name);
-        auto& transform = entity.GetComponent<Engivix::TransformComponent>();
-        if (is3D) {
-            transform.Translation = spawnPos + surfaceNormal * bottomOffset;
-            transform.SetRotation(alignQuat);
-        } else {
-            transform.Translation = spawnPos;
-        }
-        transform.Scale.x = config.width;
-        transform.Scale.y = config.height;
-        if (is3D) transform.Scale.z = config.width;
-
-        auto& mrc = entity.AddComponent<Engivix::MeshRendererComponent>();
-        mrc.MeshData = Engivix::AssetManager::ImportAsset("EngineContent/models/" + config.name + ".glb");
-        mrc.Material = Engivix::AssetManager::ImportAsset("EngineContent/materials/Default.exmat");
-
-        Ref<Mesh> primMesh = nullptr;
-        if (config.name == "Cube") {
-            primMesh = Engivix::Renderer3D::GetCubeMesh();
-        } else if (config.name == "Sphere") {
-            primMesh = Engivix::Renderer3D::GetSphereMesh();
-        } else if (config.name == "Cylinder") {
-            primMesh = Engivix::Renderer3D::GetCylinderMesh();
-        } else if (config.name == "Torus") {
-            primMesh = Engivix::Renderer3D::GetTorusMesh();
-        } else if (config.name == "Cone") {
-            primMesh = Engivix::Renderer3D::GetConeMesh();
-        } else if (config.name == "Capsule") {
-            primMesh = Engivix::Renderer3D::GetCylinderMesh();
-        }
-
-        if (primMesh) {
-            mrc.MeshCached = primMesh;
-            mrc.CachedMeshHandle = mrc.MeshData;
-            mrc.MeshCachedLoaded = true;
-            if (mrc.MeshData != 0) {
-                Engivix::AssetManager::AddAssetToCache(mrc.MeshData, primMesh);
-            }
-        }
-
-        Engivix::UI::UILogger::info("Created '{}' primitive at ({}, {}, {})", config.name, spawnPos.x, spawnPos.y, spawnPos.z);
-
-        if (m_selectionState) {
-            m_selectionState->SetSelection((entt::entity)entity);
-        }
-        CommandHistory::ExecuteCommand(std::make_shared<EntityCreateCommand>(scene, entity.GetHandle()));
     }
 
     Engivix::UI::FReply LevelViewportClient::OnKeyDown(const Engivix::UI::Geometry& myGeometry, const Engivix::UI::FKeyEvent& keyEvent) {
@@ -1743,6 +1676,45 @@ namespace Engivix {
             if (!mouseEvent.hasCtrl() && !mouseEvent.hasShift()) {
                 if (m_selectionState && m_selectionState->GetPrimary() != entt::null) {
                     auto scene = Engivix::Application::Get().GetActiveScene();
+                    const entt::entity prim = m_selectionState->GetPrimary();
+                    // Interactive 3D RoadSplineComponent control-point picking & drag
+                    if (scene && scene->GetRegistry().valid(prim) &&
+                        scene->GetRegistry().all_of<Engivix::TransformComponent, Engivix::RoadSplineComponent>(prim) &&
+                        m_ViewportRect.z > 1.0f && m_ViewportRect.w > 1.0f) {
+                        const auto& rs = scene->GetRegistry().get<Engivix::RoadSplineComponent>(prim);
+                        const glm::mat4 worldMat = scene->GetWorldTransform(prim);
+                        const glm::mat4 vp = GetViewProjection();
+                        int bestPt = -1;
+                        float bestDistPx = 18.0f;
+                        for (size_t i = 0; i < rs.ControlPoints.size(); ++i) {
+                            const glm::vec3 wp = glm::vec3(worldMat * glm::vec4(rs.ControlPoints[i], 1.0f)) + glm::vec3(0.0f, 0.35f, 0.0f);
+                            const glm::vec4 clip = vp * glm::vec4(wp, 1.0f);
+                            if (clip.w <= 0.001f) continue;
+                            const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+                            if (ndc.z < -1.0f || ndc.z > 1.0f) continue;
+                            const float sx = m_ViewportRect.x + (ndc.x * 0.5f + 0.5f) * m_ViewportRect.z;
+                            const float sy = m_ViewportRect.y + (0.5f - ndc.y * 0.5f) * m_ViewportRect.w;
+                            const float d = glm::distance(mouseEvent.position, glm::vec2(sx, sy));
+                            if (d < bestDistPx) {
+                                bestDistPx = d;
+                                bestPt = static_cast<int>(i);
+                            }
+                        }
+                        if (bestPt >= 0) {
+                            m_isDraggingSplinePoint = true;
+                            m_draggedSplineEntity = prim;
+                            m_draggedSplinePointIndex = bestPt;
+                            m_initialSplineComponent = rs;
+                            m_lastMousePos = mouseEvent.position;
+                            const glm::vec3 wp = glm::vec3(worldMat * glm::vec4(rs.ControlPoints[bestPt], 1.0f));
+                            m_splineDragPlaneY = wp.y;
+                            RoadSplineCustomization::s_SelectedSplineEntity = prim;
+                            RoadSplineCustomization::s_SelectedPointIndex = bestPt;
+                            DetailsPanel::Refresh(&app.GetEditorUI());
+                            return Engivix::UI::FReply::Handled().capture().setFocus();
+                        }
+                    }
+
                     if (scene && scene->GetRegistry().valid(m_selectionState->GetPrimary())) {
                         if (hitTestGizmo(mouseEvent.position)) {
                             bool isAlt = mouseEvent.hasAlt() || Engivix::Input::IsKeyPressed(Engivix::KeyCode::LeftAlt) || Engivix::Input::IsKeyPressed(Engivix::KeyCode::RightAlt);
@@ -1804,6 +1776,24 @@ namespace Engivix {
             if (m_isRotatingSun) {
                 RotateSunEnd();
                 return Engivix::UI::FReply::Handled();
+            }
+
+            if (m_isDraggingSplinePoint) {
+                auto scene = Engivix::Application::Get().GetActiveScene();
+                if (scene && scene->GetRegistry().valid(m_draggedSplineEntity) &&
+                    scene->GetRegistry().all_of<Engivix::RoadSplineComponent>(m_draggedSplineEntity)) {
+                    auto finalSpline = scene->GetRegistry().get<Engivix::RoadSplineComponent>(m_draggedSplineEntity);
+                    scene->GetRegistry().replace<Engivix::RoadSplineComponent>(m_draggedSplineEntity, m_initialSplineComponent);
+                    Engivix::CommandHistory::ExecuteCommand(
+                        std::make_shared<Engivix::ComponentReplaceCommand<Engivix::RoadSplineComponent>>(scene, m_draggedSplineEntity, finalSpline)
+                    );
+                }
+                m_isDraggingSplinePoint = false;
+                m_draggedSplineEntity = entt::null;
+                m_draggedSplinePointIndex = -1;
+                auto& app = static_cast<EditorApp&>(Application::Get());
+                DetailsPanel::Refresh(&app.GetEditorUI());
+                return Engivix::UI::FReply::Handled().release();
             }
 
             if (m_isPaintingFoliage) {
@@ -1911,6 +1901,47 @@ namespace Engivix {
             }
         }
 
+        if (m_isDraggingSplinePoint && m_ViewportRect.z > 1.0f && m_ViewportRect.w > 1.0f) {
+            auto scene = Engivix::Application::Get().GetActiveScene();
+            if (scene && scene->GetRegistry().valid(m_draggedSplineEntity) &&
+                scene->GetRegistry().all_of<Engivix::TransformComponent, Engivix::RoadSplineComponent>(m_draggedSplineEntity)) {
+                auto& rs = scene->GetRegistry().get<Engivix::RoadSplineComponent>(m_draggedSplineEntity);
+                if (m_draggedSplinePointIndex >= 0 && m_draggedSplinePointIndex < static_cast<int>(rs.ControlPoints.size())) {
+                    const glm::mat4 worldMat = scene->GetWorldTransform(m_draggedSplineEntity);
+                    const glm::mat4 invWorld = glm::inverse(worldMat);
+                    if (Engivix::Input::IsKeyPressed(Engivix::KeyCode::LeftShift) || Engivix::Input::IsKeyPressed(Engivix::KeyCode::RightShift)) {
+                        const float dy = -(mouseEvent.position.y - m_lastMousePos.y) * 0.08f;
+                        rs.ControlPoints[m_draggedSplinePointIndex].y += dy;
+                        m_splineDragPlaneY += dy;
+                    } else {
+                        const float relX = mouseEvent.position.x - m_ViewportRect.x;
+                        const float relY = mouseEvent.position.y - m_ViewportRect.y;
+                        const float ndcX = (relX / m_ViewportRect.z) * 2.0f - 1.0f;
+                        const float ndcY = 1.0f - (relY / m_ViewportRect.w) * 2.0f;
+                        const glm::mat4 invVP = glm::inverse(GetViewProjection());
+                        glm::vec4 r0 = invVP * glm::vec4(ndcX, ndcY, -1.0f, 1.0f); r0 /= r0.w;
+                        glm::vec4 r1 = invVP * glm::vec4(ndcX, ndcY,  1.0f, 1.0f); r1 /= r1.w;
+                        const glm::vec3 rayO(r0);
+                        const glm::vec3 rayD = glm::normalize(glm::vec3(r1 - r0));
+                        if (std::abs(rayD.y) > 1e-4f) {
+                            const float t = (m_splineDragPlaneY - rayO.y) / rayD.y;
+                            if (t > 0.0f && t < 5000.0f) {
+                                const glm::vec3 hitWorld = rayO + rayD * t;
+                                const glm::vec3 hitLocal = glm::vec3(invWorld * glm::vec4(hitWorld, 1.0f));
+                                rs.ControlPoints[m_draggedSplinePointIndex].x = hitLocal.x;
+                                rs.ControlPoints[m_draggedSplinePointIndex].z = hitLocal.z;
+                            }
+                        }
+                    }
+                    m_lastMousePos = mouseEvent.position;
+                    if (auto widget = m_ViewportWidget.lock()) {
+                        widget->invalidate(Engivix::UI::SWidget::EInvalidateReason::Paint);
+                    }
+                }
+            }
+            return;
+        }
+
         if (m_foliageSettings.Enabled && m_ViewportRect.z > 0.0f && m_ViewportRect.w > 0.0f) {
             float relX = mouseEvent.position.x - m_ViewportRect.x;
             float relY = mouseEvent.position.y - m_ViewportRect.y;
@@ -1928,6 +1959,7 @@ namespace Engivix {
             } else {
                 m_foliageBrushValid = false;
             }
+
             if (m_isPaintingFoliage) {
                 if (glm::distance(mouseEvent.position, m_lastFoliagePaintPos) >= 15.0f) {
                     PaintFoliageAt(mouseEvent.position);
@@ -2069,6 +2101,75 @@ namespace Engivix {
                         }
                         default:
                             break;
+                    }
+
+                    // UE5-style Socket Gizmo: if a dragged entity has an active SocketAttachmentComponent,
+                    // convert the new world transform back into bone-local Location/Rotation/Scale offsets
+                    // so UpdateSocketAttachments() never snaps the weapon back to its old offset!
+                    {
+                        auto& reg = scene->GetRegistry();
+                        auto stripPrefix = [](const std::string& s) -> std::string {
+                            size_t cut = 0;
+                            if (size_t c = s.rfind(':'); c != std::string::npos && c + 1 < s.size()) cut = std::max(cut, c + 1);
+                            if (size_t p = s.rfind('|'); p != std::string::npos && p + 1 < s.size()) cut = std::max(cut, p + 1);
+                            return (cut > 0) ? s.substr(cut) : s;
+                        };
+                        for (const auto& [ent, initTc] : m_InitialEntityTransforms) {
+                            if (!reg.valid(ent) || !reg.all_of<Engivix::SocketAttachmentComponent, Engivix::TransformComponent>(ent)) continue;
+                            auto& sa = reg.get<Engivix::SocketAttachmentComponent>(ent);
+                            if (!sa.Enabled || sa.BoneName.empty()) continue;
+
+                            entt::entity target = entt::null;
+                            if (sa.TargetEntityUUID != 0) {
+                                Entity found = scene->FindEntityByUUID(Engivix::UUID(sa.TargetEntityUUID));
+                                if (found) target = static_cast<entt::entity>(found);
+                            } else if (reg.all_of<Engivix::RelationshipComponent>(ent)) {
+                                auto& rel = reg.get<Engivix::RelationshipComponent>(ent);
+                                if (rel.Parent != entt::null && reg.valid(rel.Parent)) target = rel.Parent;
+                            }
+                            if (target == entt::null || target == ent || !reg.valid(target)) continue;
+                            if (!reg.all_of<Engivix::AnimatorComponent, Engivix::TransformComponent>(target)) continue;
+
+                            auto& targetAnim = reg.get<Engivix::AnimatorComponent>(target);
+                            if (!targetAnim.RuntimeAnimator) continue;
+                            glm::mat4 boneLocalMat(1.0f);
+                            bool resolved = targetAnim.RuntimeAnimator->GetSocketTransform(sa.BoneName, boneLocalMat);
+                            if (!resolved) {
+                                const std::string targetNorm = stripPrefix(sa.BoneName);
+                                std::vector<std::string> allBones;
+                                targetAnim.RuntimeAnimator->GetAllBoneNames(allBones);
+                                for (const auto& b : allBones) {
+                                    if (stripPrefix(b) == targetNorm) {
+                                        resolved = targetAnim.RuntimeAnimator->GetSocketTransform(b, boneLocalMat);
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!resolved) continue;
+
+                            glm::mat4 socketWorld = scene->GetWorldTransform(target) * boneLocalMat;
+                            if (!sa.InheritScale) {
+                                for (int col = 0; col < 3; ++col) {
+                                    glm::vec3 axis = glm::vec3(socketWorld[col]);
+                                    float len = glm::length(axis);
+                                    if (len > 1e-5f) socketWorld[col] = glm::vec4(axis / len, 0.0f);
+                                }
+                            }
+                            const auto& tc = reg.get<Engivix::TransformComponent>(ent);
+                            glm::mat4 localOffset = glm::inverse(socketWorld) * tc.GetTransform();
+                            glm::vec3 c0 = glm::vec3(localOffset[0]);
+                            glm::vec3 c1 = glm::vec3(localOffset[1]);
+                            glm::vec3 c2 = glm::vec3(localOffset[2]);
+                            glm::vec3 scale(glm::length(c0), glm::length(c1), glm::length(c2));
+                            glm::mat3 rotMat(1.0f);
+                            if (scale.x > 1e-5f) rotMat[0] = c0 / scale.x;
+                            if (scale.y > 1e-5f) rotMat[1] = c1 / scale.y;
+                            if (scale.z > 1e-5f) rotMat[2] = c2 / scale.z;
+
+                            sa.LocationOffset = glm::vec3(localOffset[3]);
+                            sa.RotationOffset = glm::degrees(glm::eulerAngles(glm::quat_cast(rotMat)));
+                            sa.ScaleOffset = scale;
+                        }
                     }
                 } else {
                     glm::vec2 currentWorldPos = screenToWorld(mouseEvent.position, scene);
@@ -2296,7 +2397,9 @@ namespace Engivix {
             auto& transform = view.get<Engivix::TransformComponent>(entityHandle);
 
             bool isLight = registry.all_of<Engivix::DirectionalLightComponent>(entityHandle) || 
-                           registry.all_of<Engivix::PointLightComponent>(entityHandle);
+                           registry.all_of<Engivix::PointLightComponent>(entityHandle) ||
+                           registry.all_of<Engivix::PlayerStartComponent>(entityHandle) ||
+                           registry.all_of<Engivix::ParticleEmitterComponent>(entityHandle);
 
             float halfX = 0.0f;
             float halfY = 0.0f;
@@ -2352,59 +2455,7 @@ namespace Engivix {
         auto scene = Application::Get().GetActiveScene();
         if (!scene) return entt::null;
 
-        entt::entity spawnedEntity = entt::null;
-
-        if (actorId == "Camera") {
-            auto entity = scene->CreateEntity("Camera");
-            entity.GetComponent<TransformComponent>().Translation = spawnPos;
-            entity.AddComponent<CameraComponent>();
-            spawnedEntity = entity.GetHandle();
-        } else if (actorId == "DirectionalLight") {
-            auto entity = scene->CreateEntity("Directional Light");
-            auto& t = entity.GetComponent<TransformComponent>();
-            t.Translation = spawnPos + glm::vec3(0.0f, 5.0f, 0.0f);
-            t.Rotation = { glm::radians(-45.0f), glm::radians(45.0f), 0.0f };
-            entity.AddComponent<DirectionalLightComponent>();
-            spawnedEntity = entity.GetHandle();
-        } else if (actorId == "PointLight") {
-            auto entity = scene->CreateEntity("Point Light");
-            entity.GetComponent<TransformComponent>().Translation = spawnPos;
-            entity.AddComponent<PointLightComponent>();
-            spawnedEntity = entity.GetHandle();
-        } else if (actorId == "ThirdPersonCharacter") {
-            CharacterSetupSettings s;
-            s.SpawnPosition = spawnPos;
-            auto entity = GameplayPhysicsAutomations::SetupThirdPersonCharacter(scene, s);
-            spawnedEntity = entity.GetHandle();
-        } else if (actorId == "FirstPersonRig") {
-            FirstPersonSetupSettings s;
-            s.SpawnPosition = spawnPos;
-            auto entity = GameplayPhysicsAutomations::SetupFirstPersonRig(scene, s);
-            spawnedEntity = entity.GetHandle();
-        } else {
-            auto entity = scene->CreateEntity(actorId);
-            auto& t = entity.GetComponent<TransformComponent>();
-            t.Translation = spawnPos;
-            auto& mrc = entity.AddComponent<MeshRendererComponent>();
-            mrc.MeshData = AssetManager::ImportAsset("EngineContent/models/" + actorId + ".glb");
-            mrc.Material = AssetManager::ImportAsset("EngineContent/materials/Default.exmat");
-            Ref<Mesh> primMesh = nullptr;
-            if (actorId == "Cube") primMesh = Renderer3D::GetCubeMesh();
-            else if (actorId == "Sphere") primMesh = Renderer3D::GetSphereMesh();
-            else if (actorId == "Cylinder") primMesh = Renderer3D::GetCylinderMesh();
-            else if (actorId == "Cone") primMesh = Renderer3D::GetConeMesh();
-            else if (actorId == "Torus") primMesh = Renderer3D::GetTorusMesh();
-            else if (actorId == "Capsule") primMesh = Renderer3D::GetCylinderMesh();
-            else if (actorId == "Plane") { primMesh = Renderer3D::GetCubeMesh(); t.Scale = glm::vec3(5.0f, 0.05f, 5.0f); }
-            if (primMesh) {
-                mrc.MeshCached = primMesh;
-                mrc.CachedMeshHandle = mrc.MeshData;
-                mrc.MeshCachedLoaded = true;
-                if (mrc.MeshData != 0) AssetManager::AddAssetToCache(mrc.MeshData, primMesh);
-            }
-            spawnedEntity = entity.GetHandle();
-        }
-
+        entt::entity spawnedEntity = ActorSpawner::SpawnAt(scene, actorId, spawnPos);
         if (spawnedEntity != entt::null) {
             CommandHistory::ExecuteCommand(std::make_shared<EntityCreateCommand>(scene, spawnedEntity));
             if (m_selectionState) {
@@ -2487,6 +2538,39 @@ namespace Engivix {
                     SpawnActorHelper("FirstPersonRig", hitPoint);
                 }, "eye");
             }, "plus-circle");
+
+            builder.Item("Spawn Player Here", [this, hitPoint]() {
+                auto scene = Application::Get().GetActiveScene();
+                if (!scene) return;
+                auto& reg = scene->GetRegistry();
+                entt::entity playerEnt = entt::null;
+                // Prefer a player entity by tag, else fall back to primary camera owner
+                for (auto e : reg.view<TagComponent, TransformComponent>()) {
+                    const auto& tag = reg.get<TagComponent>(e).Tag;
+                    if (tag.find("Player") != std::string::npos || tag.find("RollingSphere") != std::string::npos) {
+                        playerEnt = e;
+                        break;
+                    }
+                }
+                if (playerEnt == entt::null) {
+                    for (auto e : reg.view<CameraComponent, TransformComponent>()) {
+                        if (reg.get<CameraComponent>(e).Primary) {
+                            playerEnt = e;
+                            break;
+                        }
+                    }
+                }
+                if (playerEnt != entt::null && reg.valid(playerEnt) && reg.all_of<TransformComponent>(playerEnt)) {
+                    auto newTr = reg.get<TransformComponent>(playerEnt);
+                    newTr.Translation = hitPoint + glm::vec3(0.0f, 1.0f, 0.0f);
+                    CommandHistory::ExecuteCommand(
+                        std::make_shared<ComponentReplaceCommand<TransformComponent>>(scene, playerEnt, newTr)
+                    );
+                    if (m_selectionState) {
+                        m_selectionState->SetSelection(playerEnt);
+                    }
+                }
+            }, "user");
 
             if (primarySelected != entt::null) {
                 builder.Item("Snap Selected to Cursor", [this, hitPoint, primarySelected]() {

@@ -192,6 +192,7 @@ void FAnimation::resume() {
 
 bool FAnimation::tick(float deltaTime) {
     if (!m_isRunning || m_isPaused) return m_isRunning;
+    if (!std::isfinite(deltaTime) || deltaTime < 0.0f) return m_isRunning;
     
     // Handle delay
     if (m_delay > 0) {
@@ -200,7 +201,7 @@ bool FAnimation::tick(float deltaTime) {
     }
     
     m_elapsed += deltaTime;
-    float progress = std::min(1.0f, m_elapsed / m_duration);
+    float progress = (m_duration > 0.0f) ? std::min(1.0f, m_elapsed / m_duration) : 1.0f;
     
     // Apply easing and direction
     float easedProgress = m_forward ? 
@@ -396,7 +397,7 @@ std::shared_ptr<FAnimation> AnimationSequence::createStepAnim(std::shared_ptr<st
     masterAnim->onUpdate([step, maxDuration](float linearProgress) {
         float currentTime = linearProgress * maxDuration;
         for (const auto& sub : step.animations) {
-            float subProgress = std::clamp(currentTime / sub.duration, 0.0f, 1.0f);
+            float subProgress = (sub.duration > 0.0f) ? std::clamp(currentTime / sub.duration, 0.0f, 1.0f) : 1.0f;
             float easedVal = Easing::apply(sub.easing, subProgress);
             if (sub.update) sub.update(easedVal);
         }
@@ -488,29 +489,37 @@ void AnimationManager::stopAll() {
 }
 
 void AnimationManager::tick(float deltaTime) {
-    std::vector<std::shared_ptr<FAnimation>> chainsToStart;
-    
+    if (!std::isfinite(deltaTime) || deltaTime < 0.0f) return;
+
+    // Snapshot active animations under lock so callbacks can safely call animate()/cancelByName() without deadlocking
+    std::vector<std::shared_ptr<FAnimation>> snapshot;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        
-        // Process and collect completed animations
-        auto it = m_animations.begin();
-        while (it != m_animations.end()) {
-            auto& anim = *it;
-            bool stillRunning = anim->tick(deltaTime);
-            
-            if (!stillRunning) {
-                // Check for chained animation
-                auto next = anim->getNextAnimation();
-                if (next) {
-                    chainsToStart.push_back(next);
-                }
-                it = m_animations.erase(it);
-            } else {
-                ++it;
+        snapshot = m_animations;
+    }
+
+    std::vector<std::shared_ptr<FAnimation>> completed;
+    std::vector<std::shared_ptr<FAnimation>> chainsToStart;
+
+    for (auto& anim : snapshot) {
+        if (!anim) continue;
+        bool stillRunning = anim->tick(deltaTime);
+        if (!stillRunning) {
+            if (auto next = anim->getNextAnimation()) {
+                chainsToStart.push_back(std::move(next));
             }
+            completed.push_back(anim);
         }
-        
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!completed.empty()) {
+            std::erase_if(m_animations, [&](const std::shared_ptr<FAnimation>& a) {
+                return !a || std::find(completed.begin(), completed.end(), a) != completed.end();
+            });
+        }
+
         // Clean up completed named animations
         for (auto namedIt = m_namedAnimations.begin(); namedIt != m_namedAnimations.end();) {
             if (!namedIt->second || namedIt->second->isComplete()) {

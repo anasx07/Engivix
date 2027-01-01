@@ -5,7 +5,9 @@
 #include "EngivixUI/Runtime/Widgets/Visual/SAsyncImage.h"
 #include "Editor/Panels/InputConfigEditorPanel/InputConfigEditorPanel.h"
 #include "Engivix/Core/AssetRegistry.h"
+#include "Engivix/Core/DerivedDataCache.h"
 #include "Engivix/Core/TaskScheduler.h"
+#include "Engivix/EditorSupport/SmartAssetPipeline.h"
 #include "Editor/Panels/ReferenceViewerPanel/ReferenceViewerPanel.h"
 #include "Editor/Viewport/AssetViewportClient.h"
 #include "Engivix/Renderer/NVRHI/NVRHIDeviceManager.h"
@@ -36,6 +38,12 @@
 #include "Engivix/Core/AssetManager.h"
 #include "Engivix/Renderer/MaterialSerializer.h"
 #include "Engivix/Renderer/MasterMaterialTemplates.h"
+#include "Engivix/Renderer/ProceduralTextureGenerator.h"
+#include "EngivixUI/Runtime/Widgets/Input/SNumberField.h"
+#include "EngivixUI/Runtime/Widgets/Input/SSlider.h"
+#include "EngivixUI/Runtime/Widgets/Input/SCheckbox.h"
+#include "EngivixUI/Runtime/Widgets/Input/SColorPicker.h"
+#include "EngivixUI/Runtime/Widgets/Window/SPopup.h"
 #include "Engivix/Renderer/Renderer3D.h"
 #include "Engivix/Scripting/ScriptEngine.h"
 #include "Engivix/Scripting/LuaScriptBackend.h"
@@ -43,7 +51,7 @@
 #include "EngivixUI/Runtime/Platform/FileSystemScanner.h"
 #include "EngivixUI/Runtime/Managers/PopupManager.h"
 #include "EngivixUI/Runtime/Input/InputTypes.h"
-#include "Engivix/Core/SmartAssetPipeline.h"
+#include "Engivix/EditorSupport/SmartAssetPipeline.h"
 #include "Engivix/Renderer/Mesh.h"
 #include "Engivix/Renderer/MeshLODGenerator.h"
 #include "Editor/AssetImportWizard.h"
@@ -647,6 +655,17 @@ void SContentBrowser::applyScanResults(const std::vector<FFileEntry>& entries) {
 
     std::vector<FFileEntry> filteredEntries;
     for (const auto& entry : entries) {
+        if (!entry.IsDirectory && AssetRegistry::IsRawSourceWithCookedCompanion(entry.Path)) {
+            if (!m_showRawSources) {
+                continue;
+            }
+            if (MatchesSearchFilter(entry, m_searchFilter)) {
+                FFileEntry badged = entry;
+                badged.Name += " [Source]";
+                filteredEntries.push_back(std::move(badged));
+            }
+            continue;
+        }
         if (MatchesSearchFilter(entry, m_searchFilter)) {
             filteredEntries.push_back(entry);
         }
@@ -940,11 +959,90 @@ void SContentBrowser::onTick(float deltaTime) {
             else if (change.Action == "modified") {
                 std::error_code ec;
                 if (!std::filesystem::is_directory(normalizedPath, ec)) {
+                    // Auto Re-import raw authoring sources (.fbx/.obj/.gltf/.glb) via FileWatcher + Hash DDC:
+                    // Skips false timestamp touches automatically when content hash is unchanged.
+                    if (Engivix::AssetRegistry::IsRawSourceWithCookedCompanion(normalizedPath)) {
+                        const uint64_t srcHash = Engivix::DerivedDataCache::ComputeFileHash(normalizedPath);
+                        if (srcHash != 0 && !Engivix::DerivedDataCache::Contains("source_reimport", srcHash)) {
+                            const uint8_t marker = 1;
+                            Engivix::DerivedDataCache::Store("source_reimport", srcHash, &marker, 1);
+                            std::string extLower = std::filesystem::path(normalizedPath).extension().string();
+                            std::transform(extLower.begin(), extLower.end(), extLower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                            if (extLower == ".fbx") {
+                                const std::string reimportPath = normalizedPath;
+                                Engivix::TaskScheduler::Get().Dispatch([reimportPath]() {
+                                    s_ActiveBatchImports.fetch_add(1, std::memory_order_acq_rel);
+                                    const auto res = Engivix::SmartAssetPipeline::ImportSkeletalCharacterZeroTouch(reimportPath);
+                                    s_ActiveBatchImports.fetch_sub(1, std::memory_order_acq_rel);
+                                    if (res.Success) {
+                                        ENG_CORE_INFO("SContentBrowser: Auto re-imported '{}' (mesh + {} anim(s) + skeleton)", reimportPath, res.AnimationPaths.size());
+                                    }
+                                }, nullptr, TaskPriority::Low);
+                                needsRefresh = true;
+                                continue;
+                            }
+                        } else if (srcHash != 0) {
+                            // Unchanged bytes on disk — skip expensive re-import
+                            continue;
+                        }
+                    }
+
                     Engivix::AssetType type = Engivix::AssetRegistry::DetermineAssetType(normalizedPath);
                     if (type != Engivix::AssetType::Unknown) {
                         Engivix::AssetHandle existingHandle = Engivix::AssetRegistry::GetHandleFromPath(normalizedPath);
+                        if (existingHandle == 0) {
+                            const std::string virtualPath = Engivix::VFS::ToVirtualPath(normalizedPath);
+                            if (!virtualPath.empty()) {
+                                existingHandle = Engivix::AssetRegistry::GetHandleFromPath(virtualPath);
+                            }
+                            if (existingHandle == 0) {
+                                auto normalizeLower = [](std::string s) {
+                                    std::replace(s.begin(), s.end(), '\\', '/');
+                                    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                                    return s;
+                                };
+                                const std::string normTarget = normalizeLower(normalizedPath);
+                                const std::string virtTarget = normalizeLower(virtualPath);
+                                Engivix::AssetManager::ForEachLoadedAsset([&](Engivix::AssetHandle h, const Engivix::Ref<Engivix::Asset>&) {
+                                    if (existingHandle != 0) return;
+                                    const std::string regPath = normalizeLower(Engivix::AssetManager::GetPath(h));
+                                    if (!regPath.empty() && (regPath == normTarget || (!virtTarget.empty() && regPath == virtTarget))) {
+                                        existingHandle = h;
+                                    }
+                                });
+                            }
+                        }
                         if (existingHandle != 0) {
                             Engivix::AssetManager::ReloadAsset(existingHandle);
+                            // Live-invalidate cached material pointers on active scene entities
+                            if (type == Engivix::AssetType::Material && Engivix::Application::HasInstance()) {
+                                if (auto scene = Engivix::Application::Get().GetActiveScene()) {
+                                    auto view = scene->GetRegistry().view<Engivix::MeshRendererComponent>();
+                                    for (auto ent : view) {
+                                        auto& mrc = view.get<Engivix::MeshRendererComponent>(ent);
+                                        bool usesMat = (mrc.Material == existingHandle || mrc.CachedMaterialHandle == existingHandle);
+                                        if (!usesMat) {
+                                            for (auto mh : mrc.Materials) {
+                                                if (mh == existingHandle) { usesMat = true; break; }
+                                            }
+                                        }
+                                        if (!usesMat) {
+                                            for (const auto& sc : mrc.SubmeshMaterialsCached) {
+                                                if (sc.Handle == existingHandle) { usesMat = true; break; }
+                                            }
+                                        }
+                                        if (usesMat) {
+                                            mrc.MaterialCached = nullptr;
+                                            mrc.CachedMaterialHandle = 0;
+                                            mrc.MaterialCachedLoaded = false;
+                                            mrc.SubmeshMaterialsCached.clear();
+                                        }
+                                    }
+                                    ENG_CORE_INFO("SContentBrowser: Live hot-reloaded material '{}'", normalizedPath);
+                                }
+                            } else if (type == Engivix::AssetType::Texture2D) {
+                                ENG_CORE_INFO("SContentBrowser: Live hot-reloaded texture '{}'", normalizedPath);
+                            }
                         }
                     }
                     if (!IsGeneratedLODMeshPath(normalizedPath) &&
@@ -956,6 +1054,38 @@ void SContentBrowser::onTick(float deltaTime) {
                     // Trigger live script hot-reloading if it is a Lua script
                     if (normalizedPath.ends_with(".lua")) {
                         Engivix::ScriptEngine::GetLuaBackend().OnScriptModified(normalizedPath);
+                    }
+
+                    // Live-Sync active .exlvl scene when modified externally (e.g., by EngivixProjectTool / MCP / AI)
+                    if (normalizedPath.ends_with(".exlvl") && Engivix::Service<Engivix::SceneManager>::IsRegistered() && Engivix::Application::HasInstance()) {
+                        auto& sm = Engivix::Service<Engivix::SceneManager>::Get();
+                        if (!sm.IsPlaying()) {
+                            auto normalizeLower = [](std::string s) {
+                                std::replace(s.begin(), s.end(), '\\', '/');
+                                std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                                return s;
+                            };
+                            const std::string activePath = sm.GetActiveLevelPath();
+                            if (!activePath.empty() && normalizeLower(activePath) == normalizeLower(normalizedPath)) {
+                                static std::string s_LastLevelReloadPath;
+                                static std::chrono::steady_clock::time_point s_LastLevelReloadTime{};
+                                const auto nowSync = std::chrono::steady_clock::now();
+                                if (s_LastLevelReloadPath != normalizedPath || (nowSync - s_LastLevelReloadTime) >= std::chrono::milliseconds(400)) {
+                                    if (!sm.IsDirty()) {
+                                        std::ifstream chk(normalizedPath);
+                                        if (chk.is_open() && chk.peek() != std::ifstream::traits_type::eof()) {
+                                            chk.close();
+                                            s_LastLevelReloadPath = normalizedPath;
+                                            s_LastLevelReloadTime = nowSync;
+                                            Engivix::Application::Get().LoadScene(activePath);
+                                            ENG_CORE_INFO("SContentBrowser: Live-Sync reloaded active level '{}' after external edit.", activePath);
+                                        }
+                                    } else {
+                                        ENG_CORE_WARN("SContentBrowser: External change detected on active level '{}', skipped auto-reload because scene has unsaved changes.", activePath);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 // Note: file modifications do not alter directory listing and are updated in-place via SAssetTile/HotReload; avoid full grid refresh loops.
@@ -1071,6 +1201,7 @@ void SContentBrowser::showContextMenu(const glm::vec2& screenPos) {
         else builder.Item("New Lua Script", [this]() { createLuaScript(); }, "file-code");
 
         builder.Item("New Material", [this]() { createMaterial(); }, "material")
+               .Item("Generate PBR Material...", [this]() { openGeneratePBRMaterialDialog(); }, "texture")
                .Item("Template: Standard PBR", [this]() {
                    std::string p = MasterMaterialTemplates::CreateTemplate(EMasterMaterialTemplate::StandardPBR, m_currentDirectory.generic_string());
                    EditorUI::ShowNotification("Created Master Material: " + std::filesystem::path(p).filename().string(), 1);
@@ -1364,6 +1495,341 @@ void SContentBrowser::createMaterial() {
         j["Parameters"] = nlohmann::json::object();
         file << j.dump(4);
     });
+}
+
+void SContentBrowser::openGeneratePBRMaterialDialog() {
+    using namespace Engivix::UI;
+
+    // Resolve target directories (works even if user is at VirtualRoot /All)
+    std::filesystem::path targetMatDir = m_currentDirectory;
+    std::filesystem::path projectContentRoot;
+    if (!m_roots.empty()) {
+        projectContentRoot = m_roots[0].Path;
+    }
+    if (targetMatDir.empty() || targetMatDir.string() == VirtualRoot || !std::filesystem::exists(targetMatDir)) {
+        targetMatDir = !projectContentRoot.empty() ? (projectContentRoot / "Materials") : std::filesystem::current_path();
+    }
+    std::filesystem::path targetTexDir = !projectContentRoot.empty()
+        ? (projectContentRoot / "Textures")
+        : targetMatDir;
+
+    struct GenState {
+        std::string Name = "Arena_Stone";
+        int PresetIndex = 0; // matches GetAvailablePresets()[0]
+        int SizeIndex = 2;   // 1024
+        float Seed = 1337.0f;
+        float TileRepeat = 2.0f;
+        float NormalStrength = 1.15f;
+        float Wetness = 0.0f;
+        float WorldUVScale = 0.25f;
+        bool UseCustomTint = false;
+        glm::vec4 TintColor = { 1.0f, 1.0f, 1.0f, 1.0f };
+        bool GenerateORM = false;
+        int PreviewChannel = 0; // 0=Albedo, 1=Normal, 2=Roughness, 3=AO
+        uint32_t PreviewSeq = 0;
+        std::string LastPreviewFile;
+    };
+    auto state = std::make_shared<GenState>();
+
+    const auto presets = Engivix::ProceduralTextureGenerator::GetAvailablePresets();
+    for (size_t i = 0; i < presets.size(); ++i) {
+        if (presets[i] == "stone") { state->PresetIndex = static_cast<int>(i); break; }
+    }
+    static const std::vector<uint32_t> kSizes = { 256, 512, 1024, 2048 };
+
+    Ref<SModalDialog> modal;
+    SAssignNew(modal, SModalDialog)
+        .title("Generate Procedural PBR Material")
+        .size(glm::vec2(720.0f, 465.0f));
+
+    auto previewImg = SNew(SAsyncImage)
+        .size(220.0f, 220.0f)
+        .cornerRadius(6.0f).widget;
+    previewImg->placeholderColor(glm::vec4(0.10f, 0.10f, 0.12f, 1.0f));
+    auto previewInfo = SNew(STextBlock)
+        .text("Live Preview (128px)")
+        .fontSize(10.0f)
+        .color(glm::vec4(0.62f, 0.65f, 0.72f, 1.0f)).widget;
+
+    auto updatePreview = [state, presets, previewImg, previewInfo]() {
+        Engivix::ProceduralTextureParams p;
+        if (state->PresetIndex >= 0 && state->PresetIndex < static_cast<int>(presets.size())) {
+            Engivix::ProceduralTextureGenerator::ParsePreset(presets[state->PresetIndex], p.Preset);
+        }
+        p.Size = 128;
+        p.Seed = static_cast<uint32_t>(std::max(1.0f, state->Seed));
+        p.TileRepeat = static_cast<uint32_t>(std::clamp(state->TileRepeat, 1.0f, 16.0f));
+        p.NormalStrength = state->NormalStrength;
+        p.Wetness = state->Wetness;
+        if (state->UseCustomTint) {
+            p.UseCustomTint = true;
+            p.Tint = glm::vec3(state->TintColor.r, state->TintColor.g, state->TintColor.b);
+        }
+
+        Engivix::ProceduralTextureMaps maps;
+        if (!Engivix::ProceduralTextureGenerator::GenerateMaps(p, maps)) return;
+
+        const std::vector<uint8_t>* buf = &maps.AlbedoRGB;
+        const char* chName = "Albedo";
+        if (state->PreviewChannel == 1)      { buf = &maps.NormalRGB;    chName = "Normal"; }
+        else if (state->PreviewChannel == 2) { buf = &maps.RoughnessRGB; chName = "Roughness"; }
+        else if (state->PreviewChannel == 3) { buf = &maps.AORGB;        chName = "AO"; }
+
+        std::filesystem::path prevDir = std::filesystem::temp_directory_path() / "engivix_pbr_preview";
+        std::error_code ec;
+        std::filesystem::create_directories(prevDir, ec);
+        if (!state->LastPreviewFile.empty()) {
+            std::filesystem::remove(state->LastPreviewFile, ec);
+        }
+        state->PreviewSeq++;
+        std::filesystem::path outPath = prevDir / ("preview_" + std::to_string(state->PreviewSeq) + ".png");
+        if (stbi_write_png(outPath.string().c_str(), static_cast<int>(maps.Width), static_cast<int>(maps.Height), 3, buf->data(), static_cast<int>(maps.Width) * 3)) {
+            state->LastPreviewFile = outPath.string();
+            SAsyncImage::InvalidateTexture(state->LastPreviewFile);
+            previewImg->loadAsync(state->LastPreviewFile);
+            std::string presetLabel = (state->PresetIndex >= 0 && state->PresetIndex < static_cast<int>(presets.size())) ? presets[state->PresetIndex] : "stone";
+            previewInfo->text(presetLabel + " • " + chName + " • Rough " + std::to_string(static_cast<int>(maps.AverageRoughness * 100.0f)) + "%");
+        }
+    };
+
+    auto nameInput = SNew(SEditableText).text(state->Name);
+    nameInput->onTextChanged([state](const std::string& val) { state->Name = val; });
+
+    auto presetCombo = SNew(SComboBox);
+    for (const auto& p : presets) presetCombo->addItem(p);
+    presetCombo->selectIndex(state->PresetIndex);
+    presetCombo->onSelectionChanged([state, updatePreview](int idx, const FComboBoxItem&) {
+        state->PresetIndex = idx;
+        updatePreview();
+    });
+
+    auto sizeCombo = SNew(SComboBox);
+    for (uint32_t sz : kSizes) sizeCombo->addItem(std::to_string(sz) + " x " + std::to_string(sz));
+    sizeCombo->selectIndex(state->SizeIndex);
+    sizeCombo->onSelectionChanged([state](int idx, const FComboBoxItem&) { state->SizeIndex = idx; });
+
+    auto makeRow = [](const std::string& label, Ref<SWidget> control) {
+        return SNew(SHorizontalBox).spacing(8)
+            + hSlot().basis(135.0f).vCenter()[SNew(STextBlock).text(label).color(glm::vec4(0.75f, 0.77f, 0.82f, 1.0f))]
+            + hSlot().fill().vCenter()[control];
+    };
+
+    auto tintSwatch = SNew(SBorder)
+        .backgroundColor(state->TintColor)
+        .borderColor(glm::vec4(0.0f, 0.0f, 0.0f, 0.6f))
+        .borderThickness(1.0f)
+        .cornerRadius(3.0f).widget;
+    tintSwatch->constraints().rules.push_back(FConstraint::Abs(EConstraintAttribute::Height, EConstraintType::EQ, 22.0f));
+    tintSwatch->hFill();
+    auto tintBtn = SNew(SButton)[tintSwatch];
+    tintBtn->hFill();
+    tintBtn->onClicked([state, tintSwatch, updatePreview]() {
+        auto picker = SNew(SColorPicker)
+            .color(state->TintColor)
+            .onColorChanged([state, tintSwatch, updatePreview](const glm::vec4& picked) {
+                state->TintColor = picked;
+                state->UseCustomTint = true;
+                tintSwatch->backgroundColor(glm::vec4(picked.r, picked.g, picked.b, 1.0f));
+                updatePreview();
+            });
+        auto popup = SNew(SPopup)[picker];
+        glm::vec2 pos = UIApplication::get().getInputRouter()->getLastMousePosition();
+        popup->show(pos);
+        PopupManager::get().addPopup(popup).anchorPoint(pos);
+    });
+
+    auto leftCol = SNew(SVerticalBox).spacing(8)
+        + vSlot().autoHeight()[makeRow("Material Name", nameInput)]
+        + vSlot().autoHeight()[makeRow("Preset", presetCombo)]
+        + vSlot().autoHeight()[makeRow("Resolution", sizeCombo)]
+        + vSlot().autoHeight()[makeRow("Seed", SNew(SNumberField).value(state->Seed).onValueChanged([state, updatePreview](float v) { state->Seed = v; updatePreview(); }))]
+        + vSlot().autoHeight()[makeRow("Tile Repeat", SNew(SNumberField).value(state->TileRepeat).onValueChanged([state, updatePreview](float v) { state->TileRepeat = std::clamp(v, 1.0f, 16.0f); updatePreview(); }))]
+        + vSlot().autoHeight()[makeRow("Normal Strength", SNew(SSlider).min(0.2f).max(2.5f).value(state->NormalStrength).onValueChanged([state, updatePreview](float v) { state->NormalStrength = v; updatePreview(); }))]
+        + vSlot().autoHeight()[makeRow("Wetness (Puddles)", SNew(SSlider).min(0.0f).max(1.0f).value(state->Wetness).onValueChanged([state, updatePreview](float v) { state->Wetness = v; updatePreview(); }))]
+        + vSlot().autoHeight()[makeRow("World UV Scale", SNew(SNumberField).value(state->WorldUVScale).onValueChanged([state](float v) { state->WorldUVScale = std::max(0.0f, v); }))]
+        + vSlot().autoHeight()[
+            SNew(SHorizontalBox).spacing(8)
+            + hSlot().basis(135.0f).vCenter()[
+                SNew(SCheckbox).label("Custom Tint").isChecked(state->UseCustomTint).onChanged([state, updatePreview](bool checked) {
+                    state->UseCustomTint = checked;
+                    updatePreview();
+                })
+            ]
+            + hSlot().fill().vCenter()[tintBtn]
+        ]
+        + vSlot().autoHeight()[
+            SNew(SCheckbox).label("Generate Packed ORM (R=AO, G=Rough, B=Metal)").isChecked(state->GenerateORM).onChanged([state](bool checked) {
+                state->GenerateORM = checked;
+            })
+        ];
+
+    auto makeChBtn = [state, updatePreview](const std::string& label, int ch) {
+        return SNew(SButton)
+            .text(label)
+            .padding(6, 3)
+            .onClicked([state, ch, updatePreview]() {
+                state->PreviewChannel = ch;
+                updatePreview();
+            });
+    };
+
+    auto previewFrame = SNew(SBorder)
+        .backgroundColor(glm::vec4(0.08f, 0.08f, 0.10f, 1.0f))
+        .borderColor(glm::vec4(0.26f, 0.28f, 0.34f, 1.0f))
+        .borderThickness(1.0f)
+        .cornerRadius(6.0f)
+        .padding(4).widget;
+    previewFrame->setContent(previewImg);
+
+    auto rightCol = SNew(SVerticalBox).spacing(6)
+        + vSlot().autoHeight().hCenter()[previewFrame]
+        + vSlot().autoHeight().hCenter()[previewInfo]
+        + vSlot().autoHeight()[
+            SNew(SHorizontalBox).spacing(4)
+            + hSlot().fill()[makeChBtn("Albedo", 0)]
+            + hSlot().fill()[makeChBtn("Normal", 1)]
+            + hSlot().fill()[makeChBtn("Rough", 2)]
+            + hSlot().fill()[makeChBtn("AO", 3)]
+        ];
+
+    auto form = SNew(SVerticalBox).spacing(10).padding(12)
+        + vSlot().fill()[
+            SNew(SHorizontalBox).spacing(16)
+            + hSlot().fill()[leftCol]
+            + hSlot().basis(236.0f)[rightCol]
+        ];
+
+    // Generate initial live preview immediately on open
+    updatePreview();
+
+    auto generateBtn = SNew(SButton)
+        .text("Generate PBR Material")
+        .padding(14, 6)
+        .color(glm::vec4(0.18f, 0.48f, 0.82f, 1.0f))
+        .onClicked([this, modal, state, presets, targetMatDir, targetTexDir]() {
+            if (state->Name.empty()) {
+                EditorUI::ShowNotification("Please enter a material name.", 2);
+                return;
+            }
+            Engivix::ProceduralTextureParams params;
+            if (state->PresetIndex >= 0 && state->PresetIndex < static_cast<int>(presets.size())) {
+                Engivix::ProceduralTextureGenerator::ParsePreset(presets[state->PresetIndex], params.Preset);
+            }
+            params.Size = kSizes[std::clamp(state->SizeIndex, 0, static_cast<int>(kSizes.size()) - 1)];
+            params.Seed = static_cast<uint32_t>(std::max(1.0f, state->Seed));
+            params.TileRepeat = static_cast<uint32_t>(std::clamp(state->TileRepeat, 1.0f, 16.0f));
+            params.NormalStrength = state->NormalStrength;
+            params.Wetness = state->Wetness;
+            params.GenerateORM = state->GenerateORM;
+            if (state->UseCustomTint) {
+                params.UseCustomTint = true;
+                params.Tint = glm::vec3(state->TintColor.r, state->TintColor.g, state->TintColor.b);
+            }
+
+            std::error_code ec;
+            std::filesystem::create_directories(targetTexDir, ec);
+            std::filesystem::create_directories(targetMatDir, ec);
+
+            const std::string texPrefix = "T_" + state->Name;
+            auto t0 = std::chrono::steady_clock::now();
+            auto res = Engivix::ProceduralTextureGenerator::GenerateToFiles(params, targetTexDir.generic_string(), texPrefix);
+            if (!res.Success) {
+                EditorUI::ShowNotification("Failed to generate textures: " + res.Error, 3);
+                return;
+            }
+
+            std::filesystem::path matPath = targetMatDir / ("M_" + state->Name + ".exmat");
+            std::string virtMat = Engivix::VFS::ToVirtualPath(matPath.generic_string());
+            if (virtMat.empty()) virtMat = matPath.generic_string();
+            Engivix::AssetHandle matHandle = static_cast<Engivix::AssetHandle>(std::hash<std::string>{}(virtMat));
+
+            if (std::filesystem::exists(matPath, ec)) {
+                try {
+                    std::ifstream existing(matPath);
+                    nlohmann::json ej;
+                    existing >> ej;
+                    if (ej.contains("Handle") && ej["Handle"].is_number_unsigned() && ej["Handle"].get<uint64_t>() != 0) {
+                        matHandle = static_cast<Engivix::AssetHandle>(ej["Handle"].get<uint64_t>());
+                    }
+                } catch (...) {}
+            }
+
+            auto toVirt = [](const std::string& absP) -> std::string {
+                if (absP.empty()) return "";
+                std::string v = Engivix::VFS::ToVirtualPath(absP);
+                return !v.empty() ? v : absP;
+            };
+            const std::string alb = toVirt(res.AlbedoPath);
+            const std::string nrm = toVirt(res.NormalPath);
+            const std::string rgh = toVirt(res.RoughnessPath);
+            const std::string ao  = toVirt(res.AOPath);
+            const std::string orm = toVirt(res.ORMPath);
+
+            nlohmann::ordered_json matParams = {
+                {"AlbedoColor",  { {"type", "Color"},   {"value", { 1.0f, 1.0f, 1.0f, 1.0f }} }},
+                {"AlbedoMap",    { {"type", "Texture"}, {"value", alb}, {"path", alb} }},
+                {"NormalMap",    { {"type", "Texture"}, {"value", nrm}, {"path", nrm} }},
+                {"RoughnessMap", { {"type", "Texture"}, {"value", rgh}, {"path", rgh} }},
+                {"AOMap",        { {"type", "Texture"}, {"value", ao},  {"path", ao}  }},
+                {"Roughness",    { {"type", "Scalar"},  {"value", res.AverageRoughness} }},
+                {"Metallic",     { {"type", "Scalar"},  {"value", res.AverageMetallic} }}
+            };
+            if (!orm.empty()) {
+                matParams["ORMMap"] = { {"type", "Texture"}, {"value", orm}, {"path", orm} };
+            }
+            if (state->WorldUVScale > 0.0f) {
+                matParams["WorldAlignedUVScale"] = { {"type", "Scalar"}, {"value", state->WorldUVScale} };
+            }
+
+            nlohmann::ordered_json texDict = { {"Albedo", alb}, {"Normal", nrm}, {"Roughness", rgh}, {"AO", ao} };
+            if (!orm.empty()) texDict["ORM"] = orm;
+
+            nlohmann::ordered_json matJson = {
+                {"Version", 1},
+                {"Handle", static_cast<uint64_t>(matHandle)},
+                {"Name", "M_" + state->Name},
+                {"ShaderPath", "assets/shaders/Renderer3D.exsh"},
+                {"AlbedoColor", { 1.0f, 1.0f, 1.0f, 1.0f }},
+                {"Roughness", res.AverageRoughness},
+                {"Metallic", res.AverageMetallic},
+                {"AlbedoMapPath", alb},
+                {"NormalMapPath", nrm},
+                {"RoughnessMapPath", rgh},
+                {"AOMapPath", ao},
+                {"Textures", texDict},
+                {"Parameters", matParams},
+                {"Properties", {
+                    {"BlendMode", 0}, {"Domain", 0}, {"OpacityMaskClipValue", 0.5},
+                    {"ShadingModel", 0}, {"TwoSided", false}
+                }}
+            };
+            if (!orm.empty()) matJson["ORMMapPath"] = orm;
+
+            std::ofstream mf(matPath);
+            if (mf.is_open()) {
+                mf << matJson.dump(2) << "\n";
+            }
+
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            EditorUI::ShowNotification("Generated M_" + state->Name + " (" + std::to_string(params.Size) + "px) in " + std::to_string(ms) + " ms!", 1);
+            refresh();
+            if (modal) modal->close();
+        });
+
+    auto cancelBtn = SNew(SButton)
+        .text("Cancel")
+        .padding(12, 6)
+        .onClicked([modal]() { if (modal) modal->close(); });
+
+    *form << vSlot().autoHeight().padding(0, 8, 0, 0)[
+        SNew(SHorizontalBox).spacing(8)
+        + hSlot().fill()[SNew(SSpacer)]
+        + hSlot().autoWidth()[cancelBtn]
+        + hSlot().autoWidth()[generateBtn]
+    ];
+
+    modal->setContent(form);
+    modal->show();
 }
 
 void SContentBrowser::createMaterialFromTexture(const std::string& texturePath) {
@@ -2958,6 +3424,25 @@ void SContentBrowser::updateCategoryFilterBar() {
 
         m_categoryFilterBar->addSlot(btn).autoWidth().vCenter().p(2.0f, 0.0f);
     }
+
+    // "Show Raw Sources" toggle pill (UE5 / Unity style: hides raw .fbx/.obj once cooked to .exmesh/.exanim)
+    auto rawBtn = SNew(SButton).style(editor::EditorStyles::FilterPill(m_showRawSources)).widget;
+    rawBtn->h(22.0f);
+    rawBtn->padding(6.0f, 2.0f);
+    auto rawContent = SNew(SHorizontalBox).spacing(4).vCenter()
+        + hSlot().autoWidth().vCenter()[
+            Engivix::UI::Icon(m_showRawSources ? "eye" : "eye-off").iconSize(11.0f).color(m_showRawSources ? glm::vec4(1.0f) : glm::vec4(0.65f, 0.68f, 0.74f, 1.0f))
+        ]
+        + hSlot().autoWidth().vCenter()[
+            Engivix::UI::Text("Show Raw Sources").color(m_showRawSources ? glm::vec4(1.0f) : glm::vec4(0.65f, 0.68f, 0.74f, 0.9f)).bold(m_showRawSources).fontSize(11.0f).vCenter()
+        ];
+    rawBtn->setContent(rawContent);
+    rawBtn->onClicked([this]() {
+        m_showRawSources = !m_showRawSources;
+        updateCategoryFilterBar();
+        applyScanResults(m_currentFiles);
+    });
+    m_categoryFilterBar->addSlot(rawBtn).autoWidth().vCenter().p(6.0f, 0.0f);
 }
 
 bool SContentBrowser::MatchesSearchFilter(const FFileEntry& entry, const std::string& filter) {

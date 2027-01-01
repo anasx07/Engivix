@@ -27,7 +27,14 @@ EngivixProjectTool.exe playtest --project <Project.exproj> --frames 60 --inputs 
 EngivixProjectTool.exe package --project <Project.exproj> --config Development
 EngivixProjectTool.exe package --project <Project.exproj> --config Shipping
 EngivixProjectTool.exe install-skills --project <Project.exproj>
+EngivixProjectTool.exe inspect-anim --anim <file.exanim|dir> [--bones]
+EngivixProjectTool.exe organize-outliner --project <Project.exproj> [--level <path.exlvl>] [--clear]
 ```
+
+## Animation Inspection & Dual-Format DDC Cache (AI-First)
+- Source `.exanim` files remain **pure JSON** for AI agents, Git diffs, and hand-editing.
+- Runtime & `package` automatically pre-cook every `.exanim` into binary `ENGANIM1` v1 blobs inside `.engivix_ddc/Animations/` (content-hash keyed). Editing a `.exanim` JSON file automatically invalidates and re-cooks its binary entry.
+- **Never dump raw `.exanim` JSON files into context** (they can contain thousands of keyframes). Always use `EngivixProjectTool inspect-anim` or the MCP tool `inspect_anim` to get a compact JSON summary (`durationSec`, `fps`, `totalFrames`, `channelCount`, keyframe counts, `notifies`, `hasCookedBinaryCache`, and optional `--bones` / `include_bones`).
 
 ## Development vs Shipping Builds
 - **Development**: Copies Debug binaries (`Validation=true`) with loose `Content/`, `Scripts/`, and stripped `EngineContent/`.

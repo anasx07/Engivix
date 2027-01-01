@@ -36,10 +36,11 @@ namespace Engivix {
 
         std::string activeLevelPath;
         if (!saveDir.empty()) {
-            std::filesystem::create_directories(saveDir);
+            std::error_code ec;
+            std::filesystem::create_directories(saveDir, ec);
             std::filesystem::path filePath = saveDir / (options.Name + ".exlvl");
             int counter = 1;
-            while (std::filesystem::exists(filePath)) {
+            while (std::filesystem::exists(filePath, ec) && !ec) {
                 filePath = saveDir / (options.Name + "_" + std::to_string(counter++) + ".exlvl");
             }
             activeLevelPath = filePath.string();
@@ -98,7 +99,7 @@ namespace Engivix {
             isPlaying = (m_SceneState == SceneState::Play);
         }
 
-        if (isPlaying) {
+        if (isPlaying && Application::HasInstance()) {
             Application::Get().SubmitPostFrameTask([this, newScene, activeLevelPath]() {
                 SetActiveScene(newScene);
                 {

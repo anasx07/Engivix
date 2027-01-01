@@ -14,7 +14,7 @@ namespace Engivix {
         uint64_t Size = 0;             // Uncompressed size (or v1 size)
         uint64_t CompressedSize = 0;   // Stored payload size in .pak (equals Size if v1 or uncompressed)
         uint32_t EntryIndex = 0;       // 0-based index for stream cipher context
-        uint32_t Flags = 0;            // EPAK_FLAG_COMPRESSED | EPAK_FLAG_PROTECTED
+        uint32_t Flags = 0;            // Compression and legacy obfuscation flags
         uint32_t Crc32 = 0;
         uint32_t Version = 1;
         uint32_t ArchiveSalt = 0;
@@ -27,11 +27,12 @@ namespace Engivix {
         static void MountPak(const std::string& virtualPath, const std::string& pakFilePath);
         static void Unmount(const std::string& virtualPath);
 
+        // Obfuscation is reversible and only deters casual inspection; it is not encryption.
         static bool BuildPak(
             const std::string& inputDir,
             const std::string& outputPakPath,
             bool compress = true,
-            bool protect = true
+            bool obfuscate = true
         );
         static bool IsPakMounted(const std::string& virtualPath);
         static std::vector<std::string> ListFiles(const std::string& virtualDir, const std::string& extensionFilter = "");

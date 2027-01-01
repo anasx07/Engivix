@@ -2,10 +2,9 @@
 #include <vector>
 #include <memory>
 #include <string>
-#include <unordered_set>
 #include <functional>
 #include "Engivix/Core/Service.h"
-#include "Engivix/Core/SystemGraph.h"
+#include "Engivix/Scene/Scene.h"
 
 namespace Engivix {
 
@@ -13,27 +12,41 @@ namespace Engivix {
 
     class AppBuilder {
     public:
-        AppBuilder() = default;
+        AppBuilder() : m_Scene(std::make_shared<Scene>()) {}
+        explicit AppBuilder(std::shared_ptr<Scene> scene) : m_Scene(std::move(scene)) {}
         ~AppBuilder() = default;
 
         // Register a plugin
         AppBuilder& AddPlugin(std::shared_ptr<IAppModule> plugin);
 
-        // Add systems directly through the app builder
-        AppBuilder& AddSystem(const std::string& name, std::unordered_set<std::string> reads, std::unordered_set<std::string> writes, std::function<void()> work) {
-            m_SystemGraph.AddSystem(name, std::move(reads), std::move(writes), std::move(work));
+        // Register a Bevy-style typed Read/Write system directly on the unified Scene DAG scheduler.
+        template<typename Reads, typename Writes, typename Func>
+        AppBuilder& AddTypedSystem(const std::string& name, Func&& work) {
+            if (m_Scene) {
+                m_Scene->AddTypedSystem<Reads, Writes>(std::forward<Func>(work)).Named(name);
+            }
             return *this;
         }
 
-        SystemGraph& GetSystemGraph() { return m_SystemGraph; }
+        // Legacy untyped system registration routed through the unified Scene DAG scheduler.
+        AppBuilder& AddSystem(const std::string& name, std::function<void()> work) {
+            if (m_Scene) {
+                m_Scene->AddTypedSystem<Read<>, Write<>>(std::move(work)).Named(name);
+            }
+            return *this;
+        }
 
-        void RunSystems() {
-            m_SystemGraph.Execute();
+        std::shared_ptr<Scene> GetScene() const { return m_Scene; }
+
+        void RunSystems(float deltaTime = 0.0f) {
+            if (m_Scene) {
+                m_Scene->UpdateRuntime(deltaTime);
+            }
         }
 
     private:
         std::vector<std::shared_ptr<IAppModule>> m_Plugins;
-        SystemGraph m_SystemGraph;
+        std::shared_ptr<Scene> m_Scene;
     };
 
 } // namespace Engivix

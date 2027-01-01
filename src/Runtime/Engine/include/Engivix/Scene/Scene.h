@@ -656,6 +656,29 @@ namespace Engivix {
         std::unordered_set<entt::id_type> WriteComponents;
     };
 
+    template<typename... Ts>
+    struct Read {};
+
+    template<typename... Ts>
+    struct Write {};
+
+    template<typename AccessList>
+    struct TypedAccessExtractor;
+
+    template<typename... Ts>
+    struct TypedAccessExtractor<Read<Ts...>> {
+        static void ExtractReads(SystemAccess& access) {
+            (access.ReadComponents.insert(entt::type_hash<std::remove_cv_t<Ts>>::value()), ...);
+        }
+    };
+
+    template<typename... Ts>
+    struct TypedAccessExtractor<Write<Ts...>> {
+        static void ExtractWrites(SystemAccess& access) {
+            (access.WriteComponents.insert(entt::type_hash<std::remove_cv_t<Ts>>::value()), ...);
+        }
+    };
+
     template<typename Param>
     struct AccessExtractor {
         static void Extract(SystemAccess& access) {
@@ -1014,6 +1037,11 @@ namespace Engivix {
         void OnRuntimeStart();
         void OnRuntimeStop();
 
+        // UE5-style PlayerStart lookup & runtime spawn/respawn
+        Entity FindPlayerStart(int playerIndex = 0, const std::string& startTag = "");
+        Entity FindPrimaryPlayerEntity(const std::string& explicitTag = "");
+        bool RespawnAtPlayerStart(Entity playerEntity, const std::string& startTag = "", int playerIndex = 0);
+
         void SetPaused(bool paused);
         bool IsPaused() const;
 
@@ -1045,6 +1073,26 @@ namespace Engivix {
             []<typename... Args>(SystemAccess& access, std::tuple<Args...>*) {
                 (AccessExtractor<std::decay_t<Args>>::Extract(access), ...);
             }(entry.Access, (ArgsTuple*)nullptr);
+
+            return RegisterSystemInternal(std::move(entry));
+        }
+
+        // Bevy-style compile-time typed Read/Write system registration.
+        // Uses entt::type_hash<T>::value() (zero strings, zero dummy query parameters).
+        // Example: scene->AddTypedSystem<Read<TransformComponent>, Write<VelocityComponent>>([](entt::registry& reg) { ... });
+        template<typename Reads, typename Writes, typename Func>
+        SystemConfig AddTypedSystem(Func&& func) {
+            SystemEntry entry;
+            entry.SystemFunc = [func = std::forward<Func>(func)](entt::registry& registry) mutable {
+                if constexpr (std::is_invocable_v<Func&, entt::registry&>) {
+                    func(registry);
+                } else {
+                    func();
+                }
+            };
+
+            TypedAccessExtractor<Reads>::ExtractReads(entry.Access);
+            TypedAccessExtractor<Writes>::ExtractWrites(entry.Access);
 
             return RegisterSystemInternal(std::move(entry));
         }
@@ -1095,6 +1143,7 @@ namespace Engivix {
 
         void PrecomputeWorldTransforms();
         void PrecomputeRenderTransforms(float alpha);
+        void UpdateSocketAttachments();
 
     private:
         struct Impl;

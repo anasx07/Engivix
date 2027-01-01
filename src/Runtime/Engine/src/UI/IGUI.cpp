@@ -18,13 +18,13 @@
 
 namespace Engivix {
 
-    static Engivix::UI::EVisibility ParseVisibilityMode(const std::string& vis) {
+    static Engivix::UI::EVisibility ParseVisibilityMode(std::string_view vis) {
         if (vis == "Hidden") return Engivix::UI::EVisibility::Hidden;
         if (vis == "Collapsed") return Engivix::UI::EVisibility::Collapsed;
         return Engivix::UI::EVisibility::Visible;
     }
 
-    static Engivix::UI::FAnchor ToSlateAnchor(const std::string& anchorStr) {
+    static Engivix::UI::FAnchor ToSlateAnchor(std::string_view anchorStr) {
         if (anchorStr == "TopRight")     return Engivix::UI::FAnchor::TopRight();
         if (anchorStr == "TopCenter")    return Engivix::UI::FAnchor(0.5f, 0.0f, 0.5f, 0.0f);
         if (anchorStr == "BottomLeft")   return Engivix::UI::FAnchor::BottomLeft();
@@ -37,12 +37,13 @@ namespace Engivix {
         return Engivix::UI::FAnchor::TopLeft();
     }
 
-    void IGUIWidget::SetVisibility(const std::string& visibility) {
-        std::string nextVis = (visibility == "Hidden" || visibility == "Collapsed") ? visibility : "Visible";
-        const std::string prevVis = m_Visibility;
-        const bool becomingVisible = (nextVis == "Visible" && prevVis != "Visible");
-        const bool becomingHidden = (nextVis != "Visible" && prevVis == "Visible");
-        m_Visibility = nextVis;
+    void IGUIWidget::SetVisibility(std::string_view visibility) {
+        const std::string_view nextVis = (visibility == "Hidden" || visibility == "Collapsed") ? visibility : std::string_view("Visible");
+        const bool wasVisible = (m_Visibility == "Visible");
+        const bool isNextVisible = (nextVis == "Visible");
+        const bool becomingVisible = (isNextVisible && !wasVisible);
+        const bool becomingHidden = (!isNextVisible && wasVisible);
+        m_Visibility.assign(nextVis.data(), nextVis.size());
 
         if (!m_UIWidget) {
             return;
@@ -115,7 +116,7 @@ namespace Engivix {
                 if (!m_HasPrevBoundVisibility || shouldShow != m_PrevBoundVisibility) {
                     m_HasPrevBoundVisibility = true;
                     m_PrevBoundVisibility = shouldShow;
-                    const std::string targetVis = shouldShow ? "Visible" : "Collapsed";
+                    const std::string_view targetVis = shouldShow ? "Visible" : "Collapsed";
                     if (targetVis != m_Visibility) {
                         SetVisibility(targetVis);
                     }
@@ -128,7 +129,7 @@ namespace Engivix {
         if (m_AnimatePopup && m_UIWidget && m_PopupAnimState != PopupAnimState::Idle) {
             const float openDur = std::max(m_PopupAnimDuration, 0.01f);
             const float closeDur = std::max(m_PopupAnimDuration * 0.82f, 0.01f);
-            const float dt = std::max(0.0f, deltaTime);
+            const float dt = (std::isfinite(deltaTime) && deltaTime > 0.0f) ? deltaTime : 0.0f;
 
             if (m_PopupAnimState == PopupAnimState::Opening) {
                 m_PopupAnimProgress = std::clamp(m_PopupAnimProgress + dt / openDur, 0.0f, 1.0f);
@@ -164,13 +165,28 @@ namespace Engivix {
             }
         }
 
-        for (auto& child : m_Children) {
+        const auto childrenSnapshot = m_Children;
+        for (const auto& child : childrenSnapshot) {
             if (child) child->Update(deltaTime);
         }
     }
 
+    bool IGUIWidget::ContainsDescendant(const IGUIWidget* target) const {
+        if (!target) return false;
+        for (const auto& child : m_Children) {
+            if (!child) continue;
+            if (child.get() == target || child->ContainsDescendant(target)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void IGUIWidget::AddChild(Ref<IGUIWidget> child) {
-        m_Children.push_back(child);
+        if (!child || child.get() == this) return;
+        if (std::find(m_Children.begin(), m_Children.end(), child) != m_Children.end()) return;
+        if (child->ContainsDescendant(this)) return;
+        m_Children.push_back(std::move(child));
     }
 
     void IGUIWidget::RemoveChild(Ref<IGUIWidget> child) {
@@ -200,10 +216,14 @@ namespace Engivix {
         auto canvasBuilder = SNew(SConstraintCanvas).hFill().vFill();
         auto canvas = dynamic_pointer_cast<SConstraintCanvas>(canvasBuilder.widget);
 
-        for (auto& child : m_Children) {
-            auto childWidget = child->Build();
-            const glm::vec2 slotSize = child->HasExplicitSize() ? child->GetSize() : glm::vec2(0.0f);
-            canvas->addSlot(childWidget, ToSlateAnchor(child->GetAnchor()), child->GetOffset(), slotSize, child->GetPivot());
+        if (canvas) {
+            for (auto& child : m_Children) {
+                if (!child) continue;
+                auto childWidget = child->Build();
+                if (!childWidget) continue;
+                const glm::vec2 slotSize = child->HasExplicitSize() ? child->GetSize() : glm::vec2(0.0f);
+                canvas->addSlot(childWidget, ToSlateAnchor(child->GetAnchor()), child->GetOffset(), slotSize, child->GetPivot());
+            }
         }
 
         auto border = SNew(SBorder)
@@ -226,10 +246,14 @@ namespace Engivix {
         auto canvasBuilder = SNew(SConstraintCanvas).hFill().vFill();
         auto canvas = dynamic_pointer_cast<SConstraintCanvas>(canvasBuilder.widget);
         
-        for (auto& child : m_Children) {
-            auto childWidget = child->Build();
-            const glm::vec2 slotSize = child->HasExplicitSize() ? child->GetSize() : glm::vec2(0.0f);
-            canvas->addSlot(childWidget, ToSlateAnchor(child->GetAnchor()), child->GetOffset(), slotSize, child->GetPivot());
+        if (canvas) {
+            for (auto& child : m_Children) {
+                if (!child) continue;
+                auto childWidget = child->Build();
+                if (!childWidget) continue;
+                const glm::vec2 slotSize = child->HasExplicitSize() ? child->GetSize() : glm::vec2(0.0f);
+                canvas->addSlot(childWidget, ToSlateAnchor(child->GetAnchor()), child->GetOffset(), slotSize, child->GetPivot());
+            }
         }
         
         m_UIPanel = canvas;
@@ -357,12 +381,13 @@ namespace Engivix {
         IGUIWidget::Update(deltaTime);
         // Advance SButton spring animations in headless/manual UIEngine loops (windowed apps tick via UIBackend).
         if (m_UIButton && !Engivix::UI::UIApplication::isSet()) {
-            m_UIButton->tick(std::max(0.0f, deltaTime));
+            const float dt = (std::isfinite(deltaTime) && deltaTime > 0.0f) ? deltaTime : 0.0f;
+            m_UIButton->tick(dt);
         }
     }
 
     // --- IGUIBox ---
-    static Engivix::UI::HAlign ParseHAlign(const std::string& align, Engivix::UI::HAlign fallback) {
+    static Engivix::UI::HAlign ParseHAlign(std::string_view align, Engivix::UI::HAlign fallback) {
         if (align == "Left")   return Engivix::UI::HAlign::Left;
         if (align == "Center") return Engivix::UI::HAlign::Center;
         if (align == "Right")  return Engivix::UI::HAlign::Right;
@@ -370,7 +395,7 @@ namespace Engivix {
         return fallback;
     }
 
-    static Engivix::UI::VAlign ParseVAlign(const std::string& align, Engivix::UI::VAlign fallback) {
+    static Engivix::UI::VAlign ParseVAlign(std::string_view align, Engivix::UI::VAlign fallback) {
         if (align == "Top")    return Engivix::UI::VAlign::Top;
         if (align == "Center") return Engivix::UI::VAlign::Center;
         if (align == "Bottom") return Engivix::UI::VAlign::Bottom;
@@ -393,7 +418,9 @@ namespace Engivix {
         if (m_Orientation == Orientation::Vertical) {
             auto vBox = SNew(SVerticalBox).spacing(m_Spacing).padding(pad);
             for (auto& child : m_Children) {
+                if (!child) continue;
                 auto childWidget = child->Build();
+                if (!childWidget) continue;
                 applyExplicitChildSize(child, childWidget);
                 auto slot = vSlot().autoHeight().content(childWidget);
                 HAlign ha = ParseHAlign(child->GetHAlign(), HAlign::Center);
@@ -407,7 +434,9 @@ namespace Engivix {
         } else {
             auto hBox = SNew(SHorizontalBox).spacing(m_Spacing).padding(pad);
             for (auto& child : m_Children) {
+                if (!child) continue;
                 auto childWidget = child->Build();
+                if (!childWidget) continue;
                 applyExplicitChildSize(child, childWidget);
                 auto slot = hSlot().autoWidth().content(childWidget);
                 VAlign va = ParseVAlign(child->GetVAlign(), VAlign::Center);
@@ -427,6 +456,7 @@ namespace Engivix {
 
     // --- IGUIProgressBar ---
     void IGUIProgressBar::SetValue(float value) {
+        if (!std::isfinite(value)) return;
         m_Value = std::clamp(value, 0.0f, 1.0f);
         if (m_UIProgress) m_UIProgress->value(m_Value);
     }
@@ -456,14 +486,21 @@ namespace Engivix {
 
     // --- IGUISlider ---
     void IGUISlider::SetValue(float value) {
-        m_Value = std::clamp(value, m_Min, m_Max);
+        if (!std::isfinite(value)) return;
+        const float lo = std::min(m_Min, m_Max);
+        const float hi = std::max(m_Min, m_Max);
+        m_Value = std::clamp(value, lo, hi);
         if (m_UISlider) m_UISlider->value(m_Value);
     }
 
     void IGUISlider::SetRange(float min, float max) {
+        if (!std::isfinite(min)) min = 0.0f;
+        if (!std::isfinite(max)) max = 1.0f;
+        if (min > max) std::swap(min, max);
         m_Min = min;
         m_Max = max;
-        if (m_UISlider) m_UISlider->minValue(min).maxValue(max);
+        m_Value = std::clamp(m_Value, m_Min, m_Max);
+        if (m_UISlider) m_UISlider->minValue(m_Min).maxValue(m_Max).value(m_Value);
     }
 
     Ref<Engivix::UI::SWidget> IGUISlider::Build() {

@@ -29,10 +29,10 @@
 #include "Engivix/Scene/Entity.h"
 #include "Engivix/Scene/Components.h"
 #include "Engivix/Scene/PrefabSerializer.h"
-#include "Engivix/Core/AutoSaveManager.h"
+#include "Engivix/EditorSupport/AutoSaveManager.h"
 #include "Engivix/Core/ScalabilityManager.h"
 #include "Engivix/Core/PerformanceDiagnosticsManager.h"
-#include "Engivix/Core/SmartBuildStripper.h"
+#include "Engivix/EditorSupport/SmartBuildStripper.h"
 #include "Engivix/Navigation/NavMeshManager.h"
 #include "Engivix/Scene/SceneSerializer.h"
 #include "Engivix/Scene/SceneCommands.h"
@@ -166,7 +166,13 @@ namespace Engivix {
                             opt.targetBackend = backend;
                             opt.debugName = filename;
 
-                            if (filename.find("CS") != std::string::npos || filename.find("Cull") != std::string::npos || filename.find("HiZ") != std::string::npos || filename.find("Simulate") != std::string::npos || filename.find("RayTracing") != std::string::npos) {
+                            if (filename == "ParticleSimulate.hlsl") {
+                                opt.stage = nvrhi::ShaderType::Compute;
+                                opt.entryPoint = "ParticleSimulateCS";
+                            } else if (filename == "RayTracing.hlsl") {
+                                opt.stage = nvrhi::ShaderType::Compute;
+                                opt.entryPoint = "RayTracedReflectionsCS";
+                            } else if (filename.find("CS") != std::string::npos || filename.find("Cull") != std::string::npos || filename.find("HiZ") != std::string::npos || filename.find("Simulate") != std::string::npos) {
                                 opt.stage = nvrhi::ShaderType::Compute;
                                 opt.entryPoint = "main";
                             } else {
@@ -436,6 +442,12 @@ namespace Engivix {
             state.NvrhiSceneRenderer = std::make_shared<NVRHISceneRenderer>();
             state.NvrhiSceneRenderer->Init();
             state.NvrhiSceneRenderer->SetRenderPath(NVRHIRenderPath::Deferred);
+            // Enable ACES Filmic tone mapping + calibrated HDR bloom by default so high-emissive
+            // objects (e.g. Portal_Orange_1) glow smoothly instead of hard-clipping.
+            state.NvrhiSceneRenderer->SetPostProcessingEnabled(true);
+            state.NvrhiSceneRenderer->SetBloomEnabled(true);
+            state.NvrhiSceneRenderer->SetBloomThreshold(1.0f);
+            state.NvrhiSceneRenderer->SetBloomIntensity(0.25f);
         }
 
         // Pre-warm camera preview renderer and visualizer mesh to eliminate first-time spawn freeze
@@ -540,7 +552,10 @@ namespace Engivix {
             if (auto renderer = m_EditorUI->GetState().NvrhiSceneRenderer) {
                 renderer->ClearSelectedEntities();
             }
+            m_EditorUI->SetViewportHovered(false);
+            m_EditorUI->GetState().ViewportRect = glm::vec4(0.0f);
         }
+        Input::SetCursorMode(CursorMode::Normal);
 
         const std::string previousProjectRoot = VFS::GetActiveProjectRoot();
         VFS::Unmount("Content");
@@ -610,23 +625,17 @@ namespace Engivix {
 
         std::string lastLevel = m_ProjectManager->GetLastLevel();
         std::string levelToLoad = lastLevel;
+        std::filesystem::path contentRoot = std::filesystem::path(projectDir) / "Content";
 
         auto settings = m_ProjectManager->GetSettings();
         if (settings.StartupLevel.empty() || settings.StartupLevel == "None") {
             std::vector<std::string> levels;
             try {
-                for (const auto& entry : std::filesystem::recursive_directory_iterator(projectDir)) {
-                    if (entry.is_regular_file() && entry.path().extension() == ".exlvl") {
-                        auto relPath = entry.path().lexically_relative(projectDir).string();
-                        if (relPath.find("bin/") == 0 || relPath.find("bin\\") == 0 ||
-                            relPath.find("src/") == 0 || relPath.find("src\\") == 0 ||
-                            relPath.find("build/") == 0 || relPath.find("build\\") == 0 ||
-                            relPath.find(".git/") == 0 || relPath.find(".git\\") == 0 ||
-                            relPath.find(".vs/") == 0 || relPath.find(".vs\\") == 0 ||
-                            relPath.find("Saved/") == 0 || relPath.find("Saved\\") == 0) {
-                            continue;
+                if (std::filesystem::exists(contentRoot)) {
+                    for (const auto& entry : std::filesystem::recursive_directory_iterator(contentRoot)) {
+                        if (entry.is_regular_file() && entry.path().extension() == ".exlvl") {
+                            levels.push_back(entry.path().filename().string());
                         }
-                        levels.push_back(entry.path().filename().string());
                     }
                 }
             } catch (...) {}
@@ -642,15 +651,28 @@ namespace Engivix {
         if (levelToLoad.empty() || !std::filesystem::exists(levelToLoad)) {
             std::string startupLevelName = m_ProjectManager->GetSettings().StartupLevel;
             if (!startupLevelName.empty() && startupLevelName != "None") {
-                std::string projectDir = std::filesystem::path(path).parent_path().string();
-                try {
-                    for (auto const& dir_entry : std::filesystem::recursive_directory_iterator(projectDir)) {
-                        if (dir_entry.path().filename().string() == startupLevelName) {
-                            levelToLoad = dir_entry.path().string();
-                            break;
-                        }
+                // Industry-standard resolution: strictly inside <ProjectDir>/Content/ (never build/, Saved/, Dist/, etc.)
+                std::vector<std::filesystem::path> directCandidates = {
+                    contentRoot / "Levels" / startupLevelName,
+                    contentRoot / startupLevelName,
+                    std::filesystem::path(projectDir) / startupLevelName
+                };
+                for (const auto& cand : directCandidates) {
+                    if (std::filesystem::is_regular_file(cand)) {
+                        levelToLoad = cand.lexically_normal().string();
+                        break;
                     }
-                } catch (...) {}
+                }
+                if (levelToLoad.empty() && std::filesystem::exists(contentRoot)) {
+                    try {
+                        for (auto const& dir_entry : std::filesystem::recursive_directory_iterator(contentRoot)) {
+                            if (dir_entry.is_regular_file() && dir_entry.path().filename().string() == startupLevelName) {
+                                levelToLoad = dir_entry.path().lexically_normal().string();
+                                break;
+                            }
+                        }
+                    } catch (...) {}
+                }
             }
         }
 
@@ -689,6 +711,7 @@ namespace Engivix {
         
         SplashScreen::Update(0.96f, "Restoring User Settings & Panels...");
         m_EditorUI->LoadUserSettings();
+        SetViewportGridVisible(m_ProjectManager->GetViewportGridForLevel(GetSceneManager().GetActiveLevelPath()), false);
 
         // Immediately set the root widget so Frame 1 renders the complete editor UI
         if (m_UIBackend.get() != nullptr) {
@@ -857,6 +880,9 @@ namespace Engivix {
         
         GetSceneManager().SaveSceneAs(path);
         m_ProjectManager->AddRecentLevel(path);
+        if (m_EditorUI) {
+            m_ProjectManager->SetViewportGridForLevel(path, m_EditorUI->GetState().ShowViewportGrid);
+        }
         AutoSaveManager::Get().NotifyLevelChanged(path);
 
         // Auto-assign as default Startup Level if none is currently set
@@ -874,12 +900,34 @@ namespace Engivix {
     {
         Application::LoadScene(path);
         m_ProjectManager->AddRecentLevel(path);
+        SetViewportGridVisible(m_ProjectManager->GetViewportGridForLevel(path), false);
     }
 
     void EditorApp::NewScene(const NewSceneOptions& options)
     {
         Application::NewScene(options);
         m_ProjectManager->SetLastLevel(GetSceneManager().GetActiveLevelPath());
+        SetViewportGridVisible(true, false);
+    }
+
+    void EditorApp::SetViewportGridVisible(bool visible, bool persist)
+    {
+        if (m_EditorUI) {
+            auto& state = m_EditorUI->GetState();
+            state.ShowViewportGrid = visible;
+            if (state.NvrhiSceneRenderer) {
+                state.NvrhiSceneRenderer->SetShowGrid(visible);
+            }
+            if (auto vp = state.Viewport.lock()) {
+                vp->invalidate(Engivix::UI::SWidget::EInvalidateReason::Paint);
+            }
+        }
+        if (persist && m_ProjectManager) {
+            std::string activeLevel = GetSceneManager().GetActiveLevelPath();
+            if (!activeLevel.empty()) {
+                m_ProjectManager->SetViewportGridForLevel(activeLevel, visible);
+            }
+        }
     }
 
     void EditorApp::DuplicateSelected()
@@ -1131,6 +1179,11 @@ namespace Engivix {
 
                     view = m_EditorUI->GetEditorCamera().GetViewMatrix();
                     proj = m_EditorUI->GetEditorCamera().GetProjection();
+                }
+
+                // Keep bone/socket attachments (weapons, shields, VFX) synced live in Edit Mode too (UE5/Unity parity)
+                if (activeScene) {
+                    activeScene->UpdateSocketAttachments();
                 }
 
                 state.NvrhiSceneRenderer->RenderScene(activeScene, view, proj, state.NvrhiViewport.get(), deltaTime);
@@ -1529,6 +1582,19 @@ namespace Engivix {
             return;
         }
 
+        // F8: Eject / Possess during Play-In-Editor (toggle free cursor & simulation pause)
+        if (!control && !alt && !shift && e.Code == Engivix::KeyCode::F8 && GetSceneManager().IsPlaying()) {
+            if (auto scene = GetSceneManager().GetActiveScene()) {
+                const bool nextPaused = !scene->IsPaused();
+                scene->SetPaused(nextPaused);
+                Engivix::Input::SetCursorMode(nextPaused ? Engivix::CursorMode::Normal : Engivix::CursorMode::Locked);
+                if (m_EditorUI) {
+                    m_EditorUI->ShowNotification(nextPaused ? "PIE Ejected (Paused - press F8 to Possess)" : "PIE Possessed (Resumed)", 0);
+                }
+            }
+            return;
+        }
+
         if (control) {
             if (e.Code == Engivix::KeyCode::K) {
                 if (GetSceneManager().IsPlaying()) {
@@ -1584,6 +1650,9 @@ namespace Engivix {
             title += " - " + std::filesystem::path(path).stem().string();
             if (GetSceneManager().IsDirty()) title += "*";
         }
+#if defined(ENG_BUILD_DEBUG) || defined(_DEBUG) || !defined(NDEBUG)
+        title += " [DEBUG BUILD]";
+#endif
         GetWindowManager().SetTitle(title);
         if (m_EditorUI && m_EditorUI->GetState().LevelEditorTab) {
             m_EditorUI->GetState().LevelEditorTab->setDirty(GetSceneManager().IsDirty());
@@ -1931,7 +2000,7 @@ namespace Engivix {
         if (modifiedCount == 0) {
             Application::Get().OnSceneStop();
             if (m_EditorUI && m_EditorUI->GetState().Selection) {
-                m_EditorUI->GetState().Selection->SetSelection(entt::null);
+                m_EditorUI->GetState().Selection->ClearSelectionAndHistory();
             }
             if (m_EditorUI) {
                 OutlinerPanel::Refresh(m_EditorUI.get());
@@ -1972,27 +2041,40 @@ namespace Engivix {
                 ]
         );
 
-        dialog->addAction("Cancel", [dialog]() {
-            dialog->close(false);
+        WeakRef<SFormDialog> weakDialog = dialog;
+        dialog->addAction("Cancel", [weakDialog]() {
+            if (auto d = weakDialog.lock()) {
+                d->close(false);
+            }
         });
 
-        dialog->addAction("Discard", [this, dialog]() {
-            dialog->close(true);
+        dialog->addAction("Discard", [this, weakDialog]() {
+            if (auto d = weakDialog.lock()) {
+                d->close(true);
+            }
             GetSceneManager().ClearSimulationChanges();
             Application::Get().OnSceneStop();
             if (m_EditorUI && m_EditorUI->GetState().Selection) {
-                m_EditorUI->GetState().Selection->SetSelection(entt::null);
+                m_EditorUI->GetState().Selection->ClearSelectionAndHistory();
+            }
+            if (m_EditorUI) {
+                OutlinerPanel::Refresh(m_EditorUI.get());
             }
             UpdateWindowTitle();
         });
 
-        dialog->addAction("Keep Changes", [this, dialog]() {
-            dialog->close(true);
+        dialog->addAction("Keep Changes", [this, weakDialog]() {
+            if (auto d = weakDialog.lock()) {
+                d->close(true);
+            }
             size_t kept = GetSceneManager().KeepAllSimulationChanges();
             ENG_INFO("Simulation changes: Kept {} modified elements in Editor scene.", kept);
             Application::Get().OnSceneStop();
             if (m_EditorUI && m_EditorUI->GetState().Selection) {
-                m_EditorUI->GetState().Selection->SetSelection(entt::null);
+                m_EditorUI->GetState().Selection->ClearSelectionAndHistory();
+            }
+            if (m_EditorUI) {
+                OutlinerPanel::Refresh(m_EditorUI.get());
             }
             UpdateWindowTitle();
         }, true);

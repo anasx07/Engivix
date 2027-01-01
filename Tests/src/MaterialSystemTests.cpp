@@ -15,6 +15,7 @@
 #include "Engivix/Renderer/DrawCommand.h"
 #include "Engivix/Renderer/Framebuffer.h"
 #include "Engivix/Renderer/ShaderPreprocessor.h"
+#include "Engivix/Renderer/ProceduralTextureGenerator.h"
 #include <memory>
 #include <vector>
 #include <fstream>
@@ -1885,6 +1886,104 @@ namespace Engivix {
         Renderer3D::SetCustomTime(5.5f, 5.4833f);
         EXPECT_FLOAT_EQ(Renderer3D::GetCurrentTime(), 5.5f);
         EXPECT_FLOAT_EQ(Renderer3D::GetPrevTime(), 5.4833f);
+    }
+
+    TEST(MaterialSystemTests, ProceduralTexture_AllPresetsSeamlessAndValid) {
+        auto presets = ProceduralTextureGenerator::GetAvailablePresets();
+        ASSERT_GE(presets.size(), 10u);
+
+        for (const auto& presetName : presets) {
+            ProceduralTexturePreset parsed = ProceduralTexturePreset::Stone;
+            ASSERT_TRUE(ProceduralTextureGenerator::ParsePreset(presetName, parsed)) << "Failed to parse preset: " << presetName;
+
+            ProceduralTextureParams params;
+            params.Preset = parsed;
+            params.Size = 64;
+            params.Seed = 42;
+            params.TileRepeat = 1;
+
+            ProceduralTextureMaps maps;
+            ASSERT_TRUE(ProceduralTextureGenerator::GenerateMaps(params, maps)) << "GenerateMaps failed for: " << presetName;
+            EXPECT_EQ(maps.Width, 64u);
+            EXPECT_EQ(maps.Height, 64u);
+            EXPECT_EQ(maps.AlbedoRGB.size(), 64u * 64u * 3u);
+            EXPECT_EQ(maps.NormalRGB.size(), 64u * 64u * 3u);
+            EXPECT_EQ(maps.RoughnessRGB.size(), 64u * 64u * 3u);
+            EXPECT_EQ(maps.AORGB.size(), 64u * 64u * 3u);
+
+            // Verify tangent-space normals are valid unit vectors with positive Z, and albedo is non-flat.
+            uint8_t minLuma = 255, maxLuma = 0;
+            for (size_t i = 0; i < 64u * 64u; ++i) {
+                float nx = (maps.NormalRGB[i * 3 + 0] / 255.0f) * 2.0f - 1.0f;
+                float ny = (maps.NormalRGB[i * 3 + 1] / 255.0f) * 2.0f - 1.0f;
+                float nz = (maps.NormalRGB[i * 3 + 2] / 255.0f) * 2.0f - 1.0f;
+                float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+                EXPECT_NEAR(len, 1.0f, 0.08f) << "Non-unit normal in preset " << presetName;
+                EXPECT_GT(nz, 0.1f) << "Inverted normal Z in preset " << presetName;
+
+                uint8_t luma = static_cast<uint8_t>((int(maps.AlbedoRGB[i * 3 + 0]) + maps.AlbedoRGB[i * 3 + 1] + maps.AlbedoRGB[i * 3 + 2]) / 3);
+                minLuma = std::min(minLuma, luma);
+                maxLuma = std::max(maxLuma, luma);
+            }
+            EXPECT_GT(int(maxLuma) - int(minLuma), 3) << "Flat albedo in preset " << presetName;
+
+            // Metal preset must report metallic detail.
+            if (parsed == ProceduralTexturePreset::Metal) {
+                EXPECT_TRUE(maps.HasMetallicDetail);
+                EXPECT_GT(maps.AverageMetallic, 0.4f);
+            }
+        }
+    }
+
+    TEST(MaterialSystemTests, ProceduralTexture_WetnessORMAndPngExport) {
+        ProceduralTextureParams dryParams;
+        dryParams.Preset = ProceduralTexturePreset::Asphalt;
+        dryParams.Size = 64;
+        dryParams.Seed = 99;
+        dryParams.Wetness = 0.0f;
+
+        ProceduralTextureMaps dryMaps;
+        ASSERT_TRUE(ProceduralTextureGenerator::GenerateMaps(dryParams, dryMaps));
+
+        ProceduralTextureParams wetParams = dryParams;
+        wetParams.Wetness = 0.85f;
+        wetParams.GenerateORM = true;
+
+        ProceduralTextureMaps wetMaps;
+        ASSERT_TRUE(ProceduralTextureGenerator::GenerateMaps(wetParams, wetMaps));
+
+        // Wet puddles must lower average roughness compared to dry asphalt
+        EXPECT_LT(wetMaps.AverageRoughness, dryMaps.AverageRoughness);
+        ASSERT_EQ(wetMaps.ORMRGB.size(), 64u * 64u * 3u);
+        // Verify ORM channel packing matches AO (R), Roughness (G), Metallic (B)
+        EXPECT_EQ(wetMaps.ORMRGB[0], wetMaps.AORGB[0]);
+        EXPECT_EQ(wetMaps.ORMRGB[1], wetMaps.RoughnessRGB[0]);
+        EXPECT_EQ(wetMaps.ORMRGB[2], wetMaps.MetallicRGB[0]);
+
+        // Export PNGs to temp folder and verify PNG magic signature
+        std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "engivix_proc_tex_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tempDir, ec);
+
+        auto res = ProceduralTextureGenerator::GenerateToFiles(wetParams, tempDir.string(), "T_Test_WetAsphalt");
+        ASSERT_TRUE(res.Success) << res.Error;
+        EXPECT_TRUE(std::filesystem::exists(res.AlbedoPath));
+        EXPECT_TRUE(std::filesystem::exists(res.NormalPath));
+        EXPECT_TRUE(std::filesystem::exists(res.RoughnessPath));
+        EXPECT_TRUE(std::filesystem::exists(res.AOPath));
+        EXPECT_TRUE(std::filesystem::exists(res.ORMPath));
+
+        std::ifstream f(res.AlbedoPath, std::ios::binary);
+        ASSERT_TRUE(f.is_open());
+        unsigned char sig[8] = {};
+        f.read(reinterpret_cast<char*>(sig), 8);
+        EXPECT_EQ(sig[0], 0x89);
+        EXPECT_EQ(sig[1], 'P');
+        EXPECT_EQ(sig[2], 'N');
+        EXPECT_EQ(sig[3], 'G');
+        f.close();
+
+        std::filesystem::remove_all(tempDir, ec);
     }
 
 }

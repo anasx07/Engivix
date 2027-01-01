@@ -1,4 +1,5 @@
 #include "Engivix/Audio/AudioMixer.h"
+#include "Engivix/Audio/AudioCue.h"
 #include "Engivix/Scripting/LuaScript.h"
 #include "Engivix/Application.h"
 #include "Engivix/Core/AssetManager.h"
@@ -17,6 +18,7 @@
 #include "Engivix/Scripting/ScriptEngine.h"
 #include "Engivix/UI/IGUI.h"
 #include "Engivix/UI/UIEngine.h"
+#include "Engivix/Gameplay/VehicleRigScript.h"
 #include "Gameplay/GameplayRuntimeHelpers.h"
 #include "Engivix/Renderer/NVRHI/NVRHIContext.h"
 #include "Engivix/Renderer/NVRHI/NVRHIDeviceManager.h"
@@ -24,6 +26,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <string_view>
 
 extern "C" {
     #include "lua.h"
@@ -54,6 +57,10 @@ namespace Engivix {
         std::unordered_map<std::string, float>& GetLuaUIFloatBindings() {
             static std::unordered_map<std::string, float> s_Floats;
             return s_Floats;
+        }
+
+        inline bool IsFiniteVec3(const glm::vec3& v) noexcept {
+            return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
         }
 
         LuaScript* GetCurrentLuaSelf(lua_State* L) {
@@ -100,7 +107,7 @@ namespace Engivix {
             const char* moduleName = luaL_checkstring(L, 1);
             std::string rel = moduleName ? moduleName : "";
             std::replace(rel.begin(), rel.end(), '.', '/');
-            if (rel.size() < 4 || rel.substr(rel.size() - 4) != ".lua") {
+            if (!rel.ends_with(".lua")) {
                 rel += ".lua";
             }
 
@@ -276,7 +283,7 @@ namespace Engivix {
         if (!scene->GetRegistry().valid(handle)) return 0;
 
         auto& mr = scene->GetRegistry().get_or_emplace<MeshRendererComponent>(handle);
-        std::string shape = shapeStr ? shapeStr : "Cube";
+        std::string_view shape = shapeStr ? shapeStr : "Cube";
         if (shape == "Sphere" || shape == "sphere") {
             mr.MeshCached = Renderer3D::GetSphereMesh();
         } else if (shape == "Cylinder" || shape == "cylinder") {
@@ -306,6 +313,7 @@ namespace Engivix {
 
         auto& mr = scene->GetRegistry().get_or_emplace<MeshRendererComponent>(handle);
         GameplayHelpers::EnsureEntityMaterialInstance(mr);
+        if (!mr.MaterialCached) return 0;
         mr.MaterialCached->SetColor("AlbedoColor", glm::vec4(r, g, b, a));
         mr.MaterialCached->SetScalar("Opacity", a);
         mr.MaterialCached->SetScalar("Metallic", metallic);
@@ -350,6 +358,7 @@ namespace Engivix {
 
         auto& mr = scene->GetRegistry().get_or_emplace<MeshRendererComponent>(handle);
         GameplayHelpers::EnsureEntityMaterialInstance(mr);
+        if (!mr.MaterialCached) return 0;
         mr.MaterialCached->SetVector2(paramName, glm::vec2(x, y));
         GameplayHelpers::SyncEntityMaterialCache(mr);
         return 0;
@@ -368,6 +377,7 @@ namespace Engivix {
 
         auto& mr = scene->GetRegistry().get_or_emplace<MeshRendererComponent>(handle);
         GameplayHelpers::EnsureEntityMaterialInstance(mr);
+        if (!mr.MaterialCached) return 0;
         mr.MaterialCached->SetVector3(paramName, glm::vec3(x, y, z));
         GameplayHelpers::SyncEntityMaterialCache(mr);
         return 0;
@@ -463,15 +473,19 @@ namespace Engivix {
         float ty = static_cast<float>(luaL_checknumber(L, 3));
         float tz = static_cast<float>(luaL_checknumber(L, 4));
 
+        const glm::vec3 target(tx, ty, tz);
+        if (!IsFiniteVec3(target)) return 0;
+
         Scene* scene = GetCurrentLuaScene(L);
         entt::entity handle = static_cast<entt::entity>(entId);
         if (scene && scene->GetRegistry().valid(handle) && scene->GetRegistry().all_of<TransformComponent>(handle)) {
             auto& tc = scene->GetRegistry().get<TransformComponent>(handle);
-            glm::vec3 dir = glm::vec3(tx, ty, tz) - tc.Translation;
+            glm::vec3 dir = target - tc.Translation;
             float len = glm::length(dir);
             if (len > 1e-5f) {
                 dir /= len;
-                glm::quat q = glm::quatLookAt(dir, glm::vec3(0.0f, 1.0f, 0.0f));
+                const glm::vec3 up = (std::abs(dir.y) > 0.999f) ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+                glm::quat q = glm::quatLookAt(dir, up);
                 tc.SetRotation(q);
             }
         }
@@ -500,12 +514,11 @@ namespace Engivix {
 
     static int Lua_Physics_ApplyImpulse(lua_State* L) {
         uint32_t entId = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-        float ix = static_cast<float>(luaL_checknumber(L, 2));
-        float iy = static_cast<float>(luaL_checknumber(L, 3));
-        float iz = static_cast<float>(luaL_checknumber(L, 4));
+        const glm::vec3 impulse(static_cast<float>(luaL_checknumber(L, 2)), static_cast<float>(luaL_checknumber(L, 3)), static_cast<float>(luaL_checknumber(L, 4)));
+        if (!IsFiniteVec3(impulse)) return 0;
         if (Scene* scene = GetCurrentLuaScene(L)) {
             if (PhysicsWorld* pw = scene->GetPhysicsWorld()) {
-                pw->AddLinearImpulse(entId, glm::vec3(ix, iy, iz));
+                pw->AddLinearImpulse(entId, impulse);
             }
         }
         return 0;
@@ -513,12 +526,11 @@ namespace Engivix {
 
     static int Lua_Physics_AddForce(lua_State* L) {
         uint32_t entId = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-        float fx = static_cast<float>(luaL_checknumber(L, 2));
-        float fy = static_cast<float>(luaL_checknumber(L, 3));
-        float fz = static_cast<float>(luaL_checknumber(L, 4));
+        const glm::vec3 force(static_cast<float>(luaL_checknumber(L, 2)), static_cast<float>(luaL_checknumber(L, 3)), static_cast<float>(luaL_checknumber(L, 4)));
+        if (!IsFiniteVec3(force)) return 0;
         if (Scene* scene = GetCurrentLuaScene(L)) {
             if (PhysicsWorld* pw = scene->GetPhysicsWorld()) {
-                pw->AddForce(entId, glm::vec3(fx, fy, fz));
+                pw->AddForce(entId, force);
             }
         }
         return 0;
@@ -526,12 +538,11 @@ namespace Engivix {
 
     static int Lua_Physics_AddTorque(lua_State* L) {
         uint32_t entId = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-        float tx = static_cast<float>(luaL_checknumber(L, 2));
-        float ty = static_cast<float>(luaL_checknumber(L, 3));
-        float tz = static_cast<float>(luaL_checknumber(L, 4));
+        const glm::vec3 torque(static_cast<float>(luaL_checknumber(L, 2)), static_cast<float>(luaL_checknumber(L, 3)), static_cast<float>(luaL_checknumber(L, 4)));
+        if (!IsFiniteVec3(torque)) return 0;
         if (Scene* scene = GetCurrentLuaScene(L)) {
             if (PhysicsWorld* pw = scene->GetPhysicsWorld()) {
-                pw->AddTorque(entId, glm::vec3(tx, ty, tz));
+                pw->AddTorque(entId, torque);
             }
         }
         return 0;
@@ -539,12 +550,11 @@ namespace Engivix {
 
     static int Lua_Physics_AddAngularImpulse(lua_State* L) {
         uint32_t entId = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-        float ix = static_cast<float>(luaL_checknumber(L, 2));
-        float iy = static_cast<float>(luaL_checknumber(L, 3));
-        float iz = static_cast<float>(luaL_checknumber(L, 4));
+        const glm::vec3 impulse(static_cast<float>(luaL_checknumber(L, 2)), static_cast<float>(luaL_checknumber(L, 3)), static_cast<float>(luaL_checknumber(L, 4)));
+        if (!IsFiniteVec3(impulse)) return 0;
         if (Scene* scene = GetCurrentLuaScene(L)) {
             if (PhysicsWorld* pw = scene->GetPhysicsWorld()) {
-                pw->AddAngularImpulse(entId, glm::vec3(ix, iy, iz));
+                pw->AddAngularImpulse(entId, impulse);
             }
         }
         return 0;
@@ -552,12 +562,11 @@ namespace Engivix {
 
     static int Lua_Physics_SetAngularVelocity(lua_State* L) {
         uint32_t entId = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-        float wx = static_cast<float>(luaL_checknumber(L, 2));
-        float wy = static_cast<float>(luaL_checknumber(L, 3));
-        float wz = static_cast<float>(luaL_checknumber(L, 4));
+        const glm::vec3 omega(static_cast<float>(luaL_checknumber(L, 2)), static_cast<float>(luaL_checknumber(L, 3)), static_cast<float>(luaL_checknumber(L, 4)));
+        if (!IsFiniteVec3(omega)) return 0;
         if (Scene* scene = GetCurrentLuaScene(L)) {
             if (PhysicsWorld* pw = scene->GetPhysicsWorld()) {
-                pw->SetAngularVelocity(entId, glm::vec3(wx, wy, wz));
+                pw->SetAngularVelocity(entId, omega);
             }
         }
         return 0;
@@ -577,16 +586,15 @@ namespace Engivix {
 
     static int Lua_Physics_SetLinearVelocity(lua_State* L) {
         uint32_t entId = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-        float vx = static_cast<float>(luaL_checknumber(L, 2));
-        float vy = static_cast<float>(luaL_checknumber(L, 3));
-        float vz = static_cast<float>(luaL_checknumber(L, 4));
+        const glm::vec3 vel(static_cast<float>(luaL_checknumber(L, 2)), static_cast<float>(luaL_checknumber(L, 3)), static_cast<float>(luaL_checknumber(L, 4)));
+        if (!IsFiniteVec3(vel)) return 0;
         if (Scene* scene = GetCurrentLuaScene(L)) {
             if (PhysicsWorld* pw = scene->GetPhysicsWorld()) {
                 entt::entity handle = static_cast<entt::entity>(entId);
                 if (scene->GetRegistry().valid(handle) && scene->GetRegistry().all_of<CharacterControllerComponent>(handle)) {
-                    pw->SetCharacterLinearVelocity(entId, glm::vec3(vx, vy, vz));
+                    pw->SetCharacterLinearVelocity(entId, vel);
                 } else {
-                    pw->SetLinearVelocity(entId, glm::vec3(vx, vy, vz));
+                    pw->SetLinearVelocity(entId, vel);
                 }
             }
         }
@@ -620,18 +628,17 @@ namespace Engivix {
 
     static int Lua_Physics_Teleport(lua_State* L) {
         uint32_t entId = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-        float x = static_cast<float>(luaL_checknumber(L, 2));
-        float y = static_cast<float>(luaL_checknumber(L, 3));
-        float z = static_cast<float>(luaL_checknumber(L, 4));
+        const glm::vec3 pos(static_cast<float>(luaL_checknumber(L, 2)), static_cast<float>(luaL_checknumber(L, 3)), static_cast<float>(luaL_checknumber(L, 4)));
+        if (!IsFiniteVec3(pos)) return 0;
         bool resetVelocity = (lua_gettop(L) >= 5 && lua_toboolean(L, 5) != 0);
         if (Scene* scene = GetCurrentLuaScene(L)) {
             if (PhysicsWorld* pw = scene->GetPhysicsWorld()) {
-                pw->Teleport(entId, glm::vec3(x, y, z), resetVelocity);
+                pw->Teleport(entId, pos, resetVelocity);
             } else {
                 entt::entity handle = static_cast<entt::entity>(entId);
                 if (scene->GetRegistry().valid(handle) && scene->GetRegistry().all_of<TransformComponent>(handle)) {
                     auto& tc = scene->GetRegistry().get<TransformComponent>(handle);
-                    tc.Translation = glm::vec3(x, y, z);
+                    tc.Translation = pos;
                     tc.LastCheckedTranslation = tc.Translation;
                     scene->MarkSceneTransformDirty();
                 }
@@ -687,14 +694,15 @@ namespace Engivix {
     }
 
     static int Lua_Physics_OverlapSphere(lua_State* L) {
-        float x = static_cast<float>(luaL_checknumber(L, 1));
-        float y = static_cast<float>(luaL_checknumber(L, 2));
-        float z = static_cast<float>(luaL_checknumber(L, 3));
+        const glm::vec3 center(static_cast<float>(luaL_checknumber(L, 1)), static_cast<float>(luaL_checknumber(L, 2)), static_cast<float>(luaL_checknumber(L, 3)));
         float radius = static_cast<float>(luaL_checknumber(L, 4));
 
         lua_newtable(L);
+        if (!IsFiniteVec3(center) || !std::isfinite(radius) || radius <= 0.0f) {
+            return 1;
+        }
         Scene* scene = GetCurrentLuaScene(L);
-        auto hits = GameplayHelpers::OverlapSphereEntities(scene, glm::vec3(x, y, z), radius);
+        auto hits = GameplayHelpers::OverlapSphereEntities(scene, center, radius);
         for (size_t i = 0; i < hits.size(); ++i) {
             lua_newtable(L);
             lua_pushinteger(L, static_cast<lua_Integer>(hits[i].EntityID)); lua_setfield(L, -2, "entityID");
@@ -1022,16 +1030,13 @@ namespace Engivix {
         Scene* scene = GetCurrentLuaScene(L);
         if (!scene || !path) return 0;
 
-        Entity sfx = scene->CreateEntity("LuaAudio2D");
-        auto& asc = sfx.AddComponent<AudioSourceComponent>();
-        asc.SoundPath = ResolveLuaProjectPath(path);
-        asc.Bus = AudioMixer::ParseAudioBus(busName ? busName : "SFX");
-        asc.Volume = std::clamp(volume, 0.0f, 1.0f);
-        asc.IsLooping = loop;
-        asc.Is3D = false;
-        asc.IsPlaying = true;
-        asc.CurrentVolume = AudioMixer::Get().ComputeSourceGain(asc);
-        lua_pushinteger(L, static_cast<lua_Integer>(static_cast<uint32_t>(sfx.GetHandle())));
+        const std::string resolved = ResolveLuaProjectPath(path);
+        const AudioBus bus = AudioMixer::ParseAudioBus(busName ? busName : "SFX");
+
+        // All 2D playback (one-shot and looping) uses the pooled voice array in AudioMixer
+        // with cached sound buffers instead of allocating transient ECS entities.
+        const uint32_t handleId = AudioMixer::Get().PlayPooled2D(scene, resolved, volume, loop, bus);
+        lua_pushinteger(L, static_cast<lua_Integer>(handleId));
         return 1;
     }
 
@@ -1112,16 +1117,8 @@ namespace Engivix {
         Scene* scene = GetCurrentLuaScene(L);
         if (!scene || !path) return 0;
 
-        Entity sfx = scene->CreateEntity("LuaAudioSFX");
-        auto& asc = sfx.AddComponent<AudioSourceComponent>();
-        asc.SoundPath = ResolveLuaProjectPath(path);
-        asc.Bus = AudioBus::SFX;
-        asc.Volume = std::clamp(volume, 0.0f, 1.0f);
-        asc.IsLooping = loop;
-        asc.Is3D = false;
-        asc.IsPlaying = true;
-        asc.CurrentVolume = AudioMixer::Get().ComputeSourceGain(asc);
-        lua_pushinteger(L, static_cast<lua_Integer>(static_cast<uint32_t>(sfx.GetHandle())));
+        const uint32_t handleId = AudioMixer::Get().PlayPooled2D(scene, ResolveLuaProjectPath(path), volume, loop, AudioBus::SFX);
+        lua_pushinteger(L, static_cast<lua_Integer>(handleId));
         return 1;
     }
 
@@ -1137,46 +1134,54 @@ namespace Engivix {
         Scene* scene = GetCurrentLuaScene(L);
         if (!scene || !path) return 0;
 
-        Entity sfx = scene->CreateEntity("LuaAudio3D");
-        sfx.GetComponent<TransformComponent>().Translation = glm::vec3(x, y, z);
-        auto& asc = sfx.AddComponent<AudioSourceComponent>();
-        asc.SoundPath = ResolveLuaProjectPath(path);
-        asc.Bus = AudioMixer::ParseAudioBus(busName ? busName : "SFX");
-        asc.Volume = std::clamp(volume, 0.0f, 1.0f);
-        asc.MinDistance = minDist;
-        asc.MaxDistance = maxDist;
-        asc.Is3D = true;
-        asc.IsPlaying = true;
-        asc.CurrentVolume = AudioMixer::Get().ComputeSourceGain(asc);
-        lua_pushinteger(L, static_cast<lua_Integer>(static_cast<uint32_t>(sfx.GetHandle())));
+        const AudioBus bus = AudioMixer::ParseAudioBus(busName ? busName : "SFX");
+        const uint32_t handleId = AudioMixer::Get().PlayPooled3D(
+            scene, ResolveLuaProjectPath(path), x, y, z, volume, minDist, maxDist, false, bus);
+        lua_pushinteger(L, static_cast<lua_Integer>(handleId));
+        return 1;
+    }
+
+    static int Lua_Audio_SetPitch(lua_State* L) {
+        Scene* scene = GetCurrentLuaScene(L);
+        if (!scene || !lua_isinteger(L, 1)) return 0;
+        const uint32_t id = static_cast<uint32_t>(lua_tointeger(L, 1));
+        const float pitch = static_cast<float>(luaL_optnumber(L, 2, 1.0));
+        AudioMixer::Get().SetSourcePitch(scene, id, pitch);
+        return 0;
+    }
+
+    static int Lua_Audio_PlayCue(lua_State* L) {
+        Scene* scene = GetCurrentLuaScene(L);
+        const char* path = luaL_checkstring(L, 1);
+        const float volume = static_cast<float>(luaL_optnumber(L, 2, 1.0));
+        const uint32_t h = (scene && path) ? AudioCuePlayer::Get().PlayCue2D(scene, ResolveLuaProjectPath(path), volume) : 0;
+        lua_pushinteger(L, static_cast<lua_Integer>(h));
+        return 1;
+    }
+
+    static int Lua_Audio_PlayCueAt(lua_State* L) {
+        Scene* scene = GetCurrentLuaScene(L);
+        const char* path = luaL_checkstring(L, 1);
+        const float x = static_cast<float>(luaL_checknumber(L, 2));
+        const float y = static_cast<float>(luaL_checknumber(L, 3));
+        const float z = static_cast<float>(luaL_checknumber(L, 4));
+        const float volume = static_cast<float>(luaL_optnumber(L, 5, 1.0));
+        const uint32_t h = (scene && path) ? AudioCuePlayer::Get().PlayCue3D(scene, ResolveLuaProjectPath(path), x, y, z, volume) : 0;
+        lua_pushinteger(L, static_cast<lua_Integer>(h));
         return 1;
     }
 
     static int Lua_Audio_Pause(lua_State* L) {
         Scene* scene = GetCurrentLuaScene(L);
         if (!scene || !lua_isinteger(L, 1)) return 0;
-        entt::entity handle = static_cast<entt::entity>(static_cast<uint32_t>(lua_tointeger(L, 1)));
-        if (scene->GetRegistry().valid(handle) && scene->GetRegistry().all_of<AudioSourceComponent>(handle)) {
-            auto& asc = scene->GetRegistry().get<AudioSourceComponent>(handle);
-            if (asc.IsPlaying) {
-                asc.IsPaused = true;
-                asc.PausedByScene = false;
-                asc.CurrentVolume = 0.0f;
-            }
-        }
+        AudioMixer::Get().PauseSource(scene, static_cast<uint32_t>(lua_tointeger(L, 1)));
         return 0;
     }
 
     static int Lua_Audio_Resume(lua_State* L) {
         Scene* scene = GetCurrentLuaScene(L);
         if (!scene || !lua_isinteger(L, 1)) return 0;
-        entt::entity handle = static_cast<entt::entity>(static_cast<uint32_t>(lua_tointeger(L, 1)));
-        if (scene->GetRegistry().valid(handle) && scene->GetRegistry().all_of<AudioSourceComponent>(handle)) {
-            auto& asc = scene->GetRegistry().get<AudioSourceComponent>(handle);
-            asc.IsPaused = false;
-            asc.PausedByScene = false;
-            asc.CurrentVolume = AudioMixer::Get().ComputeSourceGain(asc);
-        }
+        AudioMixer::Get().ResumeSource(scene, static_cast<uint32_t>(lua_tointeger(L, 1)));
         return 0;
     }
 
@@ -1188,41 +1193,25 @@ namespace Engivix {
         if (fadeOutSec > 0.0001f) {
             AudioMixer::Get().FadeSourceGain(scene, id, 0.0f, fadeOutSec, true);
         } else {
-            entt::entity handle = static_cast<entt::entity>(id);
-            if (scene->GetRegistry().valid(handle) && scene->GetRegistry().all_of<AudioSourceComponent>(handle)) {
-                auto& asc = scene->GetRegistry().get<AudioSourceComponent>(handle);
-                asc.IsPlaying = false;
-                asc.IsPaused = false;
-                asc.PausedByScene = false;
-                asc.CurrentVolume = 0.0f;
-            }
+            AudioMixer::Get().StopSource(scene, id);
         }
         return 0;
     }
 
     static int Lua_Audio_IsPlaying(lua_State* L) {
         Scene* scene = GetCurrentLuaScene(L);
-        bool playing = false;
-        if (scene && lua_isinteger(L, 1)) {
-            entt::entity handle = static_cast<entt::entity>(static_cast<uint32_t>(lua_tointeger(L, 1)));
-            if (scene->GetRegistry().valid(handle) && scene->GetRegistry().all_of<AudioSourceComponent>(handle)) {
-                const auto& asc = scene->GetRegistry().get<AudioSourceComponent>(handle);
-                playing = asc.IsPlaying && !asc.IsPaused;
-            }
-        }
+        const bool playing = (scene && lua_isinteger(L, 1))
+            ? AudioMixer::Get().IsSourcePlaying(scene, static_cast<uint32_t>(lua_tointeger(L, 1)))
+            : false;
         lua_pushboolean(L, playing);
         return 1;
     }
 
     static int Lua_Audio_IsPaused(lua_State* L) {
         Scene* scene = GetCurrentLuaScene(L);
-        bool paused = false;
-        if (scene && lua_isinteger(L, 1)) {
-            entt::entity handle = static_cast<entt::entity>(static_cast<uint32_t>(lua_tointeger(L, 1)));
-            if (scene->GetRegistry().valid(handle) && scene->GetRegistry().all_of<AudioSourceComponent>(handle)) {
-                paused = scene->GetRegistry().get<AudioSourceComponent>(handle).IsPaused;
-            }
-        }
+        const bool paused = (scene && lua_isinteger(L, 1))
+            ? AudioMixer::Get().IsSourcePaused(scene, static_cast<uint32_t>(lua_tointeger(L, 1)))
+            : false;
         lua_pushboolean(L, paused);
         return 1;
     }
@@ -1250,26 +1239,18 @@ namespace Engivix {
 
     static int Lua_Audio_GetVolume(lua_State* L) {
         Scene* scene = GetCurrentLuaScene(L);
-        float vol = 0.0f;
-        if (scene && lua_isinteger(L, 1)) {
-            entt::entity handle = static_cast<entt::entity>(static_cast<uint32_t>(lua_tointeger(L, 1)));
-            if (scene->GetRegistry().valid(handle) && scene->GetRegistry().all_of<AudioSourceComponent>(handle)) {
-                vol = scene->GetRegistry().get<AudioSourceComponent>(handle).Volume;
-            }
-        }
+        const float vol = (scene && lua_isinteger(L, 1))
+            ? AudioMixer::Get().GetSourceVolume(scene, static_cast<uint32_t>(lua_tointeger(L, 1)))
+            : 0.0f;
         lua_pushnumber(L, vol);
         return 1;
     }
 
     static int Lua_Audio_GetCurrentVolume(lua_State* L) {
         Scene* scene = GetCurrentLuaScene(L);
-        float vol = 0.0f;
-        if (scene && lua_isinteger(L, 1)) {
-            entt::entity handle = static_cast<entt::entity>(static_cast<uint32_t>(lua_tointeger(L, 1)));
-            if (scene->GetRegistry().valid(handle) && scene->GetRegistry().all_of<AudioSourceComponent>(handle)) {
-                vol = scene->GetRegistry().get<AudioSourceComponent>(handle).CurrentVolume;
-            }
-        }
+        const float vol = (scene && lua_isinteger(L, 1))
+            ? AudioMixer::Get().GetSourceCurrentVolume(scene, static_cast<uint32_t>(lua_tointeger(L, 1)))
+            : 0.0f;
         lua_pushnumber(L, vol);
         return 1;
     }
@@ -1285,13 +1266,9 @@ namespace Engivix {
 
     static int Lua_Audio_GetBus(lua_State* L) {
         Scene* scene = GetCurrentLuaScene(L);
-        const char* busStr = "SFX";
-        if (scene && lua_isinteger(L, 1)) {
-            entt::entity handle = static_cast<entt::entity>(static_cast<uint32_t>(lua_tointeger(L, 1)));
-            if (scene->GetRegistry().valid(handle) && scene->GetRegistry().all_of<AudioSourceComponent>(handle)) {
-                busStr = AudioMixer::AudioBusToString(scene->GetRegistry().get<AudioSourceComponent>(handle).Bus);
-            }
-        }
+        const char* busStr = (scene && lua_isinteger(L, 1))
+            ? AudioMixer::AudioBusToString(AudioMixer::Get().GetSourceBus(scene, static_cast<uint32_t>(lua_tointeger(L, 1))))
+            : "SFX";
         lua_pushstring(L, busStr);
         return 1;
     }
@@ -2017,6 +1994,146 @@ namespace Engivix {
         return 0;
     }
 
+    // =========================================================================
+    // 13. Vehicle Control & Telemetry API (Player / AI / HUD)
+    // =========================================================================
+    static VehicleRigScript* ResolveVehicleRigFromLua(lua_State* L, int argIdx) {
+        Scene* scene = GetCurrentLuaScene(L);
+        if (!scene) return nullptr;
+
+        Entity ent;
+        if (lua_isstring(L, argIdx)) {
+            const char* tag = lua_tostring(L, argIdx);
+            if (tag && tag[0] != '\0') {
+                ent = scene->FindEntityByTag(tag);
+            }
+        } else if (lua_isnumber(L, argIdx)) {
+            uint32_t rawId = static_cast<uint32_t>(lua_tointeger(L, argIdx));
+            auto handle = static_cast<entt::entity>(rawId);
+            if (scene->GetRegistry().valid(handle)) {
+                ent = Entity(handle, scene);
+            }
+        }
+        if (!ent.IsValid() || !ent.HasComponent<NativeScriptComponent>()) return nullptr;
+        return dynamic_cast<VehicleRigScript*>(ent.GetComponent<NativeScriptComponent>().Instance);
+    }
+
+    static int Lua_Vehicle_SetUseExternalInput(lua_State* L) {
+        if (auto* veh = ResolveVehicleRigFromLua(L, 1)) {
+            veh->UseExternalInput = (lua_toboolean(L, 2) != 0);
+        }
+        return 0;
+    }
+
+    static int Lua_Vehicle_SetInput(lua_State* L) {
+        if (auto* veh = ResolveVehicleRigFromLua(L, 1)) {
+            float throttle = static_cast<float>(luaL_optnumber(L, 2, 0.0));
+            float steer    = static_cast<float>(luaL_optnumber(L, 3, 0.0));
+            bool handbrake = (lua_toboolean(L, 4) != 0);
+            veh->UseExternalInput = true;
+            veh->SetExternalInput(throttle, steer, handbrake);
+        }
+        return 0;
+    }
+
+    static int Lua_Vehicle_GetSpeed(lua_State* L) {
+        auto* veh = ResolveVehicleRigFromLua(L, 1);
+        lua_pushnumber(L, veh ? veh->GetCurrentSpeed() : 0.0f);
+        return 1;
+    }
+
+    static int Lua_Vehicle_GetSpeedKmh(lua_State* L) {
+        auto* veh = ResolveVehicleRigFromLua(L, 1);
+        lua_pushnumber(L, veh ? std::abs(veh->GetCurrentSpeed()) * 3.6f : 0.0f);
+        return 1;
+    }
+
+    static int Lua_Vehicle_GetRPM(lua_State* L) {
+        auto* veh = ResolveVehicleRigFromLua(L, 1);
+        lua_pushnumber(L, veh ? veh->GetEngineRPM() : 0.0f);
+        return 1;
+    }
+
+    static int Lua_Vehicle_GetGear(lua_State* L) {
+        auto* veh = ResolveVehicleRigFromLua(L, 1);
+        lua_pushinteger(L, veh ? veh->GetCurrentGear() : 1);
+        return 1;
+    }
+
+    static int Lua_Vehicle_IsGrounded(lua_State* L) {
+        auto* veh = ResolveVehicleRigFromLua(L, 1);
+        lua_pushboolean(L, veh ? veh->IsGrounded() : false);
+        return 1;
+    }
+
+    // =========================================================================
+    // 14. PlayerStart API (UE5-style Spawn / Respawn / Grid Slots)
+    // =========================================================================
+    static int Lua_PlayerStart_Find(lua_State* L) {
+        Scene* scene = GetCurrentLuaScene(L);
+        if (!scene) {
+            lua_pushnil(L);
+            return 1;
+        }
+        int playerIndex = static_cast<int>(luaL_optinteger(L, 1, 0));
+        const char* startTag = luaL_optstring(L, 2, "");
+        Entity ps = scene->FindPlayerStart(playerIndex, startTag ? startTag : "");
+        if (!ps.IsValid()) {
+            lua_pushnil(L);
+            return 1;
+        }
+        lua_pushinteger(L, static_cast<lua_Integer>(static_cast<uint32_t>(ps.GetHandle())));
+        return 1;
+    }
+
+    static int Lua_PlayerStart_GetPosition(lua_State* L) {
+        Scene* scene = GetCurrentLuaScene(L);
+        if (!scene) {
+            lua_pushnil(L);
+            return 1;
+        }
+        int playerIndex = static_cast<int>(luaL_optinteger(L, 1, 0));
+        const char* startTag = luaL_optstring(L, 2, "");
+        Entity ps = scene->FindPlayerStart(playerIndex, startTag ? startTag : "");
+        if (!ps.IsValid() || !ps.HasComponent<TransformComponent>()) {
+            lua_pushnil(L);
+            return 1;
+        }
+        const auto& pos = ps.GetComponent<TransformComponent>().Translation;
+        lua_pushnumber(L, pos.x);
+        lua_pushnumber(L, pos.y);
+        lua_pushnumber(L, pos.z);
+        return 3;
+    }
+
+    static int Lua_PlayerStart_Respawn(lua_State* L) {
+        Scene* scene = GetCurrentLuaScene(L);
+        if (!scene) {
+            lua_pushboolean(L, 0);
+            return 1;
+        }
+        Entity target;
+        if (lua_isstring(L, 1)) {
+            const char* tag = lua_tostring(L, 1);
+            if (tag && tag[0] != '\0') {
+                target = scene->FindEntityByTag(tag);
+            }
+        } else if (lua_isnumber(L, 1)) {
+            auto handle = static_cast<entt::entity>(static_cast<uint32_t>(lua_tointeger(L, 1)));
+            if (scene->GetRegistry().valid(handle)) {
+                target = Entity(handle, scene);
+            }
+        }
+        if (!target.IsValid()) {
+            target = scene->FindPrimaryPlayerEntity("");
+        }
+        const char* startTag = luaL_optstring(L, 2, "");
+        int playerIndex = static_cast<int>(luaL_optinteger(L, 3, 0));
+        bool ok = target.IsValid() && scene->RespawnAtPlayerStart(target, startTag ? startTag : "", playerIndex);
+        lua_pushboolean(L, ok ? 1 : 0);
+        return 1;
+    }
+
     void RegisterLuaGameplayBindings(lua_State* L) {
         // 1. Project-local require() searcher
         lua_getglobal(L, "package");
@@ -2156,6 +2273,9 @@ namespace Engivix {
         lua_pushcfunction(L, Lua_Audio_FadeVolume); lua_setfield(L, -2, "FadeVolume");
         lua_pushcfunction(L, Lua_Audio_PlaySFX); lua_setfield(L, -2, "PlaySFX");
         lua_pushcfunction(L, Lua_Audio_PlayAt); lua_setfield(L, -2, "PlayAt");
+        lua_pushcfunction(L, Lua_Audio_PlayCue); lua_setfield(L, -2, "PlayCue");
+        lua_pushcfunction(L, Lua_Audio_PlayCueAt); lua_setfield(L, -2, "PlayCueAt");
+        lua_pushcfunction(L, Lua_Audio_SetPitch); lua_setfield(L, -2, "SetPitch");
         lua_pushcfunction(L, Lua_Audio_Pause); lua_setfield(L, -2, "Pause");
         lua_pushcfunction(L, Lua_Audio_Resume); lua_setfield(L, -2, "Resume");
         lua_pushcfunction(L, Lua_Audio_Stop); lua_setfield(L, -2, "Stop");
@@ -2251,6 +2371,24 @@ namespace Engivix {
         lua_pushcfunction(L, Lua_Material_TriggerHitFlash); lua_setfield(L, -2, "TriggerHitFlash");
         lua_pushcfunction(L, Lua_Material_Apply); lua_setfield(L, -2, "Apply");
         lua_setglobal(L, "Material");
+
+        // 13. Vehicle Control & Telemetry API
+        lua_newtable(L);
+        lua_pushcfunction(L, Lua_Vehicle_SetUseExternalInput); lua_setfield(L, -2, "SetUseExternalInput");
+        lua_pushcfunction(L, Lua_Vehicle_SetInput); lua_setfield(L, -2, "SetInput");
+        lua_pushcfunction(L, Lua_Vehicle_GetSpeed); lua_setfield(L, -2, "GetSpeed");
+        lua_pushcfunction(L, Lua_Vehicle_GetSpeedKmh); lua_setfield(L, -2, "GetSpeedKmh");
+        lua_pushcfunction(L, Lua_Vehicle_GetRPM); lua_setfield(L, -2, "GetRPM");
+        lua_pushcfunction(L, Lua_Vehicle_GetGear); lua_setfield(L, -2, "GetGear");
+        lua_pushcfunction(L, Lua_Vehicle_IsGrounded); lua_setfield(L, -2, "IsGrounded");
+        lua_setglobal(L, "Vehicle");
+
+        // 14. PlayerStart API
+        lua_newtable(L);
+        lua_pushcfunction(L, Lua_PlayerStart_Find); lua_setfield(L, -2, "Find");
+        lua_pushcfunction(L, Lua_PlayerStart_GetPosition); lua_setfield(L, -2, "GetPosition");
+        lua_pushcfunction(L, Lua_PlayerStart_Respawn); lua_setfield(L, -2, "Respawn");
+        lua_setglobal(L, "PlayerStart");
     }
 
 }

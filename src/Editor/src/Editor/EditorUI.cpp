@@ -49,7 +49,7 @@
 #include "Engivix/Renderer/RenderCommand.h"
 #include "Engivix/Core/CommandHistory.h"
 #include "Engivix/Core/PerformanceDiagnosticsManager.h"
-#include "Engivix/Core/AutoSaveManager.h"
+#include "Engivix/EditorSupport/AutoSaveManager.h"
 #include "Engivix/Core/TaskScheduler.h"
 #include "Engivix/Renderer/GPUProfiler.h"
 #include "Engivix/Navigation/NavMeshManager.h"
@@ -77,6 +77,7 @@
 #include "Panels/MenuBarPanel/MenuBarPanel.h"
 #include "Panels/SceneDoctorPanel/SceneDoctorPanel.h"
 #include "Panels/DetailsPanel/DetailsPanel.h"
+#include "Panels/DetailsPanel/DetailCustomizations.h"
 #include "Panels/WorldSettingsPanel/WorldSettingsPanel.h"
 #include "Panels/ViewportPanel/ViewportPanel.h"
 #include "Panels/ContentBrowserPanel/ContentBrowserPanel.h"
@@ -117,7 +118,12 @@ namespace Engivix {
                 state.Selection->SetSelection(entt::null);
             }
             if (auto title = state.ViewportTitle.lock()) {
-                title->text(e.LevelPath.empty() ? "No Level Loaded" : std::filesystem::path(e.LevelPath).stem().string());
+                if (!e.LevelPath.empty()) {
+                    title->text(std::filesystem::path(e.LevelPath).stem().string());
+                } else {
+                    const bool hasScene = Application::HasInstance() && Application::Get().GetActiveScene() != nullptr;
+                    title->text(hasScene ? "Untitled*" : "No Level Loaded");
+                }
             }
             OutlinerPanel::Refresh(m_Editor);
         }
@@ -221,7 +227,7 @@ namespace Engivix {
         });
         m_State.DiagnosticsPopup = popup;
 
-        float popupWidth = 640.0f;
+        float popupWidth = 660.0f;
         float popupHeight = 460.0f;
         popup->widthOverride(popupWidth).heightOverride(popupHeight);
 
@@ -278,6 +284,41 @@ namespace Engivix {
                     SNew(STextBlock).text(alert.Title).bold().fontSize(13.5f).color(glm::vec4(0.95f, 0.95f, 0.95f, 1.0f))
                 );
 
+                if (alert.EntityID != 0) {
+                    const UUID targetUuid = alert.EntityID;
+                    headerRow->addSlot().autoWidth().vCenter().content(
+                        SNew(SButton)
+                            .padding(10.0f, 5.0f)
+                            .glass()
+                            .tooltip("Jump to offending entity in Outliner & Details")
+                            .onClicked([this, targetUuid]() {
+                                if (auto scene = Application::Get().GetActiveScene()) {
+                                    Entity ent = scene->FindEntityByUUID(targetUuid);
+                                    if (ent.IsValid() && m_State.Selection) {
+                                        m_State.Selection->SetSelection(ent.GetHandle());
+                                        OutlinerPanel::Refresh(this);
+                                        DetailsPanel::Refresh(this);
+                                        if (auto popup = m_State.DiagnosticsPopup.lock()) {
+                                            popup->hide();
+                                            m_State.DiagnosticsPopup.reset();
+                                        }
+                                    } else {
+                                        ShowNotification("Entity no longer exists in active scene.", 2);
+                                    }
+                                }
+                            })
+                            .content(
+                                SNew(SHorizontalBox).spacing(4.0f)
+                                + hSlot().autoWidth().vCenter().content(
+                                    SNew(SImage).iconName("crosshair", 12).size(12.0f, 12.0f).color(glm::vec4(0.85f, 0.90f, 0.98f, 1.0f))
+                                )
+                                + hSlot().autoWidth().vCenter().content(
+                                    SNew(SLabel).text("Select").color(glm::vec4(0.85f, 0.90f, 0.98f, 1.0f))
+                                )
+                            )
+                    );
+                }
+
                 if (alert.HasFixAction) {
                     std::string alertId = alert.Id;
                     std::string fixLabel = alert.FixActionLabel.empty() ? "Quick Fix" : alert.FixActionLabel;
@@ -315,13 +356,13 @@ namespace Engivix {
 
                 // Row 2: Message (spans full card width, zero horizontal interference)
                 cardVBox->addSlot().autoHeight().content(
-                    SNew(STextBlock).text(alert.Message).color(accentColor).fontSize(13.0f).autoWrap(true).wrapWidth(580.0f)
+                    SNew(STextBlock).text(alert.Message).color(accentColor).fontSize(13.0f).autoWrap(true).wrapWidth(560.0f)
                 );
 
                 // Row 3: Suggested Fix (spans full card width)
                 if (!alert.SuggestedFix.empty()) {
                     cardVBox->addSlot().autoHeight().content(
-                        SNew(STextBlock).text("Suggested Fix: " + alert.SuggestedFix).color(glm::vec4(0.65f, 0.65f, 0.65f, 1.0f)).fontSize(12.0f).autoWrap(true).wrapWidth(580.0f)
+                        SNew(STextBlock).text("Suggested Fix: " + alert.SuggestedFix).color(glm::vec4(0.65f, 0.65f, 0.65f, 1.0f)).fontSize(12.0f).autoWrap(true).wrapWidth(560.0f)
                     );
                 }
 
@@ -372,11 +413,42 @@ namespace Engivix {
         std::string summaryText = std::to_string(alerts.size()) + " issue(s) detected (" + 
                                   std::to_string(warnCount) + " warnings, " + 
                                   std::to_string(critCount) + " critical)";
+        const bool hasAnyAutoFix = std::any_of(alerts.begin(), alerts.end(), [](const auto& a) { return a.HasFixAction; });
         auto footer = SNew(SHorizontalBox).spacing(8.0f)
             + hSlot().fill().vCenter().content(
                 SNew(SLabel).text(summaryText).color(glm::vec4(0.5f, 0.5f, 0.5f, 1.0f))
-            )
-            + hSlot().autoWidth().vCenter().content(
+            );
+        if (hasAnyAutoFix) {
+            footer->addSlot().autoWidth().vCenter().content(
+                SNew(SButton)
+                    .padding(10.0f, 4.0f)
+                    .glass()
+                    .tooltip("Run all available automatic fixes")
+                    .onClicked([this]() {
+                        auto& sceneMgr = Application::Get().GetSceneManager();
+                        uint32_t fixed = PerformanceDiagnosticsManager::Get().FixAllFPSIssues(sceneMgr);
+                        PerformanceDiagnosticsManager::Get().RunDiagnostics(sceneMgr);
+                        OutlinerPanel::Refresh(this);
+                        DetailsPanel::Refresh(this);
+                        ShowNotification(fixed > 0
+                            ? ("Auto-Fix resolved " + std::to_string(fixed) + " issue(s).")
+                            : "No automatic fixes were applied.", fixed > 0 ? 1 : 0);
+                        if (auto popup = m_State.DiagnosticsPopup.lock()) {
+                            popup->content(BuildDiagnosticsWidget());
+                        }
+                    })
+                    .content(
+                        SNew(SHorizontalBox).spacing(4.0f)
+                        + hSlot().autoWidth().vCenter().content(
+                            SNew(SImage).iconName("wrench", 12).size(12.0f, 12.0f).color(glm::vec4(0.35f, 0.92f, 0.58f, 1.0f))
+                        )
+                        + hSlot().autoWidth().vCenter().content(
+                            SNew(SLabel).text("Fix All").color(glm::vec4(0.35f, 0.92f, 0.58f, 1.0f))
+                        )
+                    )
+            );
+        }
+        footer->addSlot().autoWidth().vCenter().content(
                 SNew(SButton)
                     .padding(8.0f, 4.0f)
                     .glass()
@@ -423,16 +495,16 @@ namespace Engivix {
     }
 
     void EditorUI::UpdateDiagnosticsStatusBar(float deltaTime) {
-        // 1. Contextual Quick Tips (Left Side)
+        // 1. Contextual Quick Tips (Left Side - only update when changed)
         if (auto tipsLabel = m_State.ToolTipsLabel.lock()) {
             std::shared_ptr<LevelViewportClient> levelClient = nullptr;
             if (auto vp = m_State.Viewport.lock()) {
                 levelClient = std::dynamic_pointer_cast<LevelViewportClient>(vp->GetClient());
             }
 
-            std::string tip;
+            const char* tip = "Viewport: Click to Select | F: Frame | Right-Click: Context Menu | Alt+LMB: Orbit";
             if (levelClient && levelClient->IsPiloting()) {
-                tip = "🚀 Piloting Actor: WASD + RMB Look | Shift: Speed Up | Esc: Eject";
+                tip = "Piloting Actor: WASD + RMB Look | Shift: Speed Up | Esc: Eject";
             } else if (m_State.Selection && m_State.Selection->HasSelection()) {
                 if (m_State.ActiveGizmoMode == Engivix::UI::GizmoMode::Translate) {
                     tip = "Gizmo Translate: Drag Axis | Hold Shift: Move Camera with Object | Hold Alt: Duplicate | End: Snap to Ground";
@@ -441,10 +513,12 @@ namespace Engivix {
                 } else if (m_State.ActiveGizmoMode == Engivix::UI::GizmoMode::Scale) {
                     tip = "Gizmo Scale: Drag Cube | Hold Shift: Uniform Scale | End: Snap to Ground";
                 }
-            } else {
-                tip = "Viewport: Click to Select | F: Frame | Right-Click: Context Menu | Alt+LMB: Orbit";
             }
-            tipsLabel->text(tip);
+            static const char* s_LastTip = nullptr;
+            if (s_LastTip != tip) {
+                s_LastTip = tip;
+                tipsLabel->text(std::string(tip));
+            }
         }
 
         // 2. Dynamic Background Task & Shader Compilation Tracking (Every Frame for smooth progress & instant reactivity)
@@ -479,11 +553,11 @@ namespace Engivix {
             s_LastReportedShadersCompiled = totalShadersCompiled;
             s_CompletionHoldTimer = 2.0f;
             s_LastCompletedTaskName = (count > 1) 
-                ? ("✓ " + std::to_string(count) + " shaders compiled")
-                : "✓ Shaders compiled successfully";
+                ? (std::to_string(count) + " shaders compiled")
+                : "Shaders compiled successfully";
 
             // Surface UE-style Toast notification
-            ShowNotification("✓ Shaders compiled successfully", 1 /* Success */);
+            ShowNotification("Shaders compiled successfully", 1 /* Success */);
 
             // Invalidate active viewport so newly compiled material displays immediately
             if (auto vp = m_State.Viewport.lock()) {
@@ -491,8 +565,8 @@ namespace Engivix {
             }
         } else if (s_WasCompilingShaders && !isShaderCompiling) {
             s_CompletionHoldTimer = 2.0f;
-            s_LastCompletedTaskName = "✓ Shaders compiled successfully";
-            ShowNotification("✓ Shaders compiled successfully", 1 /* Success */);
+            s_LastCompletedTaskName = "Shaders compiled successfully";
+            ShowNotification("Shaders compiled successfully", 1 /* Success */);
             if (auto vp = m_State.Viewport.lock()) {
                 vp->invalidate(Engivix::UI::SWidget::EInvalidateReason::Paint);
             }
@@ -527,7 +601,7 @@ namespace Engivix {
                     }
                     bgTaskProgress = -1.0f;
                 } else if (s_CompletionHoldTimer > 0.0f) {
-                    bgTaskName = s_LastCompletedTaskName.empty() ? "✓ Shaders compiled" : s_LastCompletedTaskName;
+                    bgTaskName = s_LastCompletedTaskName.empty() ? "Shaders compiled" : s_LastCompletedTaskName;
                     bgTaskProgress = 1.0f;
                     labelColor = glm::vec4(0.40f, 0.85f, 0.55f, 1.0f); // Success green
                 } else if (hasBgTask) {
@@ -556,7 +630,9 @@ namespace Engivix {
                     taskLbl->color(labelColor);
                 }
             } else {
-                taskWidget->setVisibility(Engivix::UI::EVisibility::Collapsed);
+                if (taskWidget->getVisibility() != Engivix::UI::EVisibility::Collapsed) {
+                    taskWidget->setVisibility(Engivix::UI::EVisibility::Collapsed);
+                }
             }
         }
 
@@ -605,11 +681,11 @@ namespace Engivix {
 
             if (auto autoSaveLbl = m_State.AutoSaveStatusLabel.lock()) {
                 if (isDirty) {
-                    autoSaveLbl->text("● Unsaved changes");
+                    autoSaveLbl->text("Unsaved changes");
                     autoSaveLbl->color(glm::vec4(0.95f, 0.72f, 0.25f, 1.0f));
                 } else {
                     std::string timeAgo = autoSave.GetFormattedTimeSinceLastSave();
-                    autoSaveLbl->text("✓ " + timeAgo);
+                    autoSaveLbl->text(timeAgo);
                     autoSaveLbl->color(glm::vec4(0.40f, 0.85f, 0.55f, 1.0f));
                 }
             }
@@ -623,14 +699,21 @@ namespace Engivix {
                 }
             }
 
-            // 3. Performance Stats (Right): FPS / Frame ms | GPU ms | RAM | VRAM
+            // 3. Performance Stats (Right): unified FrameStats (Frame / Game / UI / Wait / GPU / RAM / VRAM)
             if (auto statsLabel = m_State.PerformanceStatsLabel.lock()) {
+                const FrameStats fs = GPUProfiler::Get().GetFrameStats();
                 VRAMBreakdown vram = GPUProfiler::Get().GetVRAMBreakdown();
                 uint64_t vramMB = vram.TotalVRAMBytes / (1024ULL * 1024ULL);
                 uint64_t ramMB = GetCurrentProcessRAMBytes() / (1024ULL * 1024ULL);
 
-                char buf[160];
-                snprintf(buf, sizeof(buf), "%.0f FPS (%.1f ms) | GPU: %.1f ms | RAM: %llu MB | VRAM: %llu MB", s_SmoothedFps, s_SmoothedMs, s_SmoothedGpu, ramMB, vramMB);
+                char buf[224];
+#if defined(ENG_BUILD_DEBUG) || defined(_DEBUG) || !defined(NDEBUG)
+                snprintf(buf, sizeof(buf), "[DEBUG] %.0f FPS (%.1f ms) | Game: %.1f UI: %.1f Wait: %.1f | GPU: %.1f ms | RAM: %llu MB | VRAM: %llu MB",
+                         s_SmoothedFps, s_SmoothedMs, fs.GameMs, fs.RenderUIMs, fs.PresentMs, s_SmoothedGpu, ramMB, vramMB);
+#else
+                snprintf(buf, sizeof(buf), "%.0f FPS (%.1f ms) | Game: %.1f UI: %.1f Wait: %.1f | GPU: %.1f ms | RAM: %llu MB | VRAM: %llu MB",
+                         s_SmoothedFps, s_SmoothedMs, fs.GameMs, fs.RenderUIMs, fs.PresentMs, s_SmoothedGpu, ramMB, vramMB);
+#endif
                 statsLabel->text(std::string(buf));
             }
 
@@ -1320,6 +1403,153 @@ void main() {
                     NavMeshManager::Get().DrawDebugVisualization();
                 }
 
+                // UE5-style PlayerStart 3D Editor Visualizers (ground ring, spawn pillar, +Z forward arrow)
+                {
+                    auto psView = scene->GetRegistry().view<TransformComponent, PlayerStartComponent>();
+                    for (auto psEnt : psView) {
+                        const auto& ps = psView.get<PlayerStartComponent>(psEnt);
+                        const glm::mat4 worldMat = scene->GetWorldTransform(psEnt);
+                        const glm::vec3 origin = glm::vec3(worldMat[3]);
+                        const glm::quat rotQuat = glm::quat(psView.get<TransformComponent>(psEnt).Rotation);
+                        const glm::vec3 fwd = glm::normalize(rotQuat * glm::vec3(0.0f, 0.0f, 1.0f));
+                        const glm::vec3 right = glm::normalize(rotQuat * glm::vec3(1.0f, 0.0f, 0.0f));
+                        const glm::vec3 up = glm::normalize(rotQuat * glm::vec3(0.0f, 1.0f, 0.0f));
+
+                        const glm::vec4 ringColor = ps.Enabled
+                            ? glm::vec4(0.15f, 0.95f, 0.65f, 0.95f)
+                            : glm::vec4(0.55f, 0.55f, 0.60f, 0.60f);
+                        const glm::vec4 arrowColor = ps.Enabled
+                            ? glm::vec4(0.20f, 0.85f, 1.0f, 1.0f)
+                            : glm::vec4(0.55f, 0.55f, 0.60f, 0.60f);
+
+                        const float radius = std::max(0.25f, ps.SpawnRadius);
+                        const float height = 1.65f;
+                        constexpr int kSegs = 24;
+                        for (int i = 0; i < kSegs; ++i) {
+                            float a0 = (float)i * (2.0f * glm::pi<float>() / (float)kSegs);
+                            float a1 = (float)(i + 1) * (2.0f * glm::pi<float>() / (float)kSegs);
+                            glm::vec3 d0 = right * (radius * std::cos(a0)) + fwd * (radius * std::sin(a0));
+                            glm::vec3 d1 = right * (radius * std::cos(a1)) + fwd * (radius * std::sin(a1));
+                            Renderer3D::DrawLine(origin + d0 + up * 0.05f, origin + d1 + up * 0.05f, ringColor);
+                            Renderer3D::DrawLine(origin + d0 * 0.7f + up * height, origin + d1 * 0.7f + up * height, ringColor);
+                        }
+                        // 4 vertical capsule guide struts
+                        for (int k = 0; k < 4; ++k) {
+                            float a = (float)k * (0.5f * glm::pi<float>());
+                            glm::vec3 dir = right * std::cos(a) + fwd * std::sin(a);
+                            Renderer3D::DrawLine(origin + dir * radius + up * 0.05f, origin + dir * (radius * 0.7f) + up * height, ringColor);
+                        }
+                        // Bold +Z Forward Spawn Direction Arrow
+                        const glm::vec3 arrowStart = origin + up * 0.85f;
+                        const glm::vec3 arrowTip = arrowStart + fwd * 1.9f;
+                        Renderer3D::DrawLine(arrowStart, arrowTip, arrowColor);
+                        Renderer3D::DrawLine(arrowTip, arrowTip - fwd * 0.45f + right * 0.30f, arrowColor);
+                        Renderer3D::DrawLine(arrowTip, arrowTip - fwd * 0.45f - right * 0.30f, arrowColor);
+                        Renderer3D::DrawLine(arrowTip, arrowTip - fwd * 0.45f + up * 0.22f, arrowColor);
+                        Renderer3D::DrawLine(arrowTip, arrowTip - fwd * 0.45f - up * 0.22f, arrowColor);
+                    }
+                }
+
+                // AAA RoadSplineComponent 3D Racing-Line Visualizer (centerline + road-edge bounds)
+                {
+                    auto rsView = scene->GetRegistry().view<TransformComponent, RoadSplineComponent>();
+                    for (auto rsEnt : rsView) {
+                        const auto& rs = rsView.get<RoadSplineComponent>(rsEnt);
+                        if (!rs.Enabled || rs.ControlPoints.size() < 2) continue;
+                        const glm::mat4 worldMat = scene->GetWorldTransform(rsEnt);
+                        const auto& pts = rs.ControlPoints;
+                        const size_t n = pts.size();
+                        const size_t segs = rs.ClosedLoop ? n : (n - 1);
+                        const glm::vec4 centerCol(0.15f, 0.90f, 1.0f, 0.90f);
+                        const glm::vec4 edgeCol(1.0f, 0.65f, 0.15f, 0.45f);
+                        const float halfW = rs.RoadWidth * 0.5f;
+                        auto getW = [&](int idx) -> glm::vec3 {
+                            int w = rs.ClosedLoop ? ((idx % (int)n) + (int)n) % (int)n : std::clamp(idx, 0, (int)n - 1);
+                            return glm::vec3(worldMat * glm::vec4(pts[w], 1.0f)) + glm::vec3(0.0f, 0.35f, 0.0f);
+                        };
+                        for (size_t i = 0; i < segs; ++i) {
+                            const glm::vec3 p0 = getW((int)i - 1);
+                            const glm::vec3 p1 = getW((int)i);
+                            const glm::vec3 p2 = getW((int)i + 1);
+                            const glm::vec3 p3 = getW((int)i + 2);
+                            glm::vec3 prev = p1;
+                            for (int s = 1; s <= 10; ++s) {
+                                const float t = (float)s / 10.0f;
+                                const float t2 = t * t, t3 = t2 * t;
+                                const glm::vec3 cur = 0.5f * ((2.0f * p1) + (-p0 + p2) * t + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2 + (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3);
+                                Renderer3D::DrawLine(prev, cur, centerCol);
+                                glm::vec3 d = cur - prev; d.y = 0.0f;
+                                float len = glm::length(d);
+                                if (len > 1e-4f) {
+                                    glm::vec3 right = glm::normalize(glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), d / len));
+                                    Renderer3D::DrawLine(prev + right * halfW, cur + right * halfW, edgeCol);
+                                    Renderer3D::DrawLine(prev - right * halfW, cur - right * halfW, edgeCol);
+                                }
+                                prev = cur;
+                            }
+                        }
+
+                        // Draw interactive 3D control-point handles (gold diamonds; selected point = larger bright green)
+                        const bool isSelectedSpline = (m_State.Selection && m_State.Selection->GetPrimary() == rsEnt);
+                        for (size_t i = 0; i < n; ++i) {
+                            const glm::vec3 cp = getW(static_cast<int>(i));
+                            const bool isActivePt = isSelectedSpline &&
+                                (RoadSplineCustomization::s_SelectedSplineEntity == rsEnt) &&
+                                (RoadSplineCustomization::s_SelectedPointIndex == static_cast<int>(i));
+                            const float r = isActivePt ? 1.15f : 0.65f;
+                            const glm::vec4 col = isActivePt
+                                ? glm::vec4(0.15f, 1.0f, 0.35f, 1.0f)
+                                : glm::vec4(1.0f, 0.82f, 0.15f, 0.95f);
+                            Renderer3D::DrawLine(cp + glm::vec3(-r, 0, 0), cp + glm::vec3(0, r, 0), col);
+                            Renderer3D::DrawLine(cp + glm::vec3(0, r, 0),  cp + glm::vec3(r, 0, 0), col);
+                            Renderer3D::DrawLine(cp + glm::vec3(r, 0, 0),  cp + glm::vec3(0, -r, 0), col);
+                            Renderer3D::DrawLine(cp + glm::vec3(0, -r, 0), cp + glm::vec3(-r, 0, 0), col);
+                            Renderer3D::DrawLine(cp + glm::vec3(0, 0, -r), cp + glm::vec3(0, r, 0), col);
+                            Renderer3D::DrawLine(cp + glm::vec3(0, r, 0),  cp + glm::vec3(0, 0, r), col);
+                            Renderer3D::DrawLine(cp + glm::vec3(0, 0, r),  cp + glm::vec3(0, -r, 0), col);
+                            Renderer3D::DrawLine(cp + glm::vec3(0, -r, 0), cp + glm::vec3(0, 0, -r), col);
+                        }
+                    }
+                }
+
+                // Open-World Cell Streaming Grid & Load/HLOD Radii Visualizer
+                {
+                    auto wsView = scene->GetRegistry().view<TransformComponent, WorldStreamingVolumeComponent>();
+                    for (auto wsEnt : wsView) {
+                        const auto& ws = wsView.get<WorldStreamingVolumeComponent>(wsEnt);
+                        if (!ws.Enabled || !ws.ShowCellGridInEditor) continue;
+                        const glm::vec3 origin = glm::vec3(scene->GetWorldTransform(wsEnt)[3]);
+                        const float cs = std::max(16.0f, ws.CellSize);
+                        const float y = origin.y + 0.25f;
+                        const glm::vec4 gridCol(0.25f, 0.55f, 0.85f, 0.35f);
+                        const int halfCells = 4;
+                        const float minX = std::floor(origin.x / cs - halfCells) * cs;
+                        const float maxX = std::floor(origin.x / cs + halfCells) * cs;
+                        const float minZ = std::floor(origin.z / cs - halfCells) * cs;
+                        const float maxZ = std::floor(origin.z / cs + halfCells) * cs;
+                        for (int i = -halfCells; i <= halfCells; ++i) {
+                            const float gx = std::floor(origin.x / cs + i) * cs;
+                            const float gz = std::floor(origin.z / cs + i) * cs;
+                            Renderer3D::DrawLine({ gx, y, minZ }, { gx, y, maxZ }, gridCol);
+                            Renderer3D::DrawLine({ minX, y, gz }, { maxX, y, gz }, gridCol);
+                        }
+                        auto drawRing = [&](float rad, const glm::vec4& col) {
+                            constexpr int kSegs = 48;
+                            for (int s = 0; s < kSegs; ++s) {
+                                const float a0 = (static_cast<float>(s) / kSegs) * glm::two_pi<float>();
+                                const float a1 = (static_cast<float>(s + 1) / kSegs) * glm::two_pi<float>();
+                                Renderer3D::DrawLine(
+                                    { origin.x + std::cos(a0) * rad, y + 0.1f, origin.z + std::sin(a0) * rad },
+                                    { origin.x + std::cos(a1) * rad, y + 0.1f, origin.z + std::sin(a1) * rad },
+                                    col
+                                );
+                            }
+                        };
+                        drawRing(ws.LoadRadius, { 0.15f, 0.95f, 0.55f, 0.80f });
+                        drawRing(ws.HLODRadius, { 1.0f, 0.65f, 0.15f, 0.60f });
+                    }
+                }
+
                 Renderer3D::EndScene();
 
                 if (wasWireframe) Renderer3D::SetWireframeMode(true);
@@ -1499,10 +1729,10 @@ void main() {
                 + vSlot().autoHeight()[
                     SNew(SVerticalBox).spacing(2.0f)
                     + vSlot().autoHeight()[
-                        SNew(STextBlock).text("• " + line1).fontSize(9.5f).color(glm::vec4(0.65f, 0.70f, 0.78f, 1.0f))
+                        SNew(STextBlock).text("- " + line1).fontSize(9.5f).color(glm::vec4(0.65f, 0.70f, 0.78f, 1.0f))
                     ]
                     + vSlot().autoHeight()[
-                        SNew(STextBlock).text("• " + line2).fontSize(9.5f).color(glm::vec4(0.65f, 0.70f, 0.78f, 1.0f))
+                        SNew(STextBlock).text("- " + line2).fontSize(9.5f).color(glm::vec4(0.65f, 0.70f, 0.78f, 1.0f))
                     ]
                 ];
 
@@ -2022,7 +2252,7 @@ void main() {
                 + hSlot().autoWidth().vCenter().content(
                     SNew(SHorizontalBox).spacing(5.0f)
                     + hSlot().autoWidth().vCenter().content(
-                        SNew(SImage).iconName("help-circle").size(12.0f, 12.0f).color(glm::vec4(0.55f, 0.60f, 0.68f, 1.0f))
+                        SNew(SImage).iconName("info").size(12.0f, 12.0f).color(glm::vec4(0.55f, 0.60f, 0.68f, 1.0f))
                     )
                     + hSlot().autoWidth().vCenter().content(
                         SAssignNew(tipsLbl, SLabel)
@@ -2042,7 +2272,7 @@ void main() {
                         )
                         + hSlot().autoWidth().vCenter().content(
                             SAssignNew(autoSaveLbl, SLabel)
-                                .text("✓ Saved just now")
+                                .text("Saved just now")
                                 .color(glm::vec4(0.65f, 0.82f, 0.68f, 1.0f))
                         )
                     )

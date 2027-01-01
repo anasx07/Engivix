@@ -74,7 +74,15 @@ namespace Engivix {
     }
 
     std::string LoadDeferredShadingSource() {
-        return LoadNVRHIHLSLSource("EngineContent/Shaders/NVRHI/DeferredShading.hlsl", EmbeddedShaders::DeferredShading);
+        std::string source = LoadNVRHIHLSLSource("EngineContent/Shaders/NVRHI/DeferredShading.hlsl", EmbeddedShaders::DeferredShading);
+        const std::string marker = "#include \"VirtualShadowMap.hlsli\"";
+        const size_t markerPos = source.find(marker);
+        if (markerPos != std::string::npos) {
+            const std::string vsm = LoadNVRHIHLSLSource("EngineContent/Shaders/NVRHI/VirtualShadowMap.hlsli", EmbeddedShaders::VirtualShadowMap);
+            if (!vsm.empty()) source.replace(markerPos, marker.size(), vsm);
+            else source.erase(markerPos, marker.size());
+        }
+        return source;
     }
 
     std::string LoadPostProcessSource() {

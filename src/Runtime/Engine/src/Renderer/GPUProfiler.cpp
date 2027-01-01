@@ -8,6 +8,8 @@
 #include <filesystem>
 #include <cmath>
 #include <algorithm>
+#include <array>
+#include <string_view>
 
 namespace Engivix {
 
@@ -25,7 +27,7 @@ namespace Engivix {
         if (m_Initialized) return;
 
         // Pre-register standard engine render passes
-        static const std::vector<std::pair<std::string, float>> defaultPasses = {
+        static constexpr std::array<std::pair<std::string_view, float>, 10> defaultPasses = {{
             { "ShadowCSM",          0.82f },
             { "PointLightShadows",  0.45f },
             { "GeometryPass",       1.24f },
@@ -36,15 +38,17 @@ namespace Engivix {
             { "PostProcess",        0.72f },
             { "TAA",                0.31f },
             { "UIRender",           0.22f }
-        };
+        }};
 
+        m_PassOrder.reserve(defaultPasses.size());
         for (const auto& [name, initialTime] : defaultPasses) {
-            auto& pass = m_Passes[name];
-            pass.Name = name;
+            std::string key(name);
+            auto& pass = m_Passes[key];
+            pass.Name = key;
             pass.TimeMs = initialTime;
             pass.SmoothTimeMs = initialTime;
             pass.Nanoseconds = static_cast<uint64_t>(initialTime * 1000000.0f);
-            m_PassOrder.push_back(name);
+            m_PassOrder.push_back(std::move(key));
         }
 
         m_Initialized = true;
@@ -90,14 +94,13 @@ namespace Engivix {
         std::lock_guard lock(m_Mutex);
         if (!m_Initialized) InitializeInternal();
 
-        auto it = m_Passes.find(name);
-        if (it == m_Passes.end()) {
-            auto& newPass = m_Passes[name];
+        auto [it, inserted] = m_Passes.try_emplace(name);
+        if (inserted) {
+            auto& newPass = it->second;
             newPass.Name = name;
             newPass.TimeMs = 0.5f;
             newPass.SmoothTimeMs = 0.5f;
             m_PassOrder.push_back(name);
-            it = m_Passes.find(name);
         }
 
         auto& pass = it->second;
@@ -137,6 +140,7 @@ namespace Engivix {
     std::vector<GPUProfilePass> GPUProfiler::GetPasses() const {
         std::lock_guard lock(m_Mutex);
         std::vector<GPUProfilePass> result;
+        result.reserve(m_PassOrder.size());
         for (const auto& name : m_PassOrder) {
             auto it = m_Passes.find(name);
             if (it != m_Passes.end()) {

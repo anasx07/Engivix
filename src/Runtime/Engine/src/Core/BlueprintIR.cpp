@@ -269,7 +269,7 @@ namespace Engivix {
 
         auto it = s_TypeMap.find(type);
         if (it != s_TypeMap.end()) return it->second;
-        if (type.rfind("event_", 0) == 0) return ENodeType::CustomEvent;
+        if (type.starts_with("event_")) return ENodeType::CustomEvent;
         return ENodeType::Unknown;
     }
 

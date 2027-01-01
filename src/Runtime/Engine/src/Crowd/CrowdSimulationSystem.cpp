@@ -21,7 +21,7 @@ namespace Engivix {
     }
 
     void CrowdSimulationSystem::Update(Scene* scene, float deltaTime) {
-        if (!scene || deltaTime <= 0.0f) return;
+        if (!scene || !std::isfinite(deltaTime) || deltaTime <= 0.0f) return;
 
         auto view = scene->GetRegistry().view<TransformComponent, VelocityComponent, CrowdAgentComponent>();
         m_CachedProxies.clear();
@@ -45,7 +45,7 @@ namespace Engivix {
 
     void CrowdSimulationSystem::SimulateAgents(std::vector<AgentSimProxy>& agents, float deltaTime) {
         const size_t totalAgents = agents.size();
-        if (totalAgents == 0 || deltaTime <= 0.0f) {
+        if (totalAgents == 0 || !std::isfinite(deltaTime) || deltaTime <= 0.0f) {
             m_LastSimulatedAgentCount = 0;
             m_LastSimulationDurationMs = 0.0;
             return;
@@ -63,6 +63,7 @@ namespace Engivix {
 
         // 2. Insert all agents into SpatialHashGrid
         for (uint32_t i = 0; i < totalAgents; ++i) {
+            if (!agents[i].Agent || !agents[i].Position || !agents[i].LinearVelocity) continue;
             agents[i].Agent->AgentId = i;
             glm::vec2 pos2d = isXZ ? glm::vec2(agents[i].Position->x, agents[i].Position->z)
                                    : glm::vec2(agents[i].Position->x, agents[i].Position->y);

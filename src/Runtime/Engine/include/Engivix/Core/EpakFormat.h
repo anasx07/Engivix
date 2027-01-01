@@ -16,6 +16,7 @@ namespace Engivix {
     constexpr uint32_t EPAK_VERSION_V2 = 2;
 
     constexpr uint32_t EPAK_FLAG_COMPRESSED = 1u << 0;
+    // Legacy on-disk flag name. This enables reversible obfuscation only; it is not encryption.
     constexpr uint32_t EPAK_FLAG_PROTECTED  = 1u << 1;
 
     struct PakHeaderV2 {
@@ -38,7 +39,10 @@ namespace Engivix {
             return z ^ (z >> 31);
         }
 
-        inline void EpakCryptBuffer(uint8_t* data, size_t size, uint32_t salt, uint64_t contextId) {
+        // Deterministic XOR obfuscation against casual inspection, not cryptographic protection.
+        // The embedded key is recoverable from the binary; this provides no confidentiality or
+        // integrity and must not be used to protect secrets or trusted content.
+        inline void EpakObfuscateBuffer(uint8_t* data, size_t size, uint32_t salt, uint64_t contextId) {
             if (!data || size == 0) return;
 
             // Deterministic engine key mixed with per-archive salt and per-entry contextId
@@ -142,7 +146,7 @@ namespace Engivix {
         const std::filesystem::path& inputDir,
         const std::filesystem::path& outputPakPath,
         bool compress = true,
-        bool protect = true
+        bool obfuscate = true
     ) {
         EpakBuildResult result;
         std::error_code ec;
@@ -180,7 +184,7 @@ namespace Engivix {
 
         PakHeaderV2 header{};
         header.FileCount = static_cast<uint32_t>(files.size());
-        header.Flags = (compress ? EPAK_FLAG_COMPRESSED : 0u) | (protect ? EPAK_FLAG_PROTECTED : 0u);
+        header.Flags = (compress ? EPAK_FLAG_COMPRESSED : 0u) | (obfuscate ? EPAK_FLAG_PROTECTED : 0u);
         header.ArchiveSalt = archiveSalt;
 
         // Reserve header space at offset 0
@@ -226,8 +230,8 @@ namespace Engivix {
                 payload = std::move(rawBuf);
             }
 
-            if (protect) {
-                EpakDetail::EpakCryptBuffer(payload.data(), payload.size(), archiveSalt, static_cast<uint64_t>(i + 1));
+            if (obfuscate) {
+                EpakDetail::EpakObfuscateBuffer(payload.data(), payload.size(), archiveSalt, static_cast<uint64_t>(i + 1));
                 entryFlags |= EPAK_FLAG_PROTECTED;
             }
 
@@ -271,9 +275,9 @@ namespace Engivix {
         }
 
         uint32_t tocCrc = EpakDetail::ComputeCrc32(rawToc.data(), rawToc.size());
-        if (protect) {
+        if (obfuscate) {
             static constexpr uint64_t kTocContextId = 0x544F4332ULL; // "TOC2"
-            EpakDetail::EpakCryptBuffer(finalToc.data(), finalToc.size(), archiveSalt, kTocContextId);
+            EpakDetail::EpakObfuscateBuffer(finalToc.data(), finalToc.size(), archiveSalt, kTocContextId);
         }
 
         header.TocOffset = currentOffset;

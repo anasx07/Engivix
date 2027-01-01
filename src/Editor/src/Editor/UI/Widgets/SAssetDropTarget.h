@@ -202,7 +202,7 @@ private:
             AssetMetadata meta;
             if (AssetRegistry::GetAssetData(handle, meta)) path = meta.FilePath;
         }
-        if (!path.empty()) return path;
+        if (!path.empty()) return VFS::ToVirtualPath(path);
         return "Asset Handle: " + std::to_string((uint64_t)handle);
     }
 
@@ -249,7 +249,7 @@ private:
                               .borderColor(glm::vec4{0.25f, 0.92f, 0.42f, 1.0f})      // Vibrant Green border
                               .borderThickness(2.0f);
             if (m_statusBadge) {
-                m_statusBadge->text("✓ Drop to Assign Asset")
+                m_statusBadge->text("Drop to Assign Asset")
                               .color(glm::vec4{0.35f, 0.95f, 0.50f, 1.0f})
                               .visibility(Engivix::UI::EVisibility::Visible);
             }
@@ -304,8 +304,8 @@ private:
 
         m_pathText = SNew(STextBlock)
             .text(getAssetSubText(0, m_allowedType))
-            .fontSize(10.5f)
-            .color(editor::EditorColors::TextDisabled).widget;
+            .fontSize(11.0f)
+            .color(editor::EditorColors::TextSecondary).widget;
 
         m_statusBadge = SNew(STextBlock)
             .text("")
@@ -439,6 +439,11 @@ private:
 
         // 2. All registered assets of m_allowedType
         auto assets = AssetRegistry::GetAssetsOfType(m_allowedType);
+        if (m_allowedType == AssetType::Mesh) {
+            assets.erase(std::remove_if(assets.begin(), assets.end(), [](const AssetMetadata& meta) {
+                return AssetRegistry::IsRawSourceWithCookedCompanion(meta.FilePath);
+            }), assets.end());
+        }
         if (!assets.empty()) {
             menu->addSeparator();
         }

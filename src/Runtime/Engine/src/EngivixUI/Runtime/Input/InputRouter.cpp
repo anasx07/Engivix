@@ -885,9 +885,11 @@ void FInputRouter::tick(float deltaTime) {
                 .autoFlip(true)
                 .layer(RenderLayer::Tooltip);
                 
-            // Force redraw to ensure tooltip appears immediately
+            // Invalidate a local region around the tooltip anchor instead of the entire 10000x10000 screen
             if (UIApplication::isSet() && UIApplication::get().getUIRenderer()) {
-                UIApplication::get().getUIRenderer()->InvalidateRegion({0,0, 10000.0f, 10000.0f});
+                const float x = std::max(0.0f, m_lastMousePos.x - 420.0f);
+                const float y = std::max(0.0f, m_lastMousePos.y - 200.0f);
+                UIApplication::get().getUIRenderer()->InvalidateRegion({ x, y, 840.0f, 440.0f });
             }
         }
     }

@@ -26,15 +26,23 @@ namespace Engivix {
         m_Height = std::max(1u, height);
 
         CreateRenderTargets();
-        return true;
+        return m_Framebuffer != nullptr && m_ColorTexture != nullptr;
     }
 
     void NVRHIViewport::Resize(uint32_t width, uint32_t height) {
         if (width == 0 || height == 0) return;
         if (width == m_Width && height == m_Height && m_Framebuffer != nullptr) return;
 
+        if (auto* dev = NVRHIContext::GetDevice()) {
+            dev->waitForIdle();
+        }
+
         m_Width = width;
         m_Height = height;
+
+        for (const auto& [owner, cb] : m_ResizeCallbacks) {
+            if (cb) cb(m_Width, m_Height);
+        }
 
         DestroyRenderTargets();
         m_TemporalContext.DestroyResources();
@@ -47,11 +55,20 @@ namespace Engivix {
     }
 
     void NVRHIViewport::RemoveDestroyCallback(void* ownerKey) {
-        m_DestroyCallbacks.erase(
-            std::remove_if(m_DestroyCallbacks.begin(), m_DestroyCallbacks.end(),
-                [ownerKey](const auto& pair) { return pair.first == ownerKey; }),
-            m_DestroyCallbacks.end()
-        );
+        std::erase_if(m_DestroyCallbacks, [ownerKey](const auto& pair) noexcept {
+            return pair.first == ownerKey;
+        });
+    }
+
+    void NVRHIViewport::AddResizeCallback(void* ownerKey, std::function<void(uint32_t, uint32_t)> cb) {
+        RemoveResizeCallback(ownerKey);
+        m_ResizeCallbacks.emplace_back(ownerKey, std::move(cb));
+    }
+
+    void NVRHIViewport::RemoveResizeCallback(void* ownerKey) {
+        std::erase_if(m_ResizeCallbacks, [ownerKey](const auto& pair) noexcept {
+            return pair.first == ownerKey;
+        });
     }
 
     void NVRHIViewport::CreateRenderTargets() {

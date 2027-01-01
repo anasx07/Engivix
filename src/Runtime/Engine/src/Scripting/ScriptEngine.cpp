@@ -178,11 +178,9 @@ namespace Engivix {
         auto it = registry.find(name);
         if (it != registry.end())
         {
-            ScriptableEntity* instance = it->second();
+            std::unique_ptr<ScriptableEntity> instance(it->second());
             if (instance) {
-                std::vector<ReflectableVariable> vars = instance->GetReflectedVariables();
-                delete instance;
-                return vars;
+                return instance->GetReflectedVariables();
             }
         }
         return {};
@@ -253,12 +251,7 @@ namespace Engivix {
     IScriptBackend* ScriptEngine::FindBackend(const std::string& scriptName)
     {
         std::lock_guard lock(GetScriptMutex());
-        for (auto* backend : s_Backends)
-        {
-            if (backend->Supports(scriptName))
-                return backend;
-        }
-        return nullptr;
+        return FindBackendInternal(scriptName);
     }
 
     CppScriptBackend& ScriptEngine::GetCppBackend()

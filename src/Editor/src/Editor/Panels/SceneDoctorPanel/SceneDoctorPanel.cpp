@@ -331,7 +331,7 @@ namespace Engivix {
                                     state->StatusMessage = "✅ Successfully applied: " + actionLabel;
                                     state->StatusIsError = false;
                                 } else {
-                                    state->StatusMessage = "⚠️ Could not auto-apply fix for: " + actionLabel;
+                                    state->StatusMessage = "Could not auto-apply fix for: " + actionLabel;
                                     state->StatusIsError = true;
                                 }
                                 PerformanceDiagnosticsManager::Get().RunDiagnostics(sm);

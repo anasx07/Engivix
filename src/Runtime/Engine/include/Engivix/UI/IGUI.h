@@ -4,6 +4,7 @@
 #include "Engivix/Core/RefCounted.h"
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <functional>
 #include <glm/glm.hpp>
@@ -31,9 +32,10 @@ namespace Engivix {
         // Core hierarchy
         void AddChild(Ref<IGUIWidget> child);
         void RemoveChild(Ref<IGUIWidget> child);
-        const std::vector<Ref<IGUIWidget>>& GetChildren() const { return m_Children; }
+        [[nodiscard]] bool ContainsDescendant(const IGUIWidget* target) const;
+        [[nodiscard]] const std::vector<Ref<IGUIWidget>>& GetChildren() const { return m_Children; }
 
-        Ref<IGUIWidget> FindChild(const std::string& name) const {
+        [[nodiscard]] Ref<IGUIWidget> FindChild(std::string_view name) const {
             for (const auto& child : m_Children) {
                 if (child && child->GetName() == name) return child;
                 if (child) {
@@ -45,7 +47,7 @@ namespace Engivix {
         }
 
         template<typename T>
-        Ref<T> FindChild(const std::string& name) const {
+        [[nodiscard]] Ref<T> FindChild(std::string_view name) const {
             auto w = FindChild(name);
             return w.As<T>();
         }
@@ -80,7 +82,7 @@ namespace Engivix {
         void SetVAlign(const std::string& vAlign) { m_VAlign = vAlign; }
         const std::string& GetVAlign() const { return m_VAlign; }
 
-        void SetVisibility(const std::string& visibility);
+        void SetVisibility(std::string_view visibility);
         const std::string& GetVisibility() const { return m_Visibility; }
         bool IsVisible() const { return m_Visibility == "Visible"; }
 

@@ -137,9 +137,9 @@ namespace Engivix {
             )
             + vSlot().autoHeight().p(0, 8, 0, 0).content(
                 SNew(SHorizontalBox).spacing(8)
-                + hSlot().fill().content(makePremiumInput(pathInput))
-                + hSlot().autoWidth().content(browseBtn)
-                + hSlot().autoWidth().content(goBtn)
+                + hSlot().fill().vCenter().content(makePremiumInput(pathInput))
+                + hSlot().autoWidth().vCenter().content(browseBtn)
+                + hSlot().autoWidth().vCenter().content(goBtn)
             );
 
         // --- NEW PROJECT SECTION ---
@@ -344,7 +344,7 @@ namespace Engivix {
                 SNew(SBorder).backgroundColor(bgCardHover).padding(12).cornerRadius(6).content(
                     SNew(SHorizontalBox).spacing(10)
                     + hSlot().autoWidth().vCenter().content(
-                        Engivix::UI::Icon("info-circle").iconSize(16).WithStyle(Style().Size(16).Color(accentBlue))
+                        Engivix::UI::Icon("info").iconSize(16).WithStyle(Style().Size(16).Color(accentBlue))
                     )
                     + hSlot().fill().vCenter().content(templateDescText)
                 )
@@ -356,25 +356,101 @@ namespace Engivix {
             );
 
         // =====================================================================
-        // Recent Projects List
+        // Projects List (Recent Projects + Auto-Discovered .exproj in Projects dir)
         // =====================================================================
         auto recentList = SNew(SVerticalBox).spacing(4);
 
-        if (recentProjects.empty()) {
+        std::vector<std::string> validRecentProjects;
+        std::unordered_set<std::string> seenCanonical;
+        auto normalizeKey = [](const std::filesystem::path& p) -> std::string {
+            std::error_code ec;
+            auto canon = std::filesystem::weakly_canonical(p, ec);
+            std::string s = (ec ? p : canon).generic_string();
+            for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            return s;
+        };
+
+        validRecentProjects.reserve(recentProjects.size() + 8);
+        for (const auto& projectPath : recentProjects) {
+            std::error_code ec;
+            if (!projectPath.empty() && std::filesystem::exists(projectPath, ec) && !ec) {
+                std::string key = normalizeKey(projectPath);
+                if (seenCanonical.insert(key).second) {
+                    validRecentProjects.push_back(projectPath);
+                }
+            }
+        }
+
+        // Auto-discover all *.exproj files inside the default Projects directory (e.g. CLI-created / cloned projects)
+        {
+            std::error_code ec;
+            std::filesystem::path projectsRoot(initialPath);
+            if (std::filesystem::exists(projectsRoot, ec) && std::filesystem::is_directory(projectsRoot, ec)) {
+                std::vector<std::pair<std::filesystem::file_time_type, std::string>> discovered;
+                for (const auto& entry : std::filesystem::directory_iterator(projectsRoot, ec)) {
+                    if (ec) break;
+                    std::error_code subEc;
+                    if (entry.is_regular_file(subEc) && entry.path().extension() == ".exproj") {
+                        std::string key = normalizeKey(entry.path());
+                        if (seenCanonical.insert(key).second) {
+                            auto mtime = entry.last_write_time(subEc);
+                            discovered.emplace_back(mtime, entry.path().string());
+                        }
+                    } else if (entry.is_directory(subEc)) {
+                        for (const auto& sub : std::filesystem::directory_iterator(entry.path(), subEc)) {
+                            if (subEc) break;
+                            if (sub.is_regular_file(subEc) && sub.path().extension() == ".exproj") {
+                                std::string key = normalizeKey(sub.path());
+                                if (seenCanonical.insert(key).second) {
+                                    auto mtime = sub.last_write_time(subEc);
+                                    discovered.emplace_back(mtime, sub.path().string());
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+                std::sort(discovered.begin(), discovered.end(), [](const auto& a, const auto& b) {
+                    return a.first > b.first; // Most recently modified first
+                });
+                for (const auto& [mtime, pathStr] : discovered) {
+                    validRecentProjects.push_back(pathStr);
+                }
+            }
+        }
+
+        if (validRecentProjects.empty()) {
             recentList->addSlot(
-                SNew(STextBlock)
-                    .text("No recent projects")
-                    .fontSize(13)
-                    .color(textDimmed)
-            ).autoHeight().p(0, 8);
+                SNew(SBorder)
+                    .backgroundColor(bgCard)
+                    .borderColor(borderSubtle)
+                    .borderThickness(1.0f)
+                    .cornerRadius(6)
+                    .padding(16, 18)
+                    .content(
+                        SNew(SHorizontalBox).spacing(10).hCenter().vCenter()
+                        + hSlot().autoWidth().vCenter().content(
+                            Engivix::UI::Icon("folder-close-filled").iconSize(20).WithStyle(
+                                Style().Size(18).Color(textSecondary)
+                            )
+                        )
+                        + hSlot().autoWidth().vCenter().content(
+                            SNew(STextBlock)
+                                .text("No recent projects yet — create or open a project above.")
+                                .fontSize(13)
+                                .color(textSecondary)
+                        )
+                    )
+            ).autoHeight();
         } else {
-            for (const auto& projectPath : recentProjects) {
-                // Extract folder name for display
-                std::string folderName = std::filesystem::path(projectPath).filename().string();
+            for (const auto& projectPath : validRecentProjects) {
+                // Extract clean project name (strip .exproj extension)
+                std::string folderName = std::filesystem::path(projectPath).stem().string();
                 if (folderName.empty()) folderName = projectPath;
 
                 auto card = SNew(SButton)
                     .padding(12, 10)
+                    .hLeft()
                     .backgroundColor(bgCard)
                     .cornerRadius(6);
 
@@ -418,11 +494,14 @@ namespace Engivix {
 
         auto recentSection = SNew(SVerticalBox)
             + vSlot().autoHeight().content(
-                SNew(STextBlock).text("Recent Projects").fontSize(16).bold().color(textPrimary)
+                SNew(STextBlock)
+                    .text("Projects (" + std::to_string(validRecentProjects.size()) + ")")
+                    .fontSize(16).bold().color(textPrimary)
             )
             + vSlot().autoHeight().p(0, 12, 0, 0).content(
-                SNew(SScrollBox)
-                + vSlot().fill().content(recentList)
+                validRecentProjects.empty()
+                    ? Ref<SWidget>(recentList.widget)
+                    : Ref<SWidget>(SNew(SScrollBox).heightOverride(240.0f).showScrollbar(true).content(recentList.widget).widget)
             );
 
         // =====================================================================

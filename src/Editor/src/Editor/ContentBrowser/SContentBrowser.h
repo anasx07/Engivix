@@ -27,7 +27,7 @@
 #include <filesystem>
 #include "ContentBrowserCommon.h"
 #include "Engivix/Core/FileWatcher.h"
-#include "Engivix/Core/SmartAssetPipeline.h"
+#include "Engivix/EditorSupport/SmartAssetPipeline.h"
 
 namespace Engivix::UI {
     
@@ -142,6 +142,7 @@ public:
     const std::vector<FContentRoot>& getRoots() const { return m_roots; }
     void createMaterial();
     void createMaterialFromTexture(const std::string& texturePath);
+    void openGeneratePBRMaterialDialog();
     void createNewFolder();
     void deleteSelected();
     void promptSafeDeleteAsset(const std::filesystem::path& path, const Engivix::AssetMetadata& meta, const Engivix::AssetReferenceUsage& usage, std::function<void()> onDone);
@@ -214,6 +215,7 @@ private:
     Ref<SSearchBox> m_searchBox;
     std::string m_searchFilter;
     EAssetCategoryFilter m_activeCategoryFilter = EAssetCategoryFilter::All;
+    bool m_showRawSources = false;
     
     void updateCategoryFilterBar();
     

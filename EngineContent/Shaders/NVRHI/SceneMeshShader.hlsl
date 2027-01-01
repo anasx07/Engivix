@@ -89,6 +89,8 @@ struct TaskPayload
 struct VertexOutput
 {
     float4 PositionCS : SV_Position;
+    float4 CurrentClipPos : TEXCOORD1;
+    float4 PreviousClipPos : TEXCOORD2;
     float3 WorldPos   : POSITION;
     float3 NormalWS   : NORMAL;
     float4 TangentWS  : TANGENT;
@@ -265,6 +267,9 @@ void MSMain(
 
         VertexOutput vout;
         vout.PositionCS = mul(worldPos, ViewProj);
+        vout.CurrentClipPos = vout.PositionCS;
+        float4 previousWorldPos = mul(float4(vin.Position, 1.0f), inst.PrevModel);
+        vout.PreviousClipPos = mul(previousWorldPos, PrevViewProj);
         vout.WorldPos   = worldPos.xyz;
         vout.NormalWS   = normalize(mul((float3x3)inst.InvModel, vin.Normal));
         vout.TangentWS  = float4(normalize(mul(vin.Tangent.xyz, (float3x3)inst.Model)), vin.Tangent.w);
@@ -292,18 +297,36 @@ void MSMain(
 // -----------------------------------------------------------------------------
 struct PSOutput
 {
-    float4 GBufferA : SV_Target0; // Albedo.rgb, Roughness.a
-    float4 GBufferB : SV_Target1; // NormalWS.rgb (octahedral or world), Metallic.a
-    float4 GBufferC : SV_Target2; // Emissive.rgb, Specular.a
-    float4 GBufferD : SV_Target3; // MotionVectors.xy, ShadingModel.z, EntityID.w
+    float4 GBufferA : SV_Target0; // Albedo.rgb, Metallic.a
+    float2 GBufferB : SV_Target1; // Octahedral world normal (RG16_SNORM)
+    float4 GBufferC : SV_Target2; // Roughness, AO, ShadingModel, SSS radius
+    float2 Velocity : SV_Target3; // Motion vectors in UV space
 };
+
+float2 OctahedralEncode(float3 normal)
+{
+    normal /= max(abs(normal.x) + abs(normal.y) + abs(normal.z), 1e-6f);
+    float2 encoded = normal.xy;
+    if (normal.z < 0.0f)
+    {
+        encoded = (1.0f - abs(encoded.yx)) * float2(encoded.x >= 0.0f ? 1.0f : -1.0f,
+                                                    encoded.y >= 0.0f ? 1.0f : -1.0f);
+    }
+    return encoded;
+}
+
+float2 ClipToUV(float4 clipPosition)
+{
+    float2 ndc = clipPosition.xy / max(clipPosition.w, 1e-6f);
+    return ndc * float2(0.5f, -0.5f) + 0.5f;
+}
 
 PSOutput PSMain(VertexOutput input)
 {
     GPUSceneMaterialData mat = GPUSceneMaterials[input.MaterialID];
 
     // Bindless Texture Sampling
-    float4 albedoSample = g_BindlessTextures[mat.AlbedoTextureID].Sample(g_BindlessSampler, input.UV);
+    float4 albedoSample = g_BindlessTextures[NonUniformResourceIndex(mat.AlbedoTextureID)].Sample(g_BindlessSampler, input.UV);
     float4 albedo = albedoSample * mat.BaseColor;
 
     if (albedo.a < mat.AlphaCutoff)
@@ -315,7 +338,7 @@ PSOutput PSMain(VertexOutput input)
     float3 N = normalize(input.NormalWS);
     if (mat.NormalTextureID != 1) // 1 = default flat normal
     {
-        float3 normalMap = g_BindlessTextures[mat.NormalTextureID].Sample(g_BindlessSampler, input.UV).rgb * 2.0f - 1.0f;
+        float3 normalMap = g_BindlessTextures[NonUniformResourceIndex(mat.NormalTextureID)].Sample(g_BindlessSampler, input.UV).rgb * 2.0f - 1.0f;
         float3 T = normalize(input.TangentWS.xyz);
         float3 B = cross(N, T) * input.TangentWS.w;
         float3x3 TBN = float3x3(T, B, N);
@@ -323,22 +346,21 @@ PSOutput PSMain(VertexOutput input)
     }
 
     // Sample roughness / metal map
-    float4 rma = g_BindlessTextures[mat.RoughnessMetalTextureID].Sample(g_BindlessSampler, input.UV);
+    float4 rma = g_BindlessTextures[NonUniformResourceIndex(mat.RoughnessMetalTextureID)].Sample(g_BindlessSampler, input.UV);
     float roughness = clamp(mat.Roughness * rma.g, 0.04f, 1.0f);
     float metallic  = clamp(mat.Metallic * rma.b, 0.0f, 1.0f);
 
-    // Emissive
-    float3 emissive = mat.EmissionColor;
-    if (mat.EmissiveTextureID != 3) // 3 = black texture
+    float ao = 1.0f;
+    if (mat.OcclusionTextureID != 0) // 0 = default white texture
     {
-        emissive *= g_BindlessTextures[mat.EmissiveTextureID].Sample(g_BindlessSampler, input.UV).rgb;
+        ao = g_BindlessTextures[NonUniformResourceIndex(mat.OcclusionTextureID)].Sample(g_BindlessSampler, input.UV).r;
     }
 
     PSOutput output;
-    output.GBufferA = float4(albedo.rgb, roughness);
-    output.GBufferB = float4(N * 0.5f + 0.5f, metallic);
-    output.GBufferC = float4(emissive, mat.Specular);
-    output.GBufferD = float4(0.0f, 0.0f, (float)mat.ShadingModel, (float)input.InstanceID);
+    output.GBufferA = float4(albedo.rgb, metallic);
+    output.GBufferB = OctahedralEncode(N);
+    output.GBufferC = float4(roughness, ao, (float)mat.ShadingModel / 255.0f, 0.0f);
+    output.Velocity = ClipToUV(input.CurrentClipPos) - ClipToUV(input.PreviousClipPos);
 
     return output;
 }

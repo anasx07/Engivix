@@ -105,8 +105,15 @@ namespace Engivix::GameplayHelpers {
             }
         }
         if (!mat || matHandle == 0) return false;
-
-        auto& mr = scene->GetRegistry().get_or_emplace<MeshRendererComponent>(handle);
+        if (!scene->GetRegistry().all_of<MeshRendererComponent>(handle)) {
+            if (scene->GetRegistry().all_of<SkeletalMeshComponent>(handle)) {
+                auto& sm = scene->GetRegistry().get<SkeletalMeshComponent>(handle);
+                sm.SetMaterial(0, matHandle, pathOrName);
+                return true;
+            }
+            return false;
+        }
+        auto& mr = scene->GetRegistry().get<MeshRendererComponent>(handle);
         mr.SetMaterial(0, matHandle);
         mr.MaterialCached = mat;
         mr.RuntimeMaterialCached = ToRuntimeMaterial(*mat);
@@ -119,17 +126,21 @@ namespace Engivix::GameplayHelpers {
     }
 
     void SetEntityMaterialColor(Scene* scene, entt::entity handle, const std::string& paramName, const glm::vec4& color) {
-        if (!scene || !scene->GetRegistry().valid(handle) || paramName.empty()) return;
-        auto& mr = scene->GetRegistry().get_or_emplace<MeshRendererComponent>(handle);
+        if (!scene || !scene->GetRegistry().valid(handle) || paramName.empty() ||
+            !scene->GetRegistry().all_of<MeshRendererComponent>(handle)) return;
+        auto& mr = scene->GetRegistry().get<MeshRendererComponent>(handle);
         EnsureEntityMaterialInstance(mr);
+        if (!mr.MaterialCached) return;
         mr.MaterialCached->SetColor(paramName, color);
         SyncEntityMaterialCache(mr);
     }
 
     void SetEntityMaterialScalar(Scene* scene, entt::entity handle, const std::string& paramName, float value) {
-        if (!scene || !scene->GetRegistry().valid(handle) || paramName.empty()) return;
-        auto& mr = scene->GetRegistry().get_or_emplace<MeshRendererComponent>(handle);
+        if (!scene || !scene->GetRegistry().valid(handle) || paramName.empty() ||
+            !scene->GetRegistry().all_of<MeshRendererComponent>(handle)) return;
+        auto& mr = scene->GetRegistry().get<MeshRendererComponent>(handle);
         EnsureEntityMaterialInstance(mr);
+        if (!mr.MaterialCached) return;
         mr.MaterialCached->SetScalar(paramName, value);
         if (paramName == "HitFlashAmount" || paramName == "HitFlash" || paramName == "HitFlashIntensity") {
             mr.HitFlashTimer = 0.0f;
@@ -153,8 +164,23 @@ namespace Engivix::GameplayHelpers {
 
     void SetEntityHitFlash(Scene* scene, entt::entity handle, float amount, const glm::vec3* colorOverride) {
         if (!scene || !scene->GetRegistry().valid(handle)) return;
-        auto& mr = scene->GetRegistry().get_or_emplace<MeshRendererComponent>(handle);
+        if (scene->GetRegistry().all_of<SkeletalMeshComponent>(handle) &&
+            !scene->GetRegistry().all_of<MeshRendererComponent>(handle)) {
+            auto& sm = scene->GetRegistry().get<SkeletalMeshComponent>(handle);
+            sm.HitFlashTimer = 0.0f;
+            sm.HitFlashDuration = 0.0f;
+            sm.HitFlashPeakAmount = std::max(0.0f, amount);
+            if (colorOverride) {
+                sm.HitFlashColor = *colorOverride;
+            } else {
+                sm.HitFlashColor = glm::vec3(1.0f, 1.0f, 1.0f);
+            }
+            return;
+        }
+        if (!scene->GetRegistry().all_of<MeshRendererComponent>(handle)) return;
+        auto& mr = scene->GetRegistry().get<MeshRendererComponent>(handle);
         EnsureEntityMaterialInstance(mr);
+        if (!mr.MaterialCached) return;
         mr.HitFlashTimer = 0.0f;
         mr.HitFlashDuration = 0.0f;
         mr.HitFlashPeakAmount = std::max(0.0f, amount);
@@ -169,8 +195,23 @@ namespace Engivix::GameplayHelpers {
 
     void TriggerEntityHitFlash(Scene* scene, entt::entity handle, float duration, float intensity, const glm::vec3* colorOverride) {
         if (!scene || !scene->GetRegistry().valid(handle)) return;
-        auto& mr = scene->GetRegistry().get_or_emplace<MeshRendererComponent>(handle);
+        if (scene->GetRegistry().all_of<SkeletalMeshComponent>(handle) &&
+            !scene->GetRegistry().all_of<MeshRendererComponent>(handle)) {
+            auto& sm = scene->GetRegistry().get<SkeletalMeshComponent>(handle);
+            sm.HitFlashDuration = std::max(0.001f, duration);
+            sm.HitFlashTimer = sm.HitFlashDuration;
+            sm.HitFlashPeakAmount = std::max(0.0f, intensity);
+            if (colorOverride) {
+                sm.HitFlashColor = *colorOverride;
+            } else {
+                sm.HitFlashColor = glm::vec3(1.0f, 1.0f, 1.0f);
+            }
+            return;
+        }
+        if (!scene->GetRegistry().all_of<MeshRendererComponent>(handle)) return;
+        auto& mr = scene->GetRegistry().get<MeshRendererComponent>(handle);
         EnsureEntityMaterialInstance(mr);
+        if (!mr.MaterialCached) return;
         mr.HitFlashDuration = std::max(0.001f, duration);
         mr.HitFlashTimer = mr.HitFlashDuration;
         mr.HitFlashPeakAmount = std::max(0.0f, intensity);

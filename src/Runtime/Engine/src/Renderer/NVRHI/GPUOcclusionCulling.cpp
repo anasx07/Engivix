@@ -71,7 +71,9 @@ namespace Engivix {
         }
 
         m_VisibilityMaskBuffer = nullptr;
-        m_CachedDepthTexture = nullptr;
+        m_CachedDepthTextures = {};
+        m_CullBindingSets = {};
+        m_CachedCullInstanceBuffer = nullptr;
 
         m_CullCS = nullptr;
         m_CullBindingLayout = nullptr;
@@ -163,6 +165,7 @@ namespace Engivix {
         cullCbDesc.byteSize = sizeof(TwoPassCullConstants);
         cullCbDesc.isConstantBuffer = true;
         cullCbDesc.isVolatile = true;
+        cullCbDesc.maxVersions = 64;
         cullCbDesc.debugName = "GPU_TwoPassCullCB";
         m_CullCB = m_Device->createBuffer(cullCbDesc);
         if (!m_CullCB) return false;
@@ -171,6 +174,7 @@ namespace Engivix {
         hizCbDesc.byteSize = sizeof(HiZGenerateConstants);
         hizCbDesc.isConstantBuffer = true;
         hizCbDesc.isVolatile = true;
+        hizCbDesc.maxVersions = 64;
         hizCbDesc.debugName = "GPU_HiZGenerateCB";
         m_HiZCB = m_Device->createBuffer(hizCbDesc);
         if (!m_HiZCB) return false;
@@ -312,31 +316,36 @@ namespace Engivix {
         if (!cl || !instanceBuffer || instanceCount == 0 || !m_Device) return;
         std::lock_guard<std::mutex> lock(m_Mutex);
 
-        m_CurrentConstants.TotalItems = instanceCount;
+        const uint32_t clampedCount = std::min(instanceCount, m_MaxInstances);
+        m_CurrentConstants.TotalItems = clampedCount;
         m_CurrentConstants.CullPhase = 0; // Pass 1 (Early)
 
         // Clear Pass 1 Draw Count Buffer
-        uint32_t zeroCounts[16] = { 0 };
-        cl->writeBuffer(m_DrawCountBuffer[0].Get(), zeroCounts, sizeof(zeroCounts));
+        static constexpr std::array<uint32_t, 16> kZeroCounts{};
+        cl->writeBuffer(m_DrawCountBuffer[0].Get(), kZeroCounts.data(), kZeroCounts.size() * sizeof(uint32_t));
 
         // Write Cull Constant Buffer
         cl->writeBuffer(m_CullCB.Get(), &m_CurrentConstants, sizeof(m_CurrentConstants));
 
-        // Create Binding Set using Previous Frame Hi-Z
-        nvrhi::BindingSetDesc setDesc;
-        setDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_CullCB.Get()));
-        setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(0, instanceBuffer));
-
-        for (uint32_t m = 0; m < HIZ_MIP_COUNT; ++m) {
-            setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(1 + m, m_HiZMipTextures[m_PrevHiZIndex][m].Get()));
+        if (m_CachedCullInstanceBuffer != instanceBuffer) {
+            m_CullBindingSets = {};
+            m_CachedCullInstanceBuffer = instanceBuffer;
         }
 
-        setDesc.addItem(nvrhi::BindingSetItem::Sampler(0, m_HiZPointSampler.Get()));
-        setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(0, m_IndirectDrawArgsBuffer[0].Get()));
-        setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(1, m_VisibilityMaskBuffer.Get()));
-        setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(2, m_DrawCountBuffer[0].Get()));
-
-        nvrhi::BindingSetHandle bindingSet = m_Device->createBindingSet(setDesc, m_CullBindingLayout.Get());
+        auto& bindingSet = m_CullBindingSets[0][m_PrevHiZIndex];
+        if (!bindingSet) {
+            nvrhi::BindingSetDesc setDesc;
+            setDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_CullCB.Get()));
+            setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(0, instanceBuffer));
+            for (uint32_t m = 0; m < HIZ_MIP_COUNT; ++m) {
+                setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(1 + m, m_HiZMipTextures[m_PrevHiZIndex][m].Get()));
+            }
+            setDesc.addItem(nvrhi::BindingSetItem::Sampler(0, m_HiZPointSampler.Get()));
+            setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(0, m_IndirectDrawArgsBuffer[0].Get()));
+            setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(1, m_VisibilityMaskBuffer.Get()));
+            setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(2, m_DrawCountBuffer[0].Get()));
+            bindingSet = m_Device->createBindingSet(setDesc, m_CullBindingLayout.Get());
+        }
         if (!bindingSet) return;
 
         nvrhi::ComputeState cState;
@@ -379,8 +388,8 @@ namespace Engivix {
             cbData.IsReversedZ = m_ReversedZ ? 1 : 0;
             cl->writeBuffer(m_HiZCB.Get(), &cbData, sizeof(cbData));
 
-            if (m_CachedDepthTexture != depthTexture) {
-                m_CachedDepthTexture = depthTexture;
+            if (m_CachedDepthTextures[targetChain] != depthTexture) {
+                m_CachedDepthTextures[targetChain] = depthTexture;
                 m_HiZMipBindingSets[targetChain][0] = nullptr;
             }
 
@@ -462,21 +471,25 @@ namespace Engivix {
         // Write Cull Constant Buffer
         cl->writeBuffer(m_CullCB.Get(), &m_CurrentConstants, sizeof(m_CurrentConstants));
 
-        // Create Binding Set using Fresh Current Frame Hi-Z
-        nvrhi::BindingSetDesc setDesc;
-        setDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_CullCB.Get()));
-        setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(0, instanceBuffer));
-
-        for (uint32_t m = 0; m < HIZ_MIP_COUNT; ++m) {
-            setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(1 + m, m_HiZMipTextures[m_CurrentHiZIndex][m].Get()));
+        if (m_CachedCullInstanceBuffer != instanceBuffer) {
+            m_CullBindingSets = {};
+            m_CachedCullInstanceBuffer = instanceBuffer;
         }
 
-        setDesc.addItem(nvrhi::BindingSetItem::Sampler(0, m_HiZPointSampler.Get()));
-        setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(0, m_IndirectDrawArgsBuffer[1].Get()));
-        setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(1, m_VisibilityMaskBuffer.Get()));
-        setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(2, m_DrawCountBuffer[1].Get()));
-
-        nvrhi::BindingSetHandle bindingSet = m_Device->createBindingSet(setDesc, m_CullBindingLayout.Get());
+        auto& bindingSet = m_CullBindingSets[1][m_CurrentHiZIndex];
+        if (!bindingSet) {
+            nvrhi::BindingSetDesc setDesc;
+            setDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_CullCB.Get()));
+            setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(0, instanceBuffer));
+            for (uint32_t m = 0; m < HIZ_MIP_COUNT; ++m) {
+                setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(1 + m, m_HiZMipTextures[m_CurrentHiZIndex][m].Get()));
+            }
+            setDesc.addItem(nvrhi::BindingSetItem::Sampler(0, m_HiZPointSampler.Get()));
+            setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(0, m_IndirectDrawArgsBuffer[1].Get()));
+            setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(1, m_VisibilityMaskBuffer.Get()));
+            setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(2, m_DrawCountBuffer[1].Get()));
+            bindingSet = m_Device->createBindingSet(setDesc, m_CullBindingLayout.Get());
+        }
         if (!bindingSet) return;
 
         nvrhi::ComputeState cState;

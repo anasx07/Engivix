@@ -186,7 +186,7 @@ TEST(DetailsPanelMultiEditTests, GenericReflectionMultiEdit_PointLight_LiveDragC
     cust.CustomizeDetailsMulti({ e1.GetHandle(), e2.GetHandle(), e3.GetHandle() }, scene, nullptr, container);
     ForceConstructTree(container);
 
-    EXPECT_TRUE(ContainsText(container, "PointLightComponent (3 selected)"));
+    EXPECT_TRUE(ContainsText(container, "Point Light (3 selected)"));
     EXPECT_TRUE(ContainsText(container, "Intensity *"));
 
     std::vector<Ref<SNumberField>> numFields;

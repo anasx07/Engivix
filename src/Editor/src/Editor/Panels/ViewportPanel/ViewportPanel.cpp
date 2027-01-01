@@ -128,17 +128,16 @@ namespace Engivix {
                     LastUpdate = now;
                 }
 
-                float curGpu = 0.0f;
-                float curFrame = 16.6f;
+                const FrameStats fs = GPUProfiler::Get().GetFrameStats();
+                const float curFrame = (fs.FrameMs > 0.001f) ? fs.FrameMs : 16.6f;
+                const float passSumMs = GPUProfiler::Get().GetTotalGPUTimeMs();
+                float curGpu = (passSumMs > 0.001f) ? passSumMs : fs.GPUMs;
                 if (editor && editor->GetState().UseNVRHIViewport && editor->GetState().NvrhiSceneRenderer) {
                     const auto& s = editor->GetState().NvrhiSceneRenderer->GetStats();
-                    if (s.frameTimeMs > 0.001f) curFrame = s.frameTimeMs;
-                    if (s.gpuTimeMs > 0.001f) curGpu = s.gpuTimeMs;
-                } else {
-                    curFrame = (curGpu > 0.1f) ? curGpu : 16.6f;
-                }
-                if (curGpu <= 0.001f) {
-                    curGpu = GPUProfiler::Get().GetTotalGPUTimeMs();
+                    // Guard against cross-frame D3D12 timer query queue-overlap spikes exceeding real wall-clock frame time
+                    if (s.gpuTimeMs > 0.001f && s.gpuTimeMs <= curFrame * 1.05f) {
+                        curGpu = s.gpuTimeMs;
+                    }
                 }
 
                 AccumGpuMs += curGpu;
@@ -159,8 +158,9 @@ namespace Engivix {
                     }
                     DisplayFps = (DisplayFrameMs > 0.001f) ? (1000.0f / DisplayFrameMs) : 60.0f;
 
-                    char buf[96];
-                    snprintf(buf, sizeof(buf), "GPU: %.2f ms | Frame: %.1f ms (%.0f FPS)", DisplayGpuMs, DisplayFrameMs, DisplayFps);
+                    char buf[160];
+                    snprintf(buf, sizeof(buf), "Frame: %.1f ms (%.0f FPS) | Game: %.1f UI: %.1f GPU: %.2f ms",
+                             DisplayFrameMs, DisplayFps, fs.GameMs, fs.RenderUIMs, DisplayGpuMs);
                     Text = buf;
 
                     LastUpdate = now;
@@ -366,7 +366,10 @@ namespace Engivix {
         auto& state = editor->GetState();
 
         ENG_CORE_INFO("[TRACE] Viewport title and camera pos");
-        auto viewportTitle = SNew(STextBlock).text(!activeLevelPath.empty() ? std::filesystem::path(activeLevelPath).stem().string() : "No Level Loaded")
+        const std::string initialLevelTitle = !activeLevelPath.empty()
+            ? std::filesystem::path(activeLevelPath).stem().string()
+            : ((Application::HasInstance() && Application::Get().GetActiveScene() != nullptr) ? "Untitled*" : "No Level Loaded");
+        auto viewportTitle = SNew(STextBlock).text(initialLevelTitle)
                              .fontSize(10).bold().color(glm::vec4(0.85f, 0.85f, 0.88f, 1.0f));
         state.ViewportTitle = viewportTitle;
 
@@ -408,6 +411,13 @@ namespace Engivix {
             perspViewport->SetCustomTexture(reinterpret_cast<Engivix::UI::TextureHandle>(state.NvrhiViewport->GetColorTexture()), {0.0f, 0.0f, 1.0f, 1.0f});
         }
 
+        // Dedicated widget instance for Split Grid so perspViewport is never double-parented/stolen by SWidgetSwitcher
+        auto perspSplitViewportBuilder = SNew(SViewportWidget, perspClient, state.Framebuffer);
+        Ref<SViewportWidget> perspSplitViewport = perspSplitViewportBuilder.widget;
+        if (state.UseNVRHIViewport && state.NvrhiViewport) {
+            perspSplitViewport->SetCustomTexture(reinterpret_cast<Engivix::UI::TextureHandle>(state.NvrhiViewport->GetColorTexture()), {0.0f, 0.0f, 1.0f, 1.0f});
+        }
+
         ENG_CORE_INFO("[TRACE] Creating Top Viewport");
         auto topClient = std::make_shared<LevelViewportClient>(state.Selection);
         topClient->SetType(ViewportType::Top);
@@ -433,8 +443,11 @@ namespace Engivix {
         state.SideViewport = sideViewport;
 
         ENG_CORE_INFO("[TRACE] Viewport containers lambda setup");
-        auto makeViewportContainer = [](Ref<SViewportWidget> vp, const std::string& name) {
+        auto makeViewportContainer = [](Ref<SViewportWidget> vp, const std::string& name, bool alignRight, float topPad) {
             using namespace Engivix::UI;
+            auto slot = alignRight
+                ? oSlot().hRight().vTop().p(8.0f, topPad, 8.0f, 8.0f)
+                : oSlot().hLeft().vTop().p(8.0f, topPad, 8.0f, 8.0f);
             return SNew(SBorder)
                 .backgroundColor(glm::vec4{0.08f, 0.08f, 0.08f, 1.0f})
                 .borderColor(glm::vec4{0.18f, 0.18f, 0.20f, 1.0f})
@@ -442,29 +455,29 @@ namespace Engivix {
                 .padding(0.0f)[
                     SNew(SOverlay)
                     + oSlot()[vp]
-                    + oSlot().hLeft().vTop().p(8)[
+                    + slot[
                         SNew(SBorder)
-                        .backgroundColor(glm::vec4{0.0f, 0.0f, 0.0f, 0.5f})
+                        .backgroundColor(glm::vec4{0.0f, 0.0f, 0.0f, 0.65f})
                         .cornerRadius(4.0f)
                         .padding(6.0f, 3.0f)[
                             SNew(STextBlock)
                             .text(name)
                             .fontSize(10)
                             .bold()
-                            .color(glm::vec4{0.9f, 0.9f, 0.9f, 0.9f})
+                            .color(glm::vec4{0.92f, 0.92f, 0.95f, 0.95f})
                         ]
                     ]
                 ];
         };
 
         ENG_CORE_INFO("[TRACE] makeViewportContainer for perspViewport");
-        auto perspContainer = makeViewportContainer(perspViewport, "Perspective");
+        auto perspContainer = makeViewportContainer(perspSplitViewport, "Perspective", false, 48.0f);
         ENG_CORE_INFO("[TRACE] makeViewportContainer for topViewport");
-        auto topContainer = makeViewportContainer(topViewport, "Top");
+        auto topContainer = makeViewportContainer(topViewport, "Top", true, 48.0f);
         ENG_CORE_INFO("[TRACE] makeViewportContainer for frontViewport");
-        auto frontContainer = makeViewportContainer(frontViewport, "Front");
+        auto frontContainer = makeViewportContainer(frontViewport, "Front", false, 8.0f);
         ENG_CORE_INFO("[TRACE] makeViewportContainer for sideViewport");
-        auto sideContainer = makeViewportContainer(sideViewport, "Side");
+        auto sideContainer = makeViewportContainer(sideViewport, "Side", true, 8.0f);
 
         ENG_CORE_INFO("[TRACE] Creating gridLayout (Vertical/Horizontal box)");
         auto gridLayout = SNew(SVerticalBox)
@@ -565,14 +578,8 @@ namespace Engivix {
                     : glm::vec4(0.14f, 0.14f, 0.17f, 0.85f);
             }))
             .onClicked([editor](){
-                auto& state = editor->GetState();
-                state.ShowViewportGrid = !state.ShowViewportGrid;
-                if (state.NvrhiSceneRenderer) {
-                    state.NvrhiSceneRenderer->SetShowGrid(state.ShowViewportGrid);
-                }
-                if (auto vp = state.Viewport.lock()) {
-                    vp->invalidate(Engivix::UI::SWidget::EInvalidateReason::Paint);
-                }
+                bool nextVisible = !editor->GetState().ShowViewportGrid;
+                static_cast<EditorApp&>(Application::Get()).SetViewportGridVisible(nextVisible, true);
             })
             [
                 SNew(SHorizontalBox).spacing(3).vCenter()
@@ -715,9 +722,13 @@ namespace Engivix {
             .color(TAttribute<glm::vec4>([editor]() {
                 return editor->GetState().SplitLayout ? glm::vec4(0.12f, 0.38f, 0.72f, 0.95f) : glm::vec4(0.14f, 0.14f, 0.17f, 0.85f);
             }))
-            .onClicked([editor, switcher]() mutable {
+            .onClicked([editor, switcher, perspSplitViewport]() mutable {
                 bool nextSplit = !editor->GetState().SplitLayout;
                 editor->GetState().SplitLayout = nextSplit;
+                auto& st = editor->GetState();
+                if (nextSplit && st.UseNVRHIViewport && st.NvrhiViewport && perspSplitViewport) {
+                    perspSplitViewport->SetCustomTexture(reinterpret_cast<Engivix::UI::TextureHandle>(st.NvrhiViewport->GetColorTexture()), {0.0f, 0.0f, 1.0f, 1.0f});
+                }
                 switcher->activeIndex(nextSplit ? 1 : 0);
             })
             [Engivix::UI::Icon("layout-grid").iconSize(14).color(glm::vec4(0.9f, 0.9f, 0.9f, 1.0f))];
@@ -903,6 +914,44 @@ namespace Engivix {
                 + hSlot().autoWidth().vCenter()[ SNew(STextBlock).text("Keep Entity").bold().fontSize(10).color(glm::vec4(1.0f)) ]
             );
 
+        auto pauseBtn = SNew(SButton)
+            .padding(8, 3)
+            .cornerRadius(4.0f)
+            .color(TAttribute<glm::vec4>([]() {
+                auto scene = Application::Get().GetActiveScene();
+                return (scene && scene->IsPaused())
+                    ? glm::vec4(0.22f, 0.58f, 0.90f, 0.95f)
+                    : glm::vec4(0.24f, 0.26f, 0.30f, 0.90f);
+            }))
+            .tooltip("Pause / Resume Play-In-Editor simulation")
+            .onClicked([]() {
+                if (auto scene = Application::Get().GetActiveScene()) {
+                    scene->SetPaused(!scene->IsPaused());
+                }
+            })
+            .content(
+                SNew(STextBlock).text(TAttribute<std::string>([]() {
+                    auto scene = Application::Get().GetActiveScene();
+                    return (scene && scene->IsPaused()) ? "Resume" : "Pause";
+                })).bold().fontSize(10).color(glm::vec4(1.0f))
+            );
+
+        auto stepBtn = SNew(SButton)
+            .padding(8, 3)
+            .cornerRadius(4.0f)
+            .color(glm::vec4(0.24f, 0.26f, 0.30f, 0.90f))
+            .tooltip("Single-step simulation by one frame (1/60s)")
+            .onClicked([]() {
+                if (auto scene = Application::Get().GetActiveScene()) {
+                    scene->SetPaused(false);
+                    scene->UpdateRuntime(1.0f / 60.0f);
+                    scene->SetPaused(true);
+                }
+            })
+            .content(
+                SNew(STextBlock).text("Step").bold().fontSize(10).color(glm::vec4(1.0f))
+            );
+
         s_PlayModeBadge = SNew(SBorder)
             .backgroundColor(glm::vec4(0.08f, 0.08f, 0.10f, 0.92f))
             .borderColor(glm::vec4(0.96f, 0.52f, 0.12f, 0.90f))
@@ -917,11 +966,13 @@ namespace Engivix {
                 ]
                 + hSlot().autoWidth().vCenter()[
                     SNew(STextBlock)
-                        .text("PLAYING — ESC to Stop (Ctrl+K to Keep Changes)")
+                        .text("PLAYING - ESC Stop | F8 Eject | Ctrl+K Keep")
                         .bold()
                         .fontSize(11)
                         .color(glm::vec4(0.95f, 0.95f, 0.96f, 1.0f))
                 ]
+                + hSlot().autoWidth().vCenter()[ pauseBtn ]
+                + hSlot().autoWidth().vCenter()[ stepBtn ]
                 + hSlot().autoWidth().vCenter()[
                     s_KeepEntityButton
                 ]
@@ -949,9 +1000,13 @@ namespace Engivix {
             .text(TAttribute<std::string>([editor](){
                 return editor->GetState().SplitLayout ? "Split Grid" : "Perspective";
             }))
-            .onClicked([editor, switcher]() mutable {
+            .onClicked([editor, switcher, perspSplitViewport]() mutable {
                 bool nextSplit = !editor->GetState().SplitLayout;
                 editor->GetState().SplitLayout = nextSplit;
+                auto& st = editor->GetState();
+                if (nextSplit && st.UseNVRHIViewport && st.NvrhiViewport && perspSplitViewport) {
+                    perspSplitViewport->SetCustomTexture(reinterpret_cast<Engivix::UI::TextureHandle>(st.NvrhiViewport->GetColorTexture()), {0.0f, 0.0f, 1.0f, 1.0f});
+                }
                 switcher->activeIndex(nextSplit ? 1 : 0);
             });
 
@@ -1086,14 +1141,8 @@ namespace Engivix {
                         }, "layers");
                     }, "sparkles")
                     .Item(std::string("Viewport Floor Grid: ") + (editor->GetState().ShowViewportGrid ? "[ON]" : "[OFF]"), [editor]() {
-                        auto& state = editor->GetState();
-                        state.ShowViewportGrid = !state.ShowViewportGrid;
-                        if (state.NvrhiSceneRenderer) {
-                            state.NvrhiSceneRenderer->SetShowGrid(state.ShowViewportGrid);
-                        }
-                        if (auto vp = state.Viewport.lock()) {
-                            vp->invalidate(Engivix::UI::SWidget::EInvalidateReason::Paint);
-                        }
+                        bool nextVisible = !editor->GetState().ShowViewportGrid;
+                        static_cast<EditorApp&>(Application::Get()).SetViewportGridVisible(nextVisible, true);
                     }, "grid")
                     .Item("Toggle GPU Profiler & Stats Overlay", []() {
                         ViewportPanel::s_ShowGPUStatsOverlay = !ViewportPanel::s_ShowGPUStatsOverlay;
@@ -1101,6 +1150,42 @@ namespace Engivix {
                             ViewportPanel::s_GPUStatsOverlay->setVisibility(ViewportPanel::s_ShowGPUStatsOverlay ? Engivix::UI::EVisibility::Visible : Engivix::UI::EVisibility::Collapsed);
                         }
                     }, "activity")
+                    .Item(std::string("VSync: ") + (NVRHIDeviceManager::Get().IsVSync() ? "[ON]" : "[OFF]"), [editor]() {
+                        bool next = !NVRHIDeviceManager::Get().IsVSync();
+                        NVRHIDeviceManager::Get().SetVSync(next);
+                        if (editor) {
+                            editor->ShowNotification(std::string("VSync: ") + (next ? "Enabled" : "Disabled (Tearing)"), 1);
+                        }
+                    }, "monitor")
+                    .Item("Launch EngivixPlayer (Release)", [editor]() {
+                        std::filesystem::path playerExe = std::filesystem::current_path() / "Release" / "EngivixPlayer.exe";
+                        std::error_code ec;
+                        if (!std::filesystem::exists(playerExe, ec)) {
+                            playerExe = std::filesystem::path("build/bin/Release/EngivixPlayer.exe");
+                        }
+                        if (!std::filesystem::exists(playerExe, ec)) {
+                            if (editor) {
+                                editor->ShowNotification("Release player not found. Build target 'EngivixPlayer' in Release first.", 2);
+                            }
+                            return;
+                        }
+                        std::string cmd = "\"" + playerExe.string() + "\"";
+                        if (editor && !editor->GetState().ProjectPath.empty()) {
+                            cmd += " \"" + editor->GetState().ProjectPath + "\"";
+                        }
+#ifdef _WIN32
+                        STARTUPINFOA si{};
+                        si.cb = sizeof(si);
+                        PROCESS_INFORMATION pi{};
+                        if (CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+                            CloseHandle(pi.hThread);
+                            CloseHandle(pi.hProcess);
+                            if (editor) editor->ShowNotification("Launched EngivixPlayer (Release).", 1);
+                        } else if (editor) {
+                            editor->ShowNotification("Failed to launch EngivixPlayer (Release).", 2);
+                        }
+#endif
+                    }, "play")
                     .Separator()
                     .Item("Project Settings...", [editor]() {
                         EditorSettingsPanel::ShowInTab(editor);
@@ -1178,6 +1263,11 @@ namespace Engivix {
             ];
 
         auto leftViewToolbar = SNew(SBorder)
+            .visibility_Bound([]() {
+                return Application::Get().GetSceneState() == SceneState::Play
+                    ? Engivix::UI::EVisibility::Collapsed
+                    : Engivix::UI::EVisibility::Visible;
+            })
             .backgroundColor(glm::vec4(0.06f, 0.06f, 0.08f, 0.88f))
             .borderColor(glm::vec4(0.20f, 0.20f, 0.24f, 0.85f))
             .borderThickness(1.0f)
@@ -1192,6 +1282,11 @@ namespace Engivix {
             ];
 
         auto rightToolsToolbar = SNew(SBorder)
+            .visibility_Bound([]() {
+                return Application::Get().GetSceneState() == SceneState::Play
+                    ? Engivix::UI::EVisibility::Collapsed
+                    : Engivix::UI::EVisibility::Visible;
+            })
             .backgroundColor(glm::vec4(0.06f, 0.06f, 0.08f, 0.88f))
             .borderColor(glm::vec4(0.20f, 0.20f, 0.24f, 0.85f))
             .borderThickness(1.0f)

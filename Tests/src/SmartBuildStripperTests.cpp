@@ -1,5 +1,5 @@
 #include <gtest/gtest.h>
-#include "Engivix/Core/SmartBuildStripper.h"
+#include "Engivix/EditorSupport/SmartBuildStripper.h"
 #include "Engivix/Core/VFS.h"
 #include "Engivix/Core/Archive.h"
 #include "Engivix/Core/AssetRegistry.h"
@@ -234,7 +234,7 @@ TEST_F(SmartBuildStripperTest, EngineContentStrippingPrunesAIModelsAndUnusedAsse
     EXPECT_TRUE(std::filesystem::exists(m_TestDir / "Staged" / "EngineBuildManifest.json"));
 }
 
-TEST_F(SmartBuildStripperTest, EpakV2ZlibCompressionProtectionAndVfsLoading) {
+TEST_F(SmartBuildStripperTest, EpakV2ZlibCompressionObfuscationAndVfsLoading) {
     // Prepare sample Content/ and Scripts/ files
     std::filesystem::path srcContent = m_TestDir / "PakSrc" / "Content";
     std::filesystem::path srcScripts = m_TestDir / "PakSrc" / "Scripts";
@@ -281,7 +281,7 @@ TEST_F(SmartBuildStripperTest, EpakV2ZlibCompressionProtectionAndVfsLoading) {
         std::string rawPakBytes((std::istreambuf_iterator<char>(pakIn)), std::istreambuf_iterator<char>());
         EXPECT_EQ(rawPakBytes.find("CONFIDENTIAL_LUA_LOGIC"), std::string::npos);
         EXPECT_EQ(rawPakBytes.find("HeroController.lua"), std::string::npos);
-        // Compressed + protected scripts pak must be significantly smaller than raw Lua text
+        // Compressed + obfuscated scripts pak must be significantly smaller than raw Lua text
         EXPECT_LT(rawPakBytes.size(), luaSource.size() / 2);
     }
 
@@ -299,7 +299,7 @@ TEST_F(SmartBuildStripperTest, EpakV2ZlibCompressionProtectionAndVfsLoading) {
     std::string readLuaStr(readLua.begin(), readLua.end());
     EXPECT_EQ(readLuaStr, luaSource);
 
-    // 3. Verify Scene/Archive & AssetRegistry metadata read seamlessly from compressed+protected EPAK v2
+    // 3. Verify Scene/Archive & AssetRegistry metadata read seamlessly from compressed+obfuscated EPAK v2
     auto ar = Archive::OpenRead("PackTestContent/Levels/MainMenu.exlvl");
     ASSERT_NE(ar, nullptr);
     EXPECT_TRUE(ar->IsValid());
@@ -359,4 +359,48 @@ TEST_F(SmartBuildStripperTest, RetainsCookedDDSAndReportsMissingMaterialHandles)
 
     ASSERT_EQ(stats.MissingReferences.size(), 1u);
     EXPECT_NE(stats.MissingReferences[0].find("999888777666"), std::string::npos);
+}
+
+TEST_F(SmartBuildStripperTest, ExcludesRawSourceWithCookedCompanionInShipping) {
+    std::filesystem::path contentDir = m_TestDir / "Content";
+    CreateDummyFile(contentDir / "Levels" / "Main.exlvl",
+        R"({"entities":[
+            {"MeshRendererComponent":{"MeshPath":"Characters/Hero.fbx"}},
+            {"MeshRendererComponent":{"MeshPath":"Props/Crate.obj"}},
+            {"MeshRendererComponent":{"MeshPath":"Props/RawOnly.fbx"}},
+            {"VATCrowdComponent":{"VatPath":"Crowd/Fans.exvat"}}
+        ]})");
+    // Raw FBX with cooked .exmesh + .exskel companions -> raw excluded, cooked retained
+    CreateDummyFile(contentDir / "Characters" / "Hero.fbx", "raw_fbx");
+    CreateDummyFile(contentDir / "Characters" / "Hero.exmesh", "cooked_mesh");
+    CreateDummyFile(contentDir / "Characters" / "Hero.exskel", "cooked_skel");
+    // Raw OBJ with cooked .exmesh -> raw excluded, cooked retained
+    CreateDummyFile(contentDir / "Props" / "Crate.obj", "raw_obj");
+    CreateDummyFile(contentDir / "Props" / "Crate.exmesh", "cooked_crate");
+    // Animation FBX inside Animations/ -> excluded even if referenced
+    CreateDummyFile(contentDir / "Characters" / "Animations" / "Run.fbx", "raw_anim_fbx");
+    // Raw FBX with NO cooked companion -> kept so un-imported assets still load
+    CreateDummyFile(contentDir / "Props" / "RawOnly.fbx", "raw_only_fbx");
+    // Baked .exvat asset -> recognized and retained
+    CreateDummyFile(contentDir / "Crowd" / "Fans.exvat", "vat_bytes");
+
+    auto stats = SmartBuildStripper::AnalyzeDependencies(m_TestDir, "Levels/Main.exlvl");
+
+    auto hasRetained = [&](const std::string& p) {
+        return std::find(stats.RetainedAssetPaths.begin(), stats.RetainedAssetPaths.end(), p) != stats.RetainedAssetPaths.end();
+    };
+    auto hasPruned = [&](const std::string& p) {
+        return std::find(stats.PrunedAssetPaths.begin(), stats.PrunedAssetPaths.end(), p) != stats.PrunedAssetPaths.end();
+    };
+
+    EXPECT_TRUE(hasPruned("Characters/Hero.fbx"));
+    EXPECT_TRUE(hasRetained("Characters/Hero.exmesh"));
+    EXPECT_TRUE(hasRetained("Characters/Hero.exskel"));
+
+    EXPECT_TRUE(hasPruned("Props/Crate.obj"));
+    EXPECT_TRUE(hasRetained("Props/Crate.exmesh"));
+
+    EXPECT_TRUE(hasPruned("Characters/Animations/Run.fbx"));
+    EXPECT_TRUE(hasRetained("Props/RawOnly.fbx"));
+    EXPECT_TRUE(hasRetained("Crowd/Fans.exvat"));
 }

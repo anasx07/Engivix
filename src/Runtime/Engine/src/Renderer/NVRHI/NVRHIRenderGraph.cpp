@@ -388,9 +388,14 @@ namespace Engivix {
             const auto& d = externalTexture->getDesc();
             node.desc.width = d.width;
             node.desc.height = d.height;
+            node.desc.depth = d.depth;
+            node.desc.arraySize = d.arraySize;
+            node.desc.mipLevels = d.mipLevels;
+            node.desc.sampleCount = d.sampleCount;
             node.desc.format = d.format;
             node.desc.isRenderTarget = d.isRenderTarget;
             node.desc.isUAV = d.isUAV;
+            node.desc.isTypeless = d.isTypeless;
         }
 
         m_Impl->textures[handle] = std::move(node);
@@ -739,25 +744,34 @@ namespace Engivix {
 
             // 2. Automatic State Transitions & Barriers
             if (cl) {
+                bool anyBarrier = false;
                 for (const auto& acc : pass.textureAccesses) {
-                    auto& node = m_Impl->textures[acc.handle];
+                    auto it = m_Impl->textures.find(acc.handle);
+                    if (it == m_Impl->textures.end()) continue;
+                    auto& node = it->second;
                     nvrhi::ITexture* tex = node.physicalTexture.Get();
                     if (tex && node.currentState != acc.state) {
                         cl->setTextureState(tex, nvrhi::AllSubresources, acc.state);
                         node.currentState = acc.state;
+                        anyBarrier = true;
                     }
                 }
 
                 for (const auto& acc : pass.bufferAccesses) {
-                    auto& node = m_Impl->buffers[acc.handle];
+                    auto it = m_Impl->buffers.find(acc.handle);
+                    if (it == m_Impl->buffers.end()) continue;
+                    auto& node = it->second;
                     nvrhi::IBuffer* buf = node.physicalBuffer.Get();
                     if (buf && node.currentState != acc.state) {
                         cl->setBufferState(buf, acc.state);
                         node.currentState = acc.state;
+                        anyBarrier = true;
                     }
                 }
 
-                cl->commitBarriers();
+                if (anyBarrier) {
+                    cl->commitBarriers();
+                }
             }
 
             // 3. Execute Pass Lambda

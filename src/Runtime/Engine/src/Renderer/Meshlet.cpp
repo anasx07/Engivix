@@ -37,9 +37,22 @@ namespace Engivix {
             if (i2 < vertices.size()) vertexTriangles[i2].push_back(t);
         }
 
-        std::vector<bool> triangleAdded(numTriangles, false);
+        std::vector<uint8_t> triangleAdded(numTriangles, 0);
         uint32_t remainingTriangles = numTriangles;
         uint32_t nextSeedCandidate = 0;
+
+        // Hoisted per-meshlet scratch buffers + generation-stamped queue mask (O(1) reset, zero per-meshlet allocations)
+        std::unordered_map<uint32_t, uint8_t> localVertexMap;
+        std::vector<uint32_t> localVertices;
+        std::vector<uint8_t> localTriangles;
+        std::vector<uint32_t> candidateQueue;
+        std::vector<uint32_t> inQueueStamp(numTriangles, 0);
+        uint32_t currentStamp = 0;
+
+        localVertexMap.reserve(maxVertices);
+        localVertices.reserve(maxVertices);
+        localTriangles.reserve(static_cast<size_t>(maxTriangles) * 3uz);
+        candidateQueue.reserve(static_cast<size_t>(maxTriangles) * 3uz);
 
         while (remainingTriangles > 0) {
             // Find seed triangle
@@ -54,18 +67,23 @@ namespace Engivix {
             meshlet.VertexOffset = static_cast<uint32_t>(outMeshletVertices.size());
             meshlet.TriangleOffset = static_cast<uint32_t>(outMeshletTriangles.size());
 
-            std::unordered_map<uint32_t, uint8_t> localVertexMap;
-            std::vector<uint32_t> localVertices;
-            std::vector<uint8_t> localTriangles;
-            std::vector<uint32_t> candidateQueue;
-            std::vector<bool> inQueue(numTriangles, false);
+            ++currentStamp;
+            if (currentStamp == 0) {
+                std::fill(inQueueStamp.begin(), inQueueStamp.end(), 0u);
+                currentStamp = 1;
+            }
+            localVertexMap.clear();
+            localVertices.clear();
+            localTriangles.clear();
+            candidateQueue.clear();
 
             auto addTriangleToCluster = [&](uint32_t t) {
-                triangleAdded[t] = true;
+                triangleAdded[t] = 1;
                 remainingTriangles--;
 
                 for (int i = 0; i < 3; ++i) {
-                    uint32_t globalV = indices[3 * t + i];
+                    const uint32_t globalV = indices[3 * t + i];
+                    if (globalV >= vertices.size()) continue;
                     auto it = localVertexMap.find(globalV);
                     if (it == localVertexMap.end()) {
                         uint8_t localIdx = static_cast<uint8_t>(localVertices.size());
@@ -79,12 +97,12 @@ namespace Engivix {
 
                 // Add adjacent triangles sharing vertices to candidate queue
                 for (int i = 0; i < 3; ++i) {
-                    uint32_t globalV = indices[3 * t + i];
+                    const uint32_t globalV = indices[3 * t + i];
                     if (globalV < vertexTriangles.size()) {
                         for (uint32_t adjT : vertexTriangles[globalV]) {
-                            if (!triangleAdded[adjT] && !inQueue[adjT]) {
+                            if (!triangleAdded[adjT] && inQueueStamp[adjT] != currentStamp) {
                                 candidateQueue.push_back(adjT);
-                                inQueue[adjT] = true;
+                                inQueueStamp[adjT] = currentStamp;
                             }
                         }
                     }

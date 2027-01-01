@@ -29,6 +29,10 @@ public:
 
     virtual void AddLinearImpulse(uint32_t entityID, const glm::vec3& impulse) = 0;
     virtual void AddForce(uint32_t entityID, const glm::vec3& force) { (void)entityID; (void)force; }
+    virtual void AddForceAtPosition(uint32_t entityID, const glm::vec3& force, const glm::vec3& worldPosition) {
+        (void)worldPosition;
+        AddForce(entityID, force);
+    }
     virtual void AddTorque(uint32_t entityID, const glm::vec3& torque) { (void)entityID; (void)torque; }
     virtual void AddAngularImpulse(uint32_t entityID, const glm::vec3& angularImpulse) { (void)entityID; (void)angularImpulse; }
     virtual void SetLinearVelocity(uint32_t entityID, const glm::vec3& velocity) = 0;
@@ -39,6 +43,10 @@ public:
     virtual HitResult RaycastIgnoring(const glm::vec3& origin, const glm::vec3& direction, float distance, uint32_t ignoreEntityID) {
         (void)ignoreEntityID;
         return Raycast(origin, direction, distance);
+    }
+    virtual HitResult SphereCastIgnoring(const glm::vec3& origin, const glm::vec3& direction, float radius, float distance, uint32_t ignoreEntityID) {
+        (void)origin; (void)direction; (void)radius; (void)distance; (void)ignoreEntityID;
+        return HitResult{};
     }
     virtual void DestroyBody(uint32_t entityID) {}
 
@@ -65,6 +73,10 @@ public:
 
     virtual void Teleport(uint32_t entityID, const glm::vec3& position, bool resetVelocity = false) {
         (void)entityID; (void)position; (void)resetVelocity;
+    }
+    virtual void TeleportTransform(uint32_t entityID, const glm::vec3& position, const glm::vec3& eulerRotation, bool resetVelocity = true) {
+        (void)eulerRotation;
+        Teleport(entityID, position, resetVelocity);
     }
     virtual void SetFriction(uint32_t entityID, float friction) { (void)entityID; (void)friction; }
     virtual float GetFriction(uint32_t entityID) { (void)entityID; return 0.5f; }

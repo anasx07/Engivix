@@ -28,7 +28,7 @@ namespace Engivix {
         m_Device = device;
         m_Capacity = std::clamp(capacity, 1024u, 65536u);
 
-        // 1. Create Bindless Layout spanning BINDLESS_REGISTER_SPACE (space 1)
+        // 1. Create Bindless Layout spanning BINDLESS_REGISTER_SPACE (space 2)
         nvrhi::BindlessLayoutDesc layoutDesc;
         layoutDesc.setVisibility(nvrhi::ShaderType::All);
         layoutDesc.setFirstSlot(0);
@@ -161,67 +161,56 @@ namespace Engivix {
     }
 
     uint32_t NVRHIBindlessHeap::RegisterTexture(nvrhi::ITexture* texture) {
-        if (!m_Initialized.load(std::memory_order_relaxed)) {
-            ENG_CORE_WARN("[NVRHIBindlessHeap] RegisterTexture called while uninitialized! Falling back to 0.");
-            return SLOT_DEFAULT_WHITE;
-        }
-
         if (!texture) {
             return SLOT_DEFAULT_WHITE;
         }
 
-        uint32_t slot = 0;
-        {
-            std::lock_guard<std::mutex> lock(m_SlotMutex);
-            if (!m_FreeSlots.empty()) {
-                slot = m_FreeSlots.back();
-                m_FreeSlots.pop_back();
-            } else if (m_HighWaterMark < m_Capacity) {
-                slot = m_HighWaterMark++;
-            } else {
-                ENG_CORE_ERROR("[NVRHIBindlessHeap] Descriptor heap exhausted! Max capacity: {}", m_Capacity);
-                return SLOT_DEFAULT_WHITE;
-            }
-
-            m_RegisteredTextures[slot] = texture;
+        std::lock_guard<std::mutex> lock(m_SlotMutex);
+        if (!m_Initialized.load(std::memory_order_acquire) || !m_Device || !m_DescriptorTable) {
+            ENG_CORE_WARN("[NVRHIBindlessHeap] RegisterTexture called while uninitialized! Falling back to 0.");
+            return SLOT_DEFAULT_WHITE;
         }
 
-        // Write descriptor into the allocated slot
+        uint32_t slot = 0;
+        if (!m_FreeSlots.empty()) {
+            slot = m_FreeSlots.back();
+            m_FreeSlots.pop_back();
+        } else if (m_HighWaterMark < m_Capacity) {
+            slot = m_HighWaterMark++;
+        } else {
+            ENG_CORE_ERROR("[NVRHIBindlessHeap] Descriptor heap exhausted! Max capacity: {}", m_Capacity);
+            return SLOT_DEFAULT_WHITE;
+        }
+
+        m_RegisteredTextures[slot] = texture;
         m_Device->writeDescriptorTable(m_DescriptorTable.Get(), nvrhi::BindingSetItem::Texture_SRV(slot, texture));
         return slot;
     }
 
     void NVRHIBindlessHeap::UnregisterTexture(uint32_t slot) {
-        if (!m_Initialized.load(std::memory_order_relaxed)) return;
+        std::lock_guard<std::mutex> lock(m_SlotMutex);
+        if (!m_Initialized.load(std::memory_order_acquire) || !m_Device || !m_DescriptorTable) return;
         if (slot < RESERVED_SLOTS || slot >= m_Capacity) return;
+        if (!m_RegisteredTextures[slot]) return; // already unregistered
 
-        {
-            std::lock_guard<std::mutex> lock(m_SlotMutex);
-            if (!m_RegisteredTextures[slot]) return; // already unregistered
-
-            m_RegisteredTextures[slot] = nullptr;
-            m_FreeSlots.push_back(slot);
-        }
-
-        // Replace with black fallback texture
+        m_RegisteredTextures[slot] = nullptr;
+        // Replace with black fallback texture BEFORE returning slot to free list
         m_Device->writeDescriptorTable(m_DescriptorTable.Get(), nvrhi::BindingSetItem::Texture_SRV(slot, m_DefaultBlackTexture.Get()));
+        m_FreeSlots.push_back(slot);
     }
 
     void NVRHIBindlessHeap::UpdateTexture(uint32_t slot, nvrhi::ITexture* texture) {
-        if (!m_Initialized.load(std::memory_order_relaxed) || slot >= m_Capacity) return;
+        std::lock_guard<std::mutex> lock(m_SlotMutex);
+        if (!m_Initialized.load(std::memory_order_acquire) || !m_Device || !m_DescriptorTable || slot >= m_Capacity) return;
 
         nvrhi::ITexture* target = texture ? texture : m_DefaultWhiteTexture.Get();
-        {
-            std::lock_guard<std::mutex> lock(m_SlotMutex);
-            m_RegisteredTextures[slot] = target;
-        }
-
+        m_RegisteredTextures[slot] = target;
         m_Device->writeDescriptorTable(m_DescriptorTable.Get(), nvrhi::BindingSetItem::Texture_SRV(slot, target));
     }
 
     uint32_t NVRHIBindlessHeap::GetActiveTextureCount() const {
-        if (!m_Initialized.load(std::memory_order_relaxed)) return 0;
         std::lock_guard<std::mutex> lock(m_SlotMutex);
+        if (!m_Initialized.load(std::memory_order_acquire)) return 0;
         return m_HighWaterMark - static_cast<uint32_t>(m_FreeSlots.size());
     }
 

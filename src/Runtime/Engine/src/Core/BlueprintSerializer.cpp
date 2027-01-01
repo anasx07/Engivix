@@ -5,6 +5,7 @@
 #include "Engivix/Core/AssetRegistry.h"
 #include "Engivix/Core/Archive.h"
 #include "Engivix/Core/Log.h"
+#include <charconv>
 
 namespace Engivix {
 
@@ -130,6 +131,7 @@ namespace Engivix {
     }
 
     void BlueprintSerializer::Serialize(const std::string& filePath, const Ref<BlueprintAsset>& blueprint) {
+        if (!blueprint) return;
         nlohmann::json j;
         j["type"] = "Blueprint";
         j["version"] = 2;
@@ -261,13 +263,11 @@ namespace Engivix {
                 if (j["Handle"].is_number()) {
                     blueprint->Handle = AssetHandle(j["Handle"].get<uint64_t>());
                 } else if (j["Handle"].is_string()) {
-                    const auto& handleStr = j["Handle"].get<std::string>();
-                    if (!handleStr.empty()) {
-                        try {
-                            blueprint->Handle = AssetHandle(std::stoull(handleStr));
-                        } catch (...) {
-                            blueprint->Handle = AssetHandle();
-                        }
+                    const auto& handleStr = j["Handle"].get_ref<const std::string&>();
+                    uint64_t parsed = 0;
+                    auto [ptr, ec] = std::from_chars(handleStr.data(), handleStr.data() + handleStr.size(), parsed);
+                    if (ec == std::errc{} && ptr == handleStr.data() + handleStr.size()) {
+                        blueprint->Handle = AssetHandle(parsed);
                     } else {
                         blueprint->Handle = AssetHandle();
                     }

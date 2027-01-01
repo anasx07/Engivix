@@ -36,21 +36,28 @@ namespace Engivix {
     class ENG_FOUNDATION_API LinearAllocator {
     public:
         LinearAllocator();
-        explicit LinearAllocator(size_t sizeBytes);
+        explicit LinearAllocator(size_t sizeBytes, bool allowChaining = false);
         ~LinearAllocator();
 
         LinearAllocator(const LinearAllocator&) = delete;
         LinearAllocator& operator=(const LinearAllocator&) = delete;
 
-        void Init(size_t sizeBytes);
+        void Init(size_t sizeBytes, bool allowChaining = false);
         void Shutdown();
 
-        void* Allocate(size_t size, size_t alignment = alignof(std::max_align_t));
-        void Reset(); // Rewind to start (keeps buffer allocated)
+        void SetAllowChaining(bool allow) { m_AllowChaining = allow; }
+        bool IsChainingAllowed() const { return m_AllowChaining; }
+        // Enables zero-atomic, zero-CAS bump-pointer fast path for strictly single-thread-owned arenas.
+        void SetThreadLocal(bool threadLocal) { m_ThreadLocal = threadLocal; }
+        bool IsThreadLocal() const { return m_ThreadLocal; }
 
-        size_t GetAllocated() const { return m_Offset; }
-        size_t GetCapacity() const { return m_Capacity; }
-        size_t GetAllocationCount() const { return m_AllocCount; }
+        void* Allocate(size_t size, size_t alignment = alignof(std::max_align_t));
+        void Reset(); // Rewind all pages to start (keeps overflow pages allocated & warm)
+
+        size_t GetAllocated() const { return m_ThreadLocal ? m_TlTotalAllocated : m_TotalAllocated.load(std::memory_order_relaxed); }
+        size_t GetCapacity() const { return m_TotalCapacity.load(std::memory_order_relaxed); }
+        size_t GetAllocationCount() const { return m_ThreadLocal ? m_TlAllocCount : m_AllocCount.load(std::memory_order_relaxed); }
+        size_t GetOverflowPageCount() const { return m_OverflowPageCount.load(std::memory_order_relaxed); }
 
         template<typename T, typename... Args>
         T* New(Args&&... args) {
@@ -60,11 +67,31 @@ namespace Engivix {
         }
 
     private:
-        char* m_Buffer = nullptr;
-        void* m_Original = nullptr; // raw pointer from std::malloc (possibly unaligned)
-        size_t m_Capacity = 0;
-        std::atomic<size_t> m_Offset{ 0 };
+        struct Page {
+            char* buffer = nullptr;
+            void* original = nullptr;
+            size_t capacity = 0;
+            size_t tlOffset = 0; // Non-atomic offset for thread-local fast path
+            std::atomic<size_t> offset{ 0 };
+            std::atomic<Page*> next{ nullptr };
+        };
+
+        Page* AllocatePage(size_t sizeBytes);
+        void* TryAllocateFromPage(Page* page, size_t size, size_t alignment);
+
+        Page* m_HeadPage = nullptr;
+        Page* m_TlCurrentPage = nullptr; // Non-atomic active page for thread-local fast path
+        std::atomic<Page*> m_CurrentPage{ nullptr };
+        size_t m_DefaultPageSize = 0;
+        size_t m_TlTotalAllocated = 0;
+        size_t m_TlAllocCount = 0;
+        std::atomic<size_t> m_TotalCapacity{ 0 };
+        std::atomic<size_t> m_TotalAllocated{ 0 };
         std::atomic<size_t> m_AllocCount{ 0 };
+        std::atomic<size_t> m_OverflowPageCount{ 0 };
+        std::mutex m_PageMutex;
+        bool m_AllowChaining = false;
+        bool m_ThreadLocal = false;
         bool m_Owned = true;
     };
 
@@ -77,6 +104,9 @@ namespace Engivix {
 
     class ENG_FOUNDATION_API FrameAlloc {
     public:
+        static constexpr size_t kMaxFrameRings = 3;
+        static constexpr size_t kDefaultFrameRings = 2; // Double-buffered N / N+1 ring
+
         using PreNewFrameCallback = std::function<void()>;
         static void SetPreNewFrameCallback(PreNewFrameCallback callback);
 
@@ -84,12 +114,35 @@ namespace Engivix {
         static void BeginFrameTask();
         static void EndFrameTask();
         static void WaitForFrameTasks();
+        static void WaitForSlot(size_t slot);
         static size_t GetActiveFrameTaskCount();
 
-        static void Init(size_t sizeBytes);
+        static void Init(size_t sizeBytes, size_t ringCount = kDefaultFrameRings);
         static void Shutdown();
-        static void NewFrame(); // Called at start of each frame
+
+        // Strict frame barrier: flushes pre-new-frame callback & waits for all active
+        // frame tasks before advancing the ring and resetting the new slot.
+        static void NewFrame();
+
+        // Non-blocking N / N+1 ring advance: waits ONLY for the recycled oldest slot
+        // (Frame N - ringCount), leaving Frame N-1 intact for Render Thread / workers.
+        static void AdvanceFrame();
+
+        struct Stats {
+            size_t LastFrameUsedBytes = 0;
+            size_t PeakUsedBytes = 0;
+            size_t TotalCapacityBytes = 0;
+            size_t ActiveArenaCount = 0;
+            size_t OverflowPageCount = 0;
+            size_t RingCount = 0;
+        };
+        static Stats GetStats();
+        static void ResetPeak();
+
         static uint64_t GetFrameIndex(); // Returns current frame counter
+        static size_t GetRingCount();
+        static size_t GetCurrentRingSlot();
+        static size_t GetFrameSlotIndex(uint64_t frameIndex);
 
         static void* Alloc(size_t size, size_t alignment = alignof(std::max_align_t));
 
@@ -131,19 +184,22 @@ namespace Engivix {
 
         static bool IsInitialized() { return s_Initialized.load(std::memory_order_acquire); }
 
-        // Returns a reference to the internal arena (NOT mutex-guarded).
-        // Only safe from single-threaded contexts or with external sync.
+        // Returns a reference to the current thread's arena for the active ring slot.
         static LinearAllocator& GetArena();
+        static LinearAllocator& GetArenaForSlot(size_t slot);
 
     public:
-        static void RegisterArena(LinearAllocator* arena);
+        static void RegisterArena(LinearAllocator* arena, size_t slot);
         static void UnregisterArena(LinearAllocator* arena);
 
     private:
         static std::atomic<bool> s_Initialized;
         static size_t s_DefaultCapacity;
+        static std::atomic<size_t> s_RingCount;
         static std::atomic<uint64_t> s_FrameIndex;
+        static std::atomic<size_t> s_ActiveRingSlot;
         static std::vector<LinearAllocator*> s_AllArenas;
+        static std::vector<LinearAllocator*> s_SlotArenas[kMaxFrameRings];
         static std::mutex s_ArenasMutex;
     };
 
@@ -383,5 +439,92 @@ namespace Engivix {
 
     #define ENG_STATIC_ASSERT_PERSISTENT_TYPE(T, msg) \
         static_assert(!::Engivix::is_frame_container_v<T>, "PERSISTENCE ERROR: " msg " FrameVector/FrameString cannot be stored in long-lived classes!");
+
+    // ──────────────────────────────────────────────────────────────
+    //  PoolAllocator<T> — persistent fixed-size slab/free-list pool.
+    //  O(1) Alloc/Free, zero fragmentation, retains slabs until
+    //  destroyed. Ideal for projectiles, AI nodes, audio voices, and
+    //  render proxies that live across multiple frames.
+    // ──────────────────────────────────────────────────────────────
+
+    template<typename T, size_t SlabCapacity = 64>
+    class PoolAllocator {
+    public:
+        static_assert(SlabCapacity > 0, "PoolAllocator SlabCapacity must be > 0");
+
+        explicit PoolAllocator(bool allowGrow = true) : m_AllowGrow(allowGrow) {
+            AllocateSlab();
+        }
+
+        ~PoolAllocator() {
+            for (Slab* slab : m_Slabs) {
+                delete slab;
+            }
+            m_Slabs.clear();
+            m_FreeList = nullptr;
+            m_LiveCount = 0;
+        }
+
+        PoolAllocator(const PoolAllocator&) = delete;
+        PoolAllocator& operator=(const PoolAllocator&) = delete;
+
+        template<typename... Args>
+        T* Alloc(Args&&... args) {
+            if (!m_FreeList) {
+                if (!m_AllowGrow || !AllocateSlab()) {
+                    return nullptr;
+                }
+            }
+            Node* node = m_FreeList;
+            m_FreeList = node->next;
+            ++m_LiveCount;
+            if (m_LiveCount > m_PeakLiveCount) m_PeakLiveCount = m_LiveCount;
+            return ::new (node->storage) T(std::forward<Args>(args)...);
+        }
+
+        void Free(T* ptr) {
+            if (!ptr) return;
+            ptr->~T();
+            Node* node = reinterpret_cast<Node*>(ptr);
+            node->next = m_FreeList;
+            m_FreeList = node;
+            if (m_LiveCount > 0) --m_LiveCount;
+        }
+
+        size_t GetLiveCount() const noexcept { return m_LiveCount; }
+        size_t GetPeakLiveCount() const noexcept { return m_PeakLiveCount; }
+        size_t GetCapacity() const noexcept { return m_Slabs.size() * SlabCapacity; }
+        size_t GetSlabCount() const noexcept { return m_Slabs.size(); }
+
+    private:
+        struct alignas(alignof(T) > alignof(void*) ? alignof(T) : alignof(void*)) Node {
+            union {
+                alignas(T) unsigned char storage[sizeof(T)];
+                Node* next;
+            };
+        };
+        static_assert(offsetof(Node, storage) == 0, "Node storage must sit at offset 0 for Free() round-trip");
+
+        struct Slab {
+            Node nodes[SlabCapacity]{};
+        };
+
+        bool AllocateSlab() {
+            Slab* slab = new (std::nothrow) Slab();
+            if (!slab) return false;
+            for (size_t i = 0; i < SlabCapacity; ++i) {
+                slab->nodes[i].next = m_FreeList;
+                m_FreeList = &slab->nodes[i];
+            }
+            m_Slabs.push_back(slab);
+            return true;
+        }
+
+        std::vector<Slab*> m_Slabs;
+        Node* m_FreeList = nullptr;
+        size_t m_LiveCount = 0;
+        size_t m_PeakLiveCount = 0;
+        bool m_AllowGrow = true;
+    };
 
 }

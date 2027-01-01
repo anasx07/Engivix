@@ -25,8 +25,7 @@ PopupSlot& PopupManager::addPopup(Ref<SWidget> popup) {
     auto it = m_widgetToIndex.find(weakKey);
     if (it != m_widgetToIndex.end()) {
         // Check if the entry is still valid
-        auto existingWidget = m_slots[it->second].getWidget();
-        if (existingWidget == popup) {
+        if (it->second < m_slots.size() && m_slots[it->second].getWidget() == popup) {
             // Already exists, return existing slot
             return m_slots[it->second];
         }
@@ -70,17 +69,23 @@ void PopupManager::removePopup(Ref<SWidget> popup) {
 
     // Remove from vector (swap with last for efficiency)
     size_t index = it->second;
+    // Erase iterator BEFORE mutating m_widgetToIndex so a rehash cannot invalidate `it`
+    m_widgetToIndex.erase(it);
+    if (index >= m_slots.size()) {
+        return;
+    }
     size_t lastIndex = m_slots.size() - 1;
 
     // Update the index of the element we're swapping in
     if (index != lastIndex) {
         m_slots[index] = std::move(m_slots[lastIndex]);
         // Update map entry for the swapped widget
-        m_widgetToIndex[m_slots[index].getWidget()] = index;
+        if (auto swappedWidget = m_slots[index].getWidget()) {
+            m_widgetToIndex[swappedWidget] = index;
+        }
     }
 
     m_slots.pop_back();
-    m_widgetToIndex.erase(it);
 }
 
 bool PopupManager::hasPopup(Ref<SWidget> popup) const {
@@ -92,7 +97,7 @@ bool PopupManager::hasPopup(Ref<SWidget> popup) const {
         return false;
     }
     // Verify the widget at the index still matches
-    return m_slots[it->second].getWidget() == popup;
+    return it->second < m_slots.size() && m_slots[it->second].getWidget() == popup;
 }
 
 bool PopupManager::hasPopupForAnchor(Ref<SWidget> anchor) const {
@@ -293,7 +298,9 @@ void PopupManager::layout(const glm::vec2& screenSize, void* windowFilter) {
 }
 
 void PopupManager::tick(float deltaTime) {
-    for (const auto& slot : m_slots) {
+    // Snapshot because a popup may close itself via removePopup() inside tick()
+    auto slotsSnapshot = m_slots;
+    for (const auto& slot : slotsSnapshot) {
         if (auto popup = slot.getWidget()) {
             if (popup->needsTick()) {
                  popup->tick(deltaTime);
@@ -335,8 +342,10 @@ Ref<SWidget> PopupManager::hitTest(const glm::vec2& point, void* windowFilter) c
 
 static bool isPopupActiveRecursive(const Ref<SWidget>& popup,
                                    const Ref<SWidget>& clickedWidget,
-                                   const std::vector<PopupSlot>& slots) {
-    if (!popup || !clickedWidget) return false;
+                                   const std::vector<PopupSlot>& slots,
+                                   int depth = 0) {
+    constexpr int kMaxPopupDepth = 32;
+    if (!popup || !clickedWidget || depth >= kMaxPopupDepth) return false;
 
     // 1. If clicked widget is the popup itself, or a child of it, it's active
     if (clickedWidget == popup || clickedWidget->hasAncestor(popup.get())) {
@@ -349,7 +358,7 @@ static bool isPopupActiveRecursive(const Ref<SWidget>& popup,
         if (otherPopup && otherPopup != popup) {
             auto otherAnchor = slot.getAnchorWidget();
             if (otherAnchor && (otherAnchor == popup || otherAnchor->hasAncestor(popup.get()))) {
-                if (isPopupActiveRecursive(otherPopup, clickedWidget, slots)) {
+                if (isPopupActiveRecursive(otherPopup, clickedWidget, slots, depth + 1)) {
                     return true;
                 }
             }

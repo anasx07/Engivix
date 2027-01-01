@@ -1,7 +1,10 @@
 #include "Engivix/Animation/SkeletalAnimation.h"
 #include "Engivix/Animation/InverseKinematics.h"
 #include "Engivix/Animation/BlendSpace2D.h"
+#include "Engivix/Animation/MotionMatching.h"
+#include "Engivix/Animation/PhysicalHitReaction.h"
 #include "Engivix/Core/VFS.h"
+#include "Engivix/Core/DerivedDataCache.h"
 #include "Engivix/Core/Log.h"
 #include <assimp/Importer.hpp>
 #include <assimp/scene.h>
@@ -12,12 +15,29 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <unordered_set>
 #include <nlohmann/json.hpp>
 
 namespace Engivix {
 
     namespace {
+        // Strips rig namespace prefixes (e.g. "mixamorig:Hips", "mixamorig5:Hips",
+        // "Armature|Hips", "Rig:Spine") so any Mixamo/Blender/Maya animation plays
+        // seamlessly on any matching humanoid skeleton without re-downloading or renaming.
+        std::string NormalizeBoneNameForRetarget(const std::string& name) {
+            size_t cut = 0;
+            const size_t colonPos = name.rfind(':');
+            if (colonPos != std::string::npos && colonPos + 1 < name.size()) {
+                cut = std::max(cut, colonPos + 1);
+            }
+            const size_t pipePos = name.rfind('|');
+            if (pipePos != std::string::npos && pipePos + 1 < name.size()) {
+                cut = std::max(cut, pipePos + 1);
+            }
+            return (cut > 0) ? name.substr(cut) : name;
+        }
+
         glm::mat4 ConvertAssimpMatrix(const aiMatrix4x4& from) {
             glm::mat4 to;
             to[0][0] = from.a1; to[1][0] = from.a2; to[2][0] = from.a3; to[3][0] = from.a4;
@@ -79,12 +99,19 @@ namespace Engivix {
             unsigned int flags,
             std::vector<uint8_t>& memBuf
         ) {
+#ifdef AI_CONFIG_IMPORT_FBX_PRESERVE_PIVOTS
+            importer.SetPropertyBool(AI_CONFIG_IMPORT_FBX_PRESERVE_PIVOTS, false);
+#endif
             std::error_code ec;
+            std::filesystem::path fp(filepath);
+            if (fp.is_absolute() && std::filesystem::exists(fp, ec)) {
+                return importer.ReadFile(fp.string(), flags);
+            }
             std::string resolved = VFS::Resolve(filepath);
             if (!resolved.empty() && std::filesystem::exists(resolved, ec)) {
                 return importer.ReadFile(resolved, flags);
             }
-            if (std::filesystem::exists(filepath, ec)) {
+            if (std::filesystem::exists(fp, ec)) {
                 return importer.ReadFile(filepath, flags);
             }
             memBuf = VFS::ReadFile(filepath);
@@ -105,8 +132,33 @@ namespace Engivix {
             skel->GlobalInverseTransform = glm::inverse(ConvertAssimpMatrix(scene->mRootNode->mTransformation));
             ReadNodeHierarchy(scene->mRootNode, skel->RootNode);
 
+            // Traverse meshes in the EXACT same node-hierarchy order as Mesh::LoadFromFile
+            // so Vertex::BoneIDs and Skeleton::BoneInfoMap::ID are guaranteed 100% identical
+            // for multi-submesh FBX/glTF characters (e.g. Visor + Body).
+            std::vector<const aiMesh*> orderedMeshes;
+            orderedMeshes.reserve(scene->mNumMeshes);
+            std::vector<bool> visitedMesh(scene->mNumMeshes, false);
+            auto collectNodeMeshes = [&](auto& self, const aiNode* node) -> void {
+                if (!node) return;
+                for (unsigned int i = 0; i < node->mNumMeshes; ++i) {
+                    unsigned int meshIdx = node->mMeshes[i];
+                    if (meshIdx < scene->mNumMeshes && scene->mMeshes[meshIdx] && !visitedMesh[meshIdx]) {
+                        visitedMesh[meshIdx] = true;
+                        orderedMeshes.push_back(scene->mMeshes[meshIdx]);
+                    }
+                }
+                for (unsigned int c = 0; c < node->mNumChildren; ++c) {
+                    self(self, node->mChildren[c]);
+                }
+            };
+            collectNodeMeshes(collectNodeMeshes, scene->mRootNode);
             for (unsigned int m = 0; m < scene->mNumMeshes; ++m) {
-                const aiMesh* mesh = scene->mMeshes[m];
+                if (!visitedMesh[m] && scene->mMeshes[m]) {
+                    orderedMeshes.push_back(scene->mMeshes[m]);
+                }
+            }
+
+            for (const aiMesh* mesh : orderedMeshes) {
                 if (!mesh) continue;
                 for (unsigned int b = 0; b < mesh->mNumBones; ++b) {
                     const aiBone* bone = mesh->mBones[b];
@@ -140,20 +192,26 @@ namespace Engivix {
             return j;
         }
 
-        void DeserializeSkeletonNode(const nlohmann::json& j, SkeletonNode& node) {
+        constexpr int kMaxSkeletonDepth = 128;
+
+        void DeserializeSkeletonNode(const nlohmann::json& j, SkeletonNode& node, int depth = 0) {
+            if (!j.is_object() || depth > kMaxSkeletonDepth) return;
             node.Name = j.value("Name", "");
             if (j.contains("Transform") && j["Transform"].is_array() && j["Transform"].size() == 16) {
                 for (int c = 0; c < 4; ++c) {
                     for (int r = 0; r < 4; ++r) {
-                        node.Transformation[c][r] = j["Transform"][c * 4 + r].get<float>();
+                        const auto& elem = j["Transform"][c * 4 + r];
+                        if (elem.is_number()) {
+                            node.Transformation[c][r] = elem.get<float>();
+                        }
                     }
                 }
             }
             node.Children.clear();
-            if (j.contains("Children") && j["Children"].is_array()) {
+            if (depth < kMaxSkeletonDepth && j.contains("Children") && j["Children"].is_array()) {
                 for (const auto& ch : j["Children"]) {
                     SkeletonNode childNode;
-                    DeserializeSkeletonNode(ch, childNode);
+                    DeserializeSkeletonNode(ch, childNode, depth + 1);
                     node.Children.push_back(std::move(childNode));
                 }
             }
@@ -324,13 +382,13 @@ namespace Engivix {
 
     Ref<Skeleton> Skeleton::ExtractFromFile(const std::string& filepath) {
         std::string ext = std::filesystem::path(filepath).extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
         if (ext == ".exskel") {
             return LoadFromExskel(filepath);
         }
         Assimp::Importer importer;
         std::vector<uint8_t> memBuf;
-        const aiScene* scene = LoadAiSceneFromDiskOrVFS(importer, filepath, aiProcess_LimitBoneWeights, memBuf);
+        const aiScene* scene = LoadAiSceneFromDiskOrVFS(importer, filepath, aiProcess_LimitBoneWeights | aiProcess_GlobalScale, memBuf);
         return BuildSkeletonFromAiScene(scene);
     }
 
@@ -496,7 +554,7 @@ namespace Engivix {
         // Map nearest valid bone ancestor for joints and skip tiny leaf finger/toe bones when over-dense
         auto isFingerOrLeafTwist = [](const std::string& name) {
             std::string low = name;
-            std::transform(low.begin(), low.end(), low.begin(), ::tolower);
+            std::transform(low.begin(), low.end(), low.begin(), [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
             return low.find("thumb") != std::string::npos || low.find("index") != std::string::npos ||
                    low.find("middle") != std::string::npos || low.find("ring") != std::string::npos ||
                    low.find("pinky") != std::string::npos || low.find("toe") != std::string::npos ||
@@ -875,6 +933,8 @@ namespace Engivix {
             std::ofstream outFile(path);
             if (!outFile.is_open()) return false;
             outFile << j.dump(2);
+            outFile.close();
+            InvalidateCache(exanimPath);
             return true;
         } catch (const std::exception& e) {
             ENG_CORE_ERROR("AnimationClip::SaveToExanim: Failed saving '{}': {}", exanimPath, e.what());
@@ -882,10 +942,244 @@ namespace Engivix {
         }
     }
 
+    namespace {
+        struct CachedAnimationClip {
+            Ref<AnimationClip> Clip;
+            std::filesystem::file_time_type LastWriteTime{};
+            bool HasWriteTime = false;
+        };
+
+        std::mutex g_AnimationClipCacheMutex;
+        std::unordered_map<std::string, CachedAnimationClip> g_AnimationClipCache;
+
+        std::string NormalizeAnimCacheKey(const std::string& filepath) {
+            std::error_code ec;
+            std::filesystem::path fp(filepath);
+            std::string key;
+            if (fp.is_absolute() && std::filesystem::exists(fp, ec)) {
+                key = filepath;
+            } else {
+                std::string resolved = VFS::Resolve(filepath);
+                key = resolved.empty() ? filepath : resolved;
+            }
+            std::replace(key.begin(), key.end(), '\\', '/');
+            auto norm = std::filesystem::path(key).lexically_normal().generic_string();
+            if (!norm.empty()) key = std::move(norm);
+#ifdef _WIN32
+            std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            });
+#endif
+            return key;
+        }
+
+        bool TryGetAnimFileWriteTime(const std::string& filepath, std::filesystem::file_time_type& outTime) {
+            std::error_code ec;
+            std::filesystem::path fp(filepath);
+            if (fp.is_absolute() && std::filesystem::exists(fp, ec)) {
+                outTime = std::filesystem::last_write_time(fp, ec);
+                return !ec;
+            }
+            std::string resolved = VFS::Resolve(filepath);
+            if (!resolved.empty() && std::filesystem::exists(resolved, ec)) {
+                outTime = std::filesystem::last_write_time(resolved, ec);
+                return !ec;
+            }
+            if (std::filesystem::exists(fp, ec)) {
+                outTime = std::filesystem::last_write_time(fp, ec);
+                return !ec;
+            }
+            return false;
+        }
+    }
+
+    void AnimationClip::ClearCache() {
+        std::lock_guard<std::mutex> lock(g_AnimationClipCacheMutex);
+        g_AnimationClipCache.clear();
+    }
+
+    void AnimationClip::InvalidateCache(const std::string& filepath) {
+        if (filepath.empty()) return;
+        const std::string key = NormalizeAnimCacheKey(filepath);
+        std::lock_guard<std::mutex> lock(g_AnimationClipCacheMutex);
+        g_AnimationClipCache.erase(key);
+    }
+
+    namespace {
+        constexpr char kCookedAnimMagic[8] = { 'E', 'N', 'G', 'A', 'N', 'I', 'M', '1' };
+        constexpr uint32_t kCookedAnimVersion = 1;
+
+        template <typename T>
+        void AppendPOD(std::vector<uint8_t>& buf, const T& v) {
+            const uint8_t* p = reinterpret_cast<const uint8_t*>(&v);
+            buf.insert(buf.end(), p, p + sizeof(T));
+        }
+
+        void AppendBytes(std::vector<uint8_t>& buf, const void* data, size_t size) {
+            if (size == 0) return;
+            const uint8_t* p = static_cast<const uint8_t*>(data);
+            buf.insert(buf.end(), p, p + size);
+        }
+
+        void AppendString(std::vector<uint8_t>& buf, const std::string& s) {
+            const uint32_t len = static_cast<uint32_t>(s.size());
+            AppendPOD(buf, len);
+            AppendBytes(buf, s.data(), len);
+        }
+
+        template <typename T>
+        bool ReadPOD(const uint8_t*& cursor, const uint8_t* end, T& out) {
+            if (static_cast<size_t>(end - cursor) < sizeof(T)) return false;
+            std::memcpy(&out, cursor, sizeof(T));
+            cursor += sizeof(T);
+            return true;
+        }
+
+        bool ReadBytes(const uint8_t*& cursor, const uint8_t* end, void* dst, size_t size) {
+            if (size == 0) return true;
+            if (static_cast<size_t>(end - cursor) < size) return false;
+            std::memcpy(dst, cursor, size);
+            cursor += size;
+            return true;
+        }
+
+        bool ReadString(const uint8_t*& cursor, const uint8_t* end, std::string& out) {
+            uint32_t len = 0;
+            if (!ReadPOD(cursor, end, len)) return false;
+            if (len > static_cast<size_t>(end - cursor)) return false;
+            out.assign(reinterpret_cast<const char*>(cursor), len);
+            cursor += len;
+            return true;
+        }
+    }
+
+    bool AnimationClip::SerializeCookedBinary(std::vector<uint8_t>& outBytes) const {
+        outBytes.clear();
+        AppendBytes(outBytes, kCookedAnimMagic, sizeof(kCookedAnimMagic));
+        AppendPOD(outBytes, kCookedAnimVersion);
+        AppendPOD(outBytes, Duration);
+        AppendPOD(outBytes, TicksPerSecond);
+        AppendString(outBytes, Name);
+
+        const uint32_t chCount = static_cast<uint32_t>(Channels.size());
+        AppendPOD(outBytes, chCount);
+        for (const auto& [key, ch] : Channels) {
+            AppendString(outBytes, key);
+            const uint32_t pCount = static_cast<uint32_t>(ch.Positions.size());
+            AppendPOD(outBytes, pCount);
+            if (pCount > 0) AppendBytes(outBytes, ch.Positions.data(), pCount * sizeof(KeyPosition));
+            const uint32_t rCount = static_cast<uint32_t>(ch.Rotations.size());
+            AppendPOD(outBytes, rCount);
+            if (rCount > 0) AppendBytes(outBytes, ch.Rotations.data(), rCount * sizeof(KeyRotation));
+            const uint32_t sCount = static_cast<uint32_t>(ch.Scales.size());
+            AppendPOD(outBytes, sCount);
+            if (sCount > 0) AppendBytes(outBytes, ch.Scales.data(), sCount * sizeof(KeyScale));
+        }
+
+        const uint32_t nCount = static_cast<uint32_t>(Notifies.size());
+        AppendPOD(outBytes, nCount);
+        for (const auto& ev : Notifies) {
+            AppendPOD(outBytes, ev.TimeStamp);
+            AppendString(outBytes, ev.Name);
+            AppendString(outBytes, ev.Payload);
+        }
+        return true;
+    }
+
+    bool AnimationClip::DeserializeCookedBinary(const uint8_t* data, size_t size) {
+        if (!data || size < sizeof(kCookedAnimMagic) + sizeof(uint32_t)) return false;
+        const uint8_t* cursor = data;
+        const uint8_t* end = data + size;
+
+        char magic[8] = {};
+        if (!ReadBytes(cursor, end, magic, sizeof(magic))) return false;
+        if (std::memcmp(magic, kCookedAnimMagic, sizeof(kCookedAnimMagic)) != 0) return false;
+
+        uint32_t version = 0;
+        if (!ReadPOD(cursor, end, version) || version != kCookedAnimVersion) return false;
+        if (!ReadPOD(cursor, end, Duration)) return false;
+        if (!ReadPOD(cursor, end, TicksPerSecond)) return false;
+        if (!ReadString(cursor, end, Name)) return false;
+
+        uint32_t chCount = 0;
+        if (!ReadPOD(cursor, end, chCount) || chCount > 4096u) return false;
+        Channels.clear();
+        Channels.reserve(chCount);
+        for (uint32_t i = 0; i < chCount; ++i) {
+            std::string key;
+            if (!ReadString(cursor, end, key)) return false;
+            BoneChannel ch;
+            ch.Name = key;
+
+            uint32_t pCount = 0;
+            if (!ReadPOD(cursor, end, pCount)) return false;
+            if (static_cast<size_t>(pCount) > static_cast<size_t>(end - cursor) / sizeof(KeyPosition)) return false;
+            ch.Positions.resize(pCount);
+            if (pCount > 0 && !ReadBytes(cursor, end, ch.Positions.data(), pCount * sizeof(KeyPosition))) return false;
+
+            uint32_t rCount = 0;
+            if (!ReadPOD(cursor, end, rCount)) return false;
+            if (static_cast<size_t>(rCount) > static_cast<size_t>(end - cursor) / sizeof(KeyRotation)) return false;
+            ch.Rotations.resize(rCount);
+            if (rCount > 0 && !ReadBytes(cursor, end, ch.Rotations.data(), rCount * sizeof(KeyRotation))) return false;
+
+            uint32_t sCount = 0;
+            if (!ReadPOD(cursor, end, sCount)) return false;
+            if (static_cast<size_t>(sCount) > static_cast<size_t>(end - cursor) / sizeof(KeyScale)) return false;
+            ch.Scales.resize(sCount);
+            if (sCount > 0 && !ReadBytes(cursor, end, ch.Scales.data(), sCount * sizeof(KeyScale))) return false;
+
+            Channels.emplace(std::move(key), std::move(ch));
+        }
+
+        uint32_t nCount = 0;
+        if (!ReadPOD(cursor, end, nCount) || nCount > 10000u) return false;
+        Notifies.clear();
+        Notifies.reserve(nCount);
+        for (uint32_t i = 0; i < nCount; ++i) {
+            AnimNotifyEvent ev;
+            if (!ReadPOD(cursor, end, ev.TimeStamp)) return false;
+            if (!ReadString(cursor, end, ev.Name)) return false;
+            if (!ReadString(cursor, end, ev.Payload)) return false;
+            Notifies.push_back(std::move(ev));
+        }
+        return true;
+    }
+
     Ref<AnimationClip> AnimationClip::LoadFromFile(const std::string& filepath, Ref<Skeleton> skeleton) {
+        if (filepath.empty()) return nullptr;
+
+        const std::string cacheKey = NormalizeAnimCacheKey(filepath);
+        std::filesystem::file_time_type currentWriteTime{};
+        const bool hasWriteTime = TryGetAnimFileWriteTime(filepath, currentWriteTime);
+
+        {
+            std::lock_guard<std::mutex> lock(g_AnimationClipCacheMutex);
+            auto it = g_AnimationClipCache.find(cacheKey);
+            if (it != g_AnimationClipCache.end() && it->second.Clip) {
+                const bool mtimeMatches = (!hasWriteTime && !it->second.HasWriteTime) ||
+                                          (hasWriteTime && it->second.HasWriteTime && it->second.LastWriteTime == currentWriteTime);
+                if (mtimeMatches) {
+                    if (!it->second.Clip->SkeletonRef && skeleton) {
+                        it->second.Clip->SkeletonRef = skeleton;
+                    }
+                    return it->second.Clip;
+                }
+            }
+        }
+
+        auto storeInCache = [&](const Ref<AnimationClip>& clip) -> Ref<AnimationClip> {
+            if (!clip) return nullptr;
+            std::filesystem::file_time_type wt = currentWriteTime;
+            const bool hasWt = hasWriteTime || TryGetAnimFileWriteTime(filepath, wt);
+            std::lock_guard<std::mutex> lock(g_AnimationClipCacheMutex);
+            g_AnimationClipCache[cacheKey] = CachedAnimationClip{ clip, wt, hasWt };
+            return clip;
+        };
+
         std::filesystem::path path(filepath);
         std::string ext = path.extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
 
         std::string animFilePath = filepath;
         std::string exanimFilePath = "";
@@ -896,14 +1190,69 @@ namespace Engivix {
             std::error_code ec;
             nlohmann::json j;
             bool parsed = false;
-            if (std::filesystem::exists(path, ec)) {
-                std::ifstream f(path);
+            std::string diskExanimPath;
+            if (path.is_absolute() && std::filesystem::exists(path, ec)) {
+                diskExanimPath = path.string();
+            } else {
+                std::string resolvedExanim = VFS::Resolve(filepath);
+                if (!resolvedExanim.empty() && std::filesystem::exists(resolvedExanim, ec)) {
+                    diskExanimPath = resolvedExanim;
+                } else if (std::filesystem::exists(path, ec)) {
+                    diskExanimPath = path.string();
+                }
+            }
+
+            // Dual-format DerivedDataCache fast path (binary .exanim.cooked keyed by source JSON hash).
+            // Source .exanim remains pure human/AI-readable JSON; runtime loads binary in ~0.1ms!
+            uint64_t ddcKey = 0;
+            if (!diskExanimPath.empty()) {
+                ddcKey = DerivedDataCache::ComputeFileHash(diskExanimPath);
+                if (ddcKey != 0) {
+                    ddcKey = DerivedDataCache::ComputeStringHash("ENGANIM1_v1", ddcKey);
+                    std::vector<uint8_t> cookedBytes;
+                    if (DerivedDataCache::TryLoad("Animations", ddcKey, cookedBytes)) {
+                        auto cachedClip = CreateRef<AnimationClip>();
+                        if (cachedClip->DeserializeCookedBinary(cookedBytes.data(), cookedBytes.size())) {
+                            cachedClip->FilePath = filepath;
+                            cachedClip->SkeletonRef = skeleton;
+                            return storeInCache(cachedClip);
+                        }
+                    }
+                }
+            }
+
+            if (!diskExanimPath.empty()) {
+                std::ifstream f(diskExanimPath);
                 if (f.is_open()) {
                     try { f >> j; parsed = true; } catch (...) {}
                 }
             } else if (VFS::Exists(filepath)) {
                 auto bytes = VFS::ReadFile(filepath);
                 if (!bytes.empty()) {
+                    // Fast path 1: Binary ENGANIM1 blob packed directly inside Shipping .pak
+                    if (bytes.size() >= sizeof(kCookedAnimMagic) &&
+                        std::memcmp(bytes.data(), kCookedAnimMagic, sizeof(kCookedAnimMagic)) == 0) {
+                        auto pakClip = CreateRef<AnimationClip>();
+                        if (pakClip->DeserializeCookedBinary(bytes.data(), bytes.size())) {
+                            pakClip->FilePath = filepath;
+                            pakClip->SkeletonRef = skeleton;
+                            return storeInCache(pakClip);
+                        }
+                    }
+                    // Fast path 2: Loose .engivix_ddc/Animations/ entry keyed by exact .pak JSON hash
+                    ddcKey = DerivedDataCache::ComputeHash(bytes.data(), bytes.size());
+                    if (ddcKey != 0) {
+                        ddcKey = DerivedDataCache::ComputeStringHash("ENGANIM1_v1", ddcKey);
+                        std::vector<uint8_t> cookedBytes;
+                        if (DerivedDataCache::TryLoad("Animations", ddcKey, cookedBytes)) {
+                            auto cachedClip = CreateRef<AnimationClip>();
+                            if (cachedClip->DeserializeCookedBinary(cookedBytes.data(), cookedBytes.size())) {
+                                cachedClip->FilePath = filepath;
+                                cachedClip->SkeletonRef = skeleton;
+                                return storeInCache(cachedClip);
+                            }
+                        }
+                    }
                     try { j = nlohmann::json::parse(bytes.begin(), bytes.end()); parsed = true; } catch (...) {}
                 }
             }
@@ -970,7 +1319,13 @@ namespace Engivix {
                             clip->Channels[ch.Name] = std::move(ch);
                         }
                         clip->LoadNotifiesFromExanim(filepath);
-                        return clip;
+                        if (ddcKey != 0) {
+                            std::vector<uint8_t> cookedBytes;
+                            if (clip->SerializeCookedBinary(cookedBytes) && !cookedBytes.empty()) {
+                                DerivedDataCache::Store("Animations", ddcKey, cookedBytes.data(), cookedBytes.size());
+                            }
+                        }
+                        return storeInCache(clip);
                     }
                 }
 
@@ -1010,7 +1365,7 @@ namespace Engivix {
 
         Assimp::Importer importer;
         std::vector<uint8_t> animMemBuf;
-        const aiScene* scene = LoadAiSceneFromDiskOrVFS(importer, animFilePath, aiProcess_Triangulate | aiProcess_LimitBoneWeights, animMemBuf);
+        const aiScene* scene = LoadAiSceneFromDiskOrVFS(importer, animFilePath, aiProcess_Triangulate | aiProcess_LimitBoneWeights | aiProcess_GlobalScale, animMemBuf);
 
         if (!scene || !scene->mRootNode || scene->mNumAnimations == 0) {
             std::error_code ec;
@@ -1041,7 +1396,7 @@ namespace Engivix {
                         }
                         clip->SkeletonRef = skeleton;
                         clip->LoadNotifiesFromExanim(exanimFilePath);
-                        return clip;
+                        return storeInCache(clip);
                     }
                 } catch (...) {}
             }
@@ -1057,13 +1412,13 @@ namespace Engivix {
         if (clip && !exanimFilePath.empty()) {
             clip->LoadNotifiesFromExanim(exanimFilePath);
         }
-        return clip;
+        return storeInCache(clip);
     }
 
     std::vector<Ref<AnimationClip>> AnimationClip::LoadAllFromFile(const std::string& filepath, Ref<Skeleton> skeleton) {
         std::vector<Ref<AnimationClip>> clips;
         std::string ext = std::filesystem::path(filepath).extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
         if (ext == ".exanim") {
             if (auto single = LoadFromFile(filepath, skeleton)) clips.push_back(single);
             return clips;
@@ -1071,7 +1426,7 @@ namespace Engivix {
 
         Assimp::Importer importer;
         std::vector<uint8_t> memBuf;
-        const aiScene* scene = LoadAiSceneFromDiskOrVFS(importer, filepath, aiProcess_Triangulate | aiProcess_LimitBoneWeights, memBuf);
+        const aiScene* scene = LoadAiSceneFromDiskOrVFS(importer, filepath, aiProcess_Triangulate | aiProcess_LimitBoneWeights | aiProcess_GlobalScale, memBuf);
         if (!scene || !scene->mRootNode || scene->mNumAnimations == 0) {
             return clips;
         }
@@ -1088,12 +1443,164 @@ namespace Engivix {
 
     // --- Animator ---
 
+    struct Animator::FlatCache {
+        struct FlatClipBinding {
+            const AnimationClip* Clip = nullptr;
+            size_t ChannelCount = 0;
+            std::vector<const BoneChannel*> Channels;
+        };
+
+        std::vector<FlatBone> FlatBones;
+        std::vector<std::string> FlatBoneNames;
+        std::vector<glm::mat4> FlatGlobalTransforms;
+        std::unordered_map<std::string, uint16_t> BoneNameToFlatIndex;
+        std::unordered_map<const AnimationClip*, FlatClipBinding> ClipBindingsByClip;
+        const Skeleton* CachedSkeletonPtr = nullptr;
+        bool AimFlagsDirty = true;
+        bool BoneMapDirty = false;
+
+        // Upper-Body Layered Blending state (UE5 Layered Blend Per Bone)
+        Ref<AnimationClip> UpperBodyClip;
+        float UpperBodyTime = 0.0f;
+        float UpperBodyWeight = 0.0f;
+        bool UpperBodyLoop = false;
+        std::string UpperBodyMaskBone = "Spine";
+        std::vector<uint8_t> UpperBodyBoneMask;
+        bool UpperBodyMaskDirty = true;
+
+        // Root Motion extraction state (XZ delta in character local space)
+        bool RootMotionEnabled = false;
+        glm::vec3 RootMotionDelta = glm::vec3(0.0f);
+        glm::vec3 PrevRootPos = glm::vec3(0.0f);
+        glm::vec3 CurrentRootPos = glm::vec3(0.0f);
+        bool HasPrevRootPos = false;
+        uint16_t RootMotionBoneIndex = UINT16_MAX;
+
+        // Physical Hit-Reaction state (layered PD spring on Spine/Chest + descendants)
+        HitReactionState HitReaction{};
+        HitReactionConfig HitReactionCfg{};
+        std::string HitReactionBoneName;
+        uint16_t HitReactionBoneIndex = UINT16_MAX;
+
+        // Pose-Search Motion Matching runtime state
+        bool MotionMatchingEnabled = false;
+        MotionMatchingDatabase MotionDB{};
+
+        // Inertialization Blending runtime state (UE5.3+ / Gears of War 5 single-clip transition
+        // with linear & angular velocity derivatives for C1 momentum preservation)
+        bool InertializationEnabled = false;
+        bool InertialActive = false;
+        float InertialTimer = 0.0f;
+        float InertialDuration = 0.18f;
+        float InertialLastWeight = 0.0f;
+        bool HasPrevLocalPose = false;
+        float PrevLocalDt = 0.016f;
+        std::vector<glm::vec3> PrevLocalPos;
+        std::vector<glm::quat> PrevLocalRot;
+        std::vector<glm::vec3> InertialPosOffset;
+        std::vector<glm::vec3> InertialPosVel;
+        std::vector<glm::vec3> InertialRotVecOffset;
+        std::vector<glm::vec3> InertialRotVecVel;
+        std::vector<glm::quat> InertialRotOffset;
+        MotionMatcher Matcher{};
+        std::vector<std::string> MotionClipPaths;
+
+        void ResolveHitReactionBone() {
+            HitReactionBoneIndex = UINT16_MAX;
+            const size_t n = FlatBoneNames.size();
+            if (n == 0) return;
+            auto matchName = [&](const std::string& query) -> uint16_t {
+                const std::string normQ = NormalizeBoneNameForRetarget(query);
+                for (size_t i = 0; i < n; ++i) {
+                    if (FlatBoneNames[i] == query || NormalizeBoneNameForRetarget(FlatBoneNames[i]) == normQ) {
+                        return static_cast<uint16_t>(i);
+                    }
+                }
+                for (size_t i = 0; i < n; ++i) {
+                    if (FlatBoneNames[i].find(normQ) != std::string::npos) {
+                        return static_cast<uint16_t>(i);
+                    }
+                }
+                return UINT16_MAX;
+            };
+            if (!HitReactionBoneName.empty()) {
+                HitReactionBoneIndex = matchName(HitReactionBoneName);
+                if (HitReactionBoneIndex != UINT16_MAX) return;
+            }
+            for (const char* candidate : { "Spine1", "Spine2", "Spine", "Chest", "UpperChest" }) {
+                HitReactionBoneIndex = matchName(candidate);
+                if (HitReactionBoneIndex != UINT16_MAX) return;
+            }
+        }
+
+        void RebuildUpperBodyMask() {
+            const size_t n = FlatBones.size();
+            UpperBodyBoneMask.assign(n, 0);
+            if (n == 0 || UpperBodyMaskBone.empty()) {
+                UpperBodyMaskDirty = false;
+                return;
+            }
+            const std::string targetNorm = NormalizeBoneNameForRetarget(UpperBodyMaskBone);
+            uint16_t rootIdx = UINT16_MAX;
+            for (size_t i = 0; i < n; ++i) {
+                const std::string& bName = FlatBoneNames[i];
+                if (bName == UpperBodyMaskBone || NormalizeBoneNameForRetarget(bName) == targetNorm) {
+                    rootIdx = static_cast<uint16_t>(i);
+                    break;
+                }
+            }
+            if (rootIdx == UINT16_MAX) {
+                // Friendly fallback substring search (e.g. "Spine" -> "mixamorig:Spine")
+                for (size_t i = 0; i < n; ++i) {
+                    if (FlatBoneNames[i].find(targetNorm) != std::string::npos) {
+                        rootIdx = static_cast<uint16_t>(i);
+                        break;
+                    }
+                }
+            }
+            if (rootIdx != UINT16_MAX) {
+                UpperBodyBoneMask[rootIdx] = 1;
+                // Because FlatBones is topologically sorted (ParentIndex < index), 1 linear pass marks entire subtree!
+                for (size_t i = rootIdx + 1; i < n; ++i) {
+                    const uint16_t p = FlatBones[i].ParentIndex;
+                    if (p != UINT16_MAX && p < n && UpperBodyBoneMask[p]) {
+                        UpperBodyBoneMask[i] = 1;
+                    }
+                }
+            }
+            UpperBodyMaskDirty = false;
+        }
+
+        void ResolveRootMotionBone() {
+            RootMotionBoneIndex = UINT16_MAX;
+            for (size_t i = 0; i < FlatBoneNames.size(); ++i) {
+                std::string norm = NormalizeBoneNameForRetarget(FlatBoneNames[i]);
+                if (norm == "Hips" || norm == "hips" || norm == "Pelvis" || norm == "pelvis" || norm == "Root" || norm == "root") {
+                    RootMotionBoneIndex = static_cast<uint16_t>(i);
+                    return;
+                }
+            }
+        }
+    };
+
     Animator::Animator(Ref<Skeleton> skeleton)
-        : m_Skeleton(skeleton) {
+        : m_Skeleton(skeleton)
+        , m_FlatCache(std::make_unique<FlatCache>()) {
+
         m_FinalBoneMatrices.resize(MAX_BONES_SUPPORTED, glm::mat4(1.0f));
         if (m_Skeleton) {
-            CalculateBoneTransform(m_Skeleton->RootNode, glm::mat4(1.0f));
+            RebuildFlatHierarchy();
+            CalculateBoneTransformFlat();
         }
+    }
+
+    Animator::~Animator() = default;
+
+    const std::unordered_map<std::string, glm::mat4>& Animator::GetBoneGlobalTransforms() const {
+        if (m_FlatCache && m_FlatCache->BoneMapDirty) {
+            SyncBoneGlobalTransformsMap();
+        }
+        return m_BoneGlobalTransforms;
     }
 
     void Animator::SetSkeleton(Ref<Skeleton> skeleton) {
@@ -1102,7 +1609,17 @@ namespace Engivix {
             m_FinalBoneMatrices.resize(MAX_BONES_SUPPORTED, glm::mat4(1.0f));
         }
         if (m_Skeleton) {
-            CalculateBoneTransform(m_Skeleton->RootNode, glm::mat4(1.0f));
+            RebuildFlatHierarchy();
+            CalculateBoneTransformFlat();
+        } else {
+            m_FlatCache->FlatBones.clear();
+            m_FlatCache->FlatBoneNames.clear();
+            m_FlatCache->FlatGlobalTransforms.clear();
+            m_FlatCache->BoneNameToFlatIndex.clear();
+            m_FlatCache->ClipBindingsByClip.clear();
+            m_FlatCache->CachedSkeletonPtr = nullptr;
+            m_BoneGlobalTransforms.clear();
+            m_FlatCache->BoneMapDirty = false;
         }
     }
 
@@ -1120,7 +1637,7 @@ namespace Engivix {
             m_Skeleton = anim->SkeletonRef;
         }
         if (m_Skeleton) {
-            CalculateBoneTransform(m_Skeleton->RootNode, glm::mat4(1.0f));
+            CalculateBoneTransformFlat();
         }
     }
 
@@ -1147,23 +1664,19 @@ namespace Engivix {
         if (m_Skeleton) {
             if (m_IsCrossFading && m_TargetAnimation) {
                 float blendWeight = (m_CrossFadeDuration > 0.0001f) ? std::clamp(m_CrossFadeTimer / m_CrossFadeDuration, 0.0f, 1.0f) : 1.0f;
-                CalculateBlendedBoneTransform(
-                    m_Skeleton->RootNode,
-                    glm::mat4(1.0f),
+                CalculateBlendedBoneTransformFlat(
                     m_CurrentAnimation.get(), m_CurrentTime,
                     m_TargetAnimation.get(), m_TargetTime,
                     blendWeight
                 );
             } else if (m_IsBlendSpaceActive && m_TargetAnimation) {
-                CalculateBlendedBoneTransform(
-                    m_Skeleton->RootNode,
-                    glm::mat4(1.0f),
+                CalculateBlendedBoneTransformFlat(
                     m_CurrentAnimation.get(), m_CurrentTime,
                     m_TargetAnimation.get(), m_TargetTime,
                     m_BlendSpaceFactor
                 );
             } else {
-                CalculateBoneTransform(m_Skeleton->RootNode, glm::mat4(1.0f));
+                CalculateBoneTransformFlat();
             }
         }
     }
@@ -1182,8 +1695,11 @@ namespace Engivix {
         std::vector<std::pair<glm::vec3, glm::vec3>> lines;
         if (!m_Skeleton) return lines;
 
-        if (m_BoneGlobalTransforms.empty()) {
-            const_cast<Animator*>(this)->CalculateBoneTransform(m_Skeleton->RootNode, glm::mat4(1.0f));
+        if (m_FlatCache->FlatGlobalTransforms.empty()) {
+            const_cast<Animator*>(this)->CalculateBoneTransformFlat();
+        }
+        if (m_FlatCache->BoneMapDirty) {
+            SyncBoneGlobalTransformsMap();
         }
 
         CollectBoneLinesRecursive(m_Skeleton->RootNode, m_BoneGlobalTransforms, lines);
@@ -1205,9 +1721,34 @@ namespace Engivix {
         if (m_CurrentAnimation == targetAnim) {
             return;
         }
+        if (m_FlatCache && m_FlatCache->InertializationEnabled) {
+            RequestInertialization(targetAnim, blendDuration, loop);
+            return;
+        }
 
+        // UE5-style Locomotion Sync Group / Phase-Preserving CrossFade:
+        // When crossfading between looping clips (e.g. Walk <-> Run <-> Strafe),
+        // preserve normalized cycle phase so feet stay planted & in-sync instead of snapping to t=0!
+        // One-shot actions (attacks, death, impact) always start cleanly at 0.0f.
         m_TargetAnimation = targetAnim;
         m_TargetTime = 0.0f;
+        if (loop && m_IsLooping && m_CurrentAnimation && targetAnim &&
+            m_CurrentAnimation->Duration > 0.001f && targetAnim->Duration > 0.001f) {
+            auto isLocomotionClip = [](const AnimationClip* c) -> bool {
+                std::string s = c->Name + " " + c->FilePath;
+                std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                return s.find("walk") != std::string::npos ||
+                       s.find("run") != std::string::npos ||
+                       s.find("jog") != std::string::npos ||
+                       s.find("sprint") != std::string::npos ||
+                       s.find("strafe") != std::string::npos;
+            };
+            if (isLocomotionClip(m_CurrentAnimation.get()) && isLocomotionClip(targetAnim.get())) {
+                float normPhase = std::fmod(m_CurrentTime, m_CurrentAnimation->Duration) / m_CurrentAnimation->Duration;
+                if (normPhase < 0.0f) normPhase += 1.0f;
+                m_TargetTime = normPhase * targetAnim->Duration;
+            }
+        }
         m_HasPrevSampled = false;
         m_TriggeredNotifiesThisFrame.clear();
         m_CrossFadeDuration = std::max(0.001f, blendDuration);
@@ -1260,7 +1801,10 @@ namespace Engivix {
     void Animator::SetAimOffset(float pitchRadians, float yawRadians, const std::string& spineBone) {
         m_AimPitch = pitchRadians;
         m_AimYaw = yawRadians;
-        if (!spineBone.empty()) m_AimSpineBone = spineBone;
+        if (!spineBone.empty() && spineBone != m_AimSpineBone) {
+            m_AimSpineBone = spineBone;
+            m_FlatCache->AimFlagsDirty = true;
+        }
     }
 
     void Animator::SetAimPitch(float pitchDegrees) {
@@ -1268,6 +1812,13 @@ namespace Engivix {
     }
 
     bool Animator::GetSocketTransform(const std::string& socketBoneName, glm::mat4& outTransform) const {
+        if (m_FlatCache->BoneMapDirty && !m_FlatCache->BoneNameToFlatIndex.empty()) {
+            auto idxIt = m_FlatCache->BoneNameToFlatIndex.find(socketBoneName);
+            if (idxIt != m_FlatCache->BoneNameToFlatIndex.end() && idxIt->second < m_FlatCache->FlatGlobalTransforms.size()) {
+                outTransform = m_FlatCache->FlatGlobalTransforms[idxIt->second];
+                return true;
+            }
+        }
         auto it = m_BoneGlobalTransforms.find(socketBoneName);
         if (it != m_BoneGlobalTransforms.end()) {
             outTransform = it->second;
@@ -1332,7 +1883,7 @@ namespace Engivix {
 
     void Animator::UpdateAnimation(float dt) {
         m_TriggeredNotifiesThisFrame.clear();
-        if (!m_IsPlaying) return;
+        if (!m_IsPlaying || !std::isfinite(dt) || dt < 0.0f) return;
 
         // Handle BlendSpace 2D (Directional Locomotion with Phase Synchronization)
         if (m_IsBlendSpace2DActive && m_BlendSpace2D && !m_BlendSpace2D->Samples.empty()) {
@@ -1399,9 +1950,7 @@ namespace Engivix {
                 }
 
                 if (!activeClips.empty()) {
-                    CalculateMultiBlendedBoneTransform(
-                        m_Skeleton->RootNode,
-                        glm::mat4(1.0f),
+                    CalculateMultiBlendedBoneTransformFlat(
                         activeClips,
                         activeTimes,
                         activeWeights
@@ -1468,9 +2017,7 @@ namespace Engivix {
             }
 
             if (m_Skeleton) {
-                CalculateBlendedBoneTransform(
-                    m_Skeleton->RootNode,
-                    glm::mat4(1.0f),
+                CalculateBlendedBoneTransformFlat(
                     m_CurrentAnimation.get(), m_CurrentTime,
                     m_TargetAnimation.get(), m_TargetTime,
                     blendWeight
@@ -1491,9 +2038,7 @@ namespace Engivix {
             }
 
             if (m_Skeleton) {
-                CalculateBlendedBoneTransform(
-                    m_Skeleton->RootNode,
-                    glm::mat4(1.0f),
+                CalculateBlendedBoneTransformFlat(
                     m_CurrentAnimation.get(), m_CurrentTime,
                     m_TargetAnimation.get(), m_TargetTime,
                     m_BlendSpaceFactor
@@ -1504,13 +2049,791 @@ namespace Engivix {
                 CheckAndTriggerNotifies(m_CurrentAnimation.get(), ticksToSec(m_CurrentAnimation.get(), prevCurrentTicks), ticksToSec(m_CurrentAnimation.get(), m_CurrentTime), wrappedCurrent);
             }
             if (m_Skeleton) {
-                CalculateBoneTransform(m_Skeleton->RootNode, glm::mat4(1.0f));
+                CalculateBoneTransformFlat();
+            }
+        }
+
+        // Apply active Inertialization offset + velocity-derivative decay (UE5.3+ / Gears of War 5)
+        if (m_FlatCache->InertialActive && m_Skeleton) {
+            m_FlatCache->InertialTimer += dt;
+            const float T = std::max(0.001f, m_FlatCache->InertialDuration);
+            const float u = std::clamp(m_FlatCache->InertialTimer / T, 0.0f, 1.0f);
+            // Quintic smootherstep offset decay (C2-continuous start & finish, zero overshoot)
+            const float smooth = u * u * u * (u * (u * 6.0f - 15.0f) + 10.0f);
+            const float w = 1.0f - smooth;
+            // Hermite velocity lobe: h(0)=0, h'(0)=1 (exact outgoing velocity!), h(1)=h'(1)=h''(1)=0
+            const float om = 1.0f - u;
+            const float hVel = T * u * om * om * om;
+            m_FlatCache->InertialLastWeight = w;
+
+            auto expQuat = [](const glm::vec3& rotVec) -> glm::quat {
+                const float angle = glm::length(rotVec);
+                if (angle < 1e-5f) return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+                const float half = angle * 0.5f;
+                const glm::vec3 axis = rotVec / angle;
+                return glm::quat(std::cos(half), axis * std::sin(half));
+            };
+
+            if (w > 0.0005f || hVel > 0.0001f) {
+                const size_t n = m_FlatCache->FlatBones.size();
+                const glm::mat4& globalInv = m_Skeleton->GlobalInverseTransform;
+                for (size_t i = 0; i < n; ++i) {
+                    if (i >= m_FlatCache->InertialPosOffset.size()) break;
+                    const FlatBone& fb = m_FlatCache->FlatBones[i];
+                    const glm::mat4 localM = (fb.ParentIndex == UINT16_MAX)
+                        ? m_FlatCache->FlatGlobalTransforms[i]
+                        : glm::inverse(m_FlatCache->FlatGlobalTransforms[fb.ParentIndex]) * m_FlatCache->FlatGlobalTransforms[i];
+                    glm::vec3 pos, sc, sk; glm::quat rot; glm::vec4 pp;
+                    glm::decompose(localM, sc, rot, pos, sk, pp);
+
+                    pos += m_FlatCache->InertialPosOffset[i] * w;
+                    if (i < m_FlatCache->InertialPosVel.size()) {
+                        pos += m_FlatCache->InertialPosVel[i] * hVel;
+                    }
+                    glm::vec3 rotDeltaVec = (i < m_FlatCache->InertialRotVecOffset.size())
+                        ? (m_FlatCache->InertialRotVecOffset[i] * w)
+                        : glm::vec3(0.0f);
+                    if (i < m_FlatCache->InertialRotVecVel.size()) {
+                        rotDeltaVec += m_FlatCache->InertialRotVecVel[i] * hVel;
+                    }
+                    rot = glm::normalize(expQuat(rotDeltaVec) * rot);
+
+                    const glm::mat4 blendedLocal = glm::translate(glm::mat4(1.0f), pos) *
+                                                   glm::mat4_cast(rot) *
+                                                   glm::scale(glm::mat4(1.0f), sc);
+                    const glm::mat4 globalT = (fb.ParentIndex == UINT16_MAX)
+                        ? blendedLocal
+                        : (m_FlatCache->FlatGlobalTransforms[fb.ParentIndex] * blendedLocal);
+                    m_FlatCache->FlatGlobalTransforms[i] = globalT;
+                    if (fb.BoneID >= 0 && static_cast<size_t>(fb.BoneID) < m_FinalBoneMatrices.size()) {
+                        m_FinalBoneMatrices[fb.BoneID] = globalInv * globalT * fb.OffsetMatrix;
+                    }
+                }
+                m_FlatCache->BoneMapDirty = true;
+            }
+            if (u >= 1.0f) {
+                m_FlatCache->InertialActive = false;
+                m_FlatCache->InertialLastWeight = 0.0f;
+            }
+        }
+
+        // Snapshot local pose & frame dt for exact velocity-derivative inertialization on next transition
+        if (m_FlatCache->InertializationEnabled && m_Skeleton && dt > 1e-4f) {
+            const size_t n = m_FlatCache->FlatBones.size();
+            if (m_FlatCache->FlatGlobalTransforms.size() >= n && n > 0) {
+                m_FlatCache->PrevLocalPos.resize(n, glm::vec3(0.0f));
+                m_FlatCache->PrevLocalRot.resize(n, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+                for (size_t i = 0; i < n; ++i) {
+                    const FlatBone& fb = m_FlatCache->FlatBones[i];
+                    const glm::mat4 localM = (fb.ParentIndex == UINT16_MAX)
+                        ? m_FlatCache->FlatGlobalTransforms[i]
+                        : glm::inverse(m_FlatCache->FlatGlobalTransforms[fb.ParentIndex]) * m_FlatCache->FlatGlobalTransforms[i];
+                    glm::vec3 sc, sk; glm::vec4 pp;
+                    glm::decompose(localM, sc, m_FlatCache->PrevLocalRot[i], m_FlatCache->PrevLocalPos[i], sk, pp);
+                }
+                m_FlatCache->PrevLocalDt = dt;
+                m_FlatCache->HasPrevLocalPose = true;
+            }
+        }
+
+        // Advance Upper-Body Layered clip and apply masked local blend on top of final pose
+        if (m_FlatCache->UpperBodyClip && m_FlatCache->UpperBodyWeight > 0.001f && m_Skeleton) {
+            auto& ubClip = m_FlatCache->UpperBodyClip;
+            const float ubTps = (ubClip->TicksPerSecond > 0.0001f) ? ubClip->TicksPerSecond : 25.0f;
+            m_FlatCache->UpperBodyTime += ubTps * dt;
+            if (ubClip->Duration > 0.0001f) {
+                if (m_FlatCache->UpperBodyLoop) {
+                    m_FlatCache->UpperBodyTime = std::fmod(m_FlatCache->UpperBodyTime, ubClip->Duration);
+                    if (m_FlatCache->UpperBodyTime < 0.0f) m_FlatCache->UpperBodyTime += ubClip->Duration;
+                } else if (m_FlatCache->UpperBodyTime >= ubClip->Duration) {
+                    m_FlatCache->UpperBodyTime = ubClip->Duration;
+                    // Auto-clear non-looping upper body action when finished
+                    m_FlatCache->UpperBodyClip = nullptr;
+                    m_FlatCache->UpperBodyWeight = 0.0f;
+                }
+            }
+            if (m_FlatCache->UpperBodyClip && m_FlatCache->UpperBodyWeight > 0.001f) {
+                if (m_FlatCache->UpperBodyMaskDirty) m_FlatCache->RebuildUpperBodyMask();
+                const BoneChannel* const* ubChannels = GetFlatClipChannels(m_FlatCache->UpperBodyClip.get(), 6);
+                const size_t n = m_FlatCache->FlatBones.size();
+                const glm::mat4& globalInv = m_Skeleton->GlobalInverseTransform;
+                const float ubW = m_FlatCache->UpperBodyWeight;
+                const float ubT = m_FlatCache->UpperBodyTime;
+                for (size_t i = 0; i < n; ++i) {
+                    if (i >= m_FlatCache->UpperBodyBoneMask.size() || !m_FlatCache->UpperBodyBoneMask[i]) continue;
+                    const FlatBone& fb = m_FlatCache->FlatBones[i];
+                    if (ubChannels && ubChannels[i]) {
+                        glm::mat4 baseLocal = (fb.ParentIndex == UINT16_MAX)
+                            ? m_FlatCache->FlatGlobalTransforms[i]
+                            : glm::inverse(m_FlatCache->FlatGlobalTransforms[fb.ParentIndex]) * m_FlatCache->FlatGlobalTransforms[i];
+                        glm::vec3 bScale, bPos, bSkew; glm::quat bRot; glm::vec4 bPersp;
+                        glm::decompose(baseLocal, bScale, bRot, bPos, bSkew, bPersp);
+                        glm::vec3 uPos = ubChannels[i]->InterpolatePosition(ubT);
+                        glm::quat uRot = ubChannels[i]->InterpolateRotation(ubT);
+                        glm::vec3 uScale = ubChannels[i]->InterpolateScale(ubT);
+                        glm::mat4 blendedLocal = glm::translate(glm::mat4(1.0f), glm::mix(bPos, uPos, ubW)) *
+                                                 glm::mat4_cast(glm::slerp(bRot, uRot, ubW)) *
+                                                 glm::scale(glm::mat4(1.0f), glm::mix(bScale, uScale, ubW));
+                        const glm::mat4 globalT = (fb.ParentIndex == UINT16_MAX)
+                            ? blendedLocal
+                            : (m_FlatCache->FlatGlobalTransforms[fb.ParentIndex] * blendedLocal);
+                        m_FlatCache->FlatGlobalTransforms[i] = globalT;
+                        if (fb.BoneID >= 0) {
+                            m_FinalBoneMatrices[fb.BoneID] = globalInv * globalT * fb.OffsetMatrix;
+                        }
+                    } else if (fb.ParentIndex != UINT16_MAX) {
+                        const glm::mat4 globalT = m_FlatCache->FlatGlobalTransforms[fb.ParentIndex] * fb.LocalTransform;
+                        m_FlatCache->FlatGlobalTransforms[i] = globalT;
+                        if (fb.BoneID >= 0) {
+                            m_FinalBoneMatrices[fb.BoneID] = globalInv * globalT * fb.OffsetMatrix;
+                        }
+                    }
+                }
+                m_FlatCache->BoneMapDirty = true;
+            }
+        }
+
+        // Root Motion extraction (XZ delta from Hips/Root bone; strips XZ drift from visual pose)
+        if (m_FlatCache->RootMotionEnabled && m_Skeleton && m_FlatCache->RootMotionBoneIndex != UINT16_MAX) {
+            const uint16_t ri = m_FlatCache->RootMotionBoneIndex;
+            if (ri < m_FlatCache->FlatGlobalTransforms.size()) {
+                glm::vec3 curRoot = glm::vec3(m_FlatCache->FlatGlobalTransforms[ri][3]);
+                if (m_FlatCache->HasPrevRootPos && !wrappedCurrent) {
+                    glm::vec3 step(curRoot.x - m_FlatCache->PrevRootPos.x, 0.0f, curRoot.z - m_FlatCache->PrevRootPos.z);
+                    // Ignore sudden teleport spikes
+                    if (glm::length(step) < 1.5f) {
+                        m_FlatCache->RootMotionDelta += step;
+                    }
+                }
+                m_FlatCache->PrevRootPos = curRoot;
+                m_FlatCache->CurrentRootPos = curRoot;
+                m_FlatCache->HasPrevRootPos = true;
+
+                // Strip XZ offset so mesh stays centered on gameplay capsule while Y keeps authored vertical motion
+                glm::mat4 strip = glm::translate(glm::mat4(1.0f), glm::vec3(-curRoot.x, 0.0f, -curRoot.z));
+                const size_t n = m_FlatCache->FlatBones.size();
+                const glm::mat4& globalInv = m_Skeleton->GlobalInverseTransform;
+                for (size_t i = ri; i < n; ++i) {
+                    const FlatBone& fb = m_FlatCache->FlatBones[i];
+                    if (i == ri || (fb.ParentIndex != UINT16_MAX && fb.ParentIndex >= ri)) {
+                        m_FlatCache->FlatGlobalTransforms[i] = strip * m_FlatCache->FlatGlobalTransforms[i];
+                        if (fb.BoneID >= 0) {
+                            m_FinalBoneMatrices[fb.BoneID] = globalInv * m_FlatCache->FlatGlobalTransforms[i] * fb.OffsetMatrix;
+                        }
+                    }
+                }
+                m_FlatCache->BoneMapDirty = true;
+            }
+        }
+
+        // Physical Hit-Reaction PD-Controller (steps & layers recoil quaternion onto Spine/Chest + descendants)
+        if (m_FlatCache->HitReaction.Active) {
+            PhysicalHitReactionSolver::Step(m_FlatCache->HitReaction, m_FlatCache->HitReactionCfg, dt);
+            if (m_FlatCache->HitReaction.Active && m_Skeleton) {
+                if (m_FlatCache->HitReactionBoneIndex == UINT16_MAX) {
+                    m_FlatCache->ResolveHitReactionBone();
+                }
+                const uint16_t hi = m_FlatCache->HitReactionBoneIndex;
+                if (hi != UINT16_MAX && hi < m_FlatCache->FlatGlobalTransforms.size()) {
+                    const glm::quat recoilQ = PhysicalHitReactionSolver::GetBoneRotationOffset(m_FlatCache->HitReaction);
+                    const glm::vec3 pivot = glm::vec3(m_FlatCache->FlatGlobalTransforms[hi][3]);
+                    const glm::mat4 recoilMat = glm::translate(glm::mat4(1.0f), pivot) *
+                                                glm::mat4_cast(recoilQ) *
+                                                glm::translate(glm::mat4(1.0f), -pivot);
+                    const size_t n = m_FlatCache->FlatBones.size();
+                    const glm::mat4& globalInv = m_Skeleton->GlobalInverseTransform;
+                    for (size_t i = hi; i < n; ++i) {
+                        const FlatBone& fb = m_FlatCache->FlatBones[i];
+                        bool isDesc = (i == hi);
+                        if (!isDesc) {
+                            uint16_t p = fb.ParentIndex;
+                            while (p != UINT16_MAX && p >= hi) {
+                                if (p == hi) { isDesc = true; break; }
+                                p = m_FlatCache->FlatBones[p].ParentIndex;
+                            }
+                        }
+                        if (isDesc) {
+                            m_FlatCache->FlatGlobalTransforms[i] = recoilMat * m_FlatCache->FlatGlobalTransforms[i];
+                            if (fb.BoneID >= 0) {
+                                m_FinalBoneMatrices[fb.BoneID] = globalInv * m_FlatCache->FlatGlobalTransforms[i] * fb.OffsetMatrix;
+                            }
+                        }
+                    }
+                    m_FlatCache->BoneMapDirty = true;
+                }
             }
         }
     }
 
+    void Animator::EnsureFlatHierarchy() const {
+        if (!m_Skeleton) return;
+        if (m_FlatCache->CachedSkeletonPtr != m_Skeleton.get() || m_FlatCache->FlatBones.empty()) {
+            const_cast<Animator*>(this)->RebuildFlatHierarchy();
+        }
+    }
+
+    void Animator::RebuildFlatHierarchy() {
+        m_FlatCache->FlatBones.clear();
+        m_FlatCache->FlatBoneNames.clear();
+        m_FlatCache->FlatGlobalTransforms.clear();
+        m_FlatCache->BoneNameToFlatIndex.clear();
+        m_FlatCache->ClipBindingsByClip.clear();
+        m_FlatCache->CachedSkeletonPtr = m_Skeleton.get();
+        if (!m_Skeleton) return;
+
+        auto flatten = [&](auto& self, const SkeletonNode& node, uint16_t parentIdx) -> void {
+            if (m_FlatCache->FlatBones.size() >= static_cast<size_t>(UINT16_MAX - 1)) {
+                return;
+            }
+            const uint16_t myIdx = static_cast<uint16_t>(m_FlatCache->FlatBones.size());
+            FlatBone fb{};
+            fb.LocalTransform = node.Transformation;
+            fb.ParentIndex = parentIdx;
+            if (const BoneInfo* bi = m_Skeleton->GetBoneInfo(node.Name)) {
+                if (bi->ID >= 0 && bi->ID < MAX_BONES_SUPPORTED) {
+                    fb.BoneID = static_cast<int16_t>(bi->ID);
+                    fb.OffsetMatrix = bi->OffsetMatrix;
+                }
+            }
+            m_FlatCache->FlatBones.push_back(fb);
+            m_FlatCache->FlatBoneNames.push_back(node.Name);
+            m_FlatCache->BoneNameToFlatIndex.emplace(node.Name, myIdx);
+
+            for (const auto& child : node.Children) {
+                self(self, child, myIdx);
+            }
+        };
+
+        flatten(flatten, m_Skeleton->RootNode, UINT16_MAX);
+        m_FlatCache->FlatGlobalTransforms.resize(m_FlatCache->FlatBones.size(), glm::mat4(1.0f));
+        m_FlatCache->AimFlagsDirty = true;
+        m_FlatCache->UpperBodyMaskDirty = true;
+        m_FlatCache->ResolveRootMotionBone();
+        m_FlatCache->ResolveHitReactionBone();
+        RefreshAimFlags();
+        m_FlatCache->BoneMapDirty = true;
+    }
+
+    void Animator::PlayUpperBodyLayer(Ref<AnimationClip> clip, float weight, bool loop, const std::string& maskRootBone) {
+        m_FlatCache->UpperBodyClip = clip;
+        m_FlatCache->UpperBodyTime = 0.0f;
+        m_FlatCache->UpperBodyWeight = std::clamp(weight, 0.0f, 1.0f);
+        m_FlatCache->UpperBodyLoop = loop;
+        if (!maskRootBone.empty() && m_FlatCache->UpperBodyMaskBone != maskRootBone) {
+            m_FlatCache->UpperBodyMaskBone = maskRootBone;
+            m_FlatCache->UpperBodyMaskDirty = true;
+        }
+    }
+
+    void Animator::SetUpperBodyLayerWeight(float weight) {
+        m_FlatCache->UpperBodyWeight = std::clamp(weight, 0.0f, 1.0f);
+    }
+
+    void Animator::ClearUpperBodyLayer() {
+        m_FlatCache->UpperBodyClip = nullptr;
+        m_FlatCache->UpperBodyTime = 0.0f;
+        m_FlatCache->UpperBodyWeight = 0.0f;
+    }
+
+    bool Animator::IsUpperBodyLayerActive() const {
+        return m_FlatCache->UpperBodyClip != nullptr && m_FlatCache->UpperBodyWeight > 0.001f;
+    }
+
+    void Animator::SetRootMotionEnabled(bool enabled) {
+        if (m_FlatCache->RootMotionEnabled != enabled) {
+            m_FlatCache->RootMotionEnabled = enabled;
+            m_FlatCache->HasPrevRootPos = false;
+            m_FlatCache->RootMotionDelta = glm::vec3(0.0f);
+        }
+    }
+
+    bool Animator::IsRootMotionEnabled() const {
+        return m_FlatCache->RootMotionEnabled;
+    }
+
+    glm::vec3 Animator::ConsumeRootMotionDelta() {
+        glm::vec3 delta = m_FlatCache->RootMotionDelta;
+        m_FlatCache->RootMotionDelta = glm::vec3(0.0f);
+        return delta;
+    }
+
+    glm::vec3 Animator::GetRootMotionDelta() const {
+        return m_FlatCache->RootMotionDelta;
+    }
+
+    void Animator::TriggerHitReaction(const glm::vec3& hitDirectionLocal, float impulseMagnitude, const std::string& boneName) {
+        if (!boneName.empty()) {
+            m_FlatCache->HitReactionBoneName = boneName;
+            m_FlatCache->ResolveHitReactionBone();
+        }
+        PhysicalHitReactionSolver::ApplyImpact(m_FlatCache->HitReaction, m_FlatCache->HitReactionCfg, hitDirectionLocal, impulseMagnitude);
+    }
+
+    bool Animator::IsHitReactionActive() const {
+        return m_FlatCache->HitReaction.Active;
+    }
+
+    glm::quat Animator::GetHitReactionBoneOffset() const {
+        return PhysicalHitReactionSolver::GetBoneRotationOffset(m_FlatCache->HitReaction);
+    }
+
+    void Animator::SetMotionMatchingEnabled(bool enabled) {
+        m_FlatCache->MotionMatchingEnabled = enabled;
+        if (!enabled) {
+            m_FlatCache->Matcher.Reset();
+        }
+    }
+
+    bool Animator::IsMotionMatchingEnabled() const {
+        return m_FlatCache->MotionMatchingEnabled;
+    }
+
+    void Animator::SetInertializationEnabled(bool enabled) {
+        if (m_FlatCache) {
+            m_FlatCache->InertializationEnabled = enabled;
+            if (!enabled) {
+                m_FlatCache->InertialActive = false;
+                m_FlatCache->InertialLastWeight = 0.0f;
+            }
+        }
+    }
+
+    bool Animator::IsInertializationEnabled() const {
+        return m_FlatCache && m_FlatCache->InertializationEnabled;
+    }
+
+    bool Animator::IsInertializing() const {
+        return m_FlatCache && m_FlatCache->InertialActive;
+    }
+
+    float Animator::GetInertializationWeight() const {
+        return m_FlatCache ? m_FlatCache->InertialLastWeight : 0.0f;
+    }
+
+    void Animator::RequestInertialization(Ref<AnimationClip> targetAnim, float blendDuration, bool loop) {
+        if (!targetAnim) return;
+        if (!m_CurrentAnimation || !m_Skeleton || !m_FlatCache) {
+            PlayAnimation(targetAnim, loop);
+            return;
+        }
+        if (m_CurrentAnimation == targetAnim) return;
+
+        const size_t n = m_FlatCache->FlatBones.size();
+        if (n == 0 || m_FlatCache->FlatGlobalTransforms.size() < n) {
+            PlayAnimation(targetAnim, loop);
+            return;
+        }
+
+        // 1. Capture exact current local pose (already includes any active mid-blend inertialization
+        //    offset, making rapid Attack -> Dodge -> Run interrupts 100% continuous!).
+        std::vector<glm::vec3> prevPos(n, glm::vec3(0.0f));
+        std::vector<glm::quat> prevRot(n, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+        for (size_t i = 0; i < n; ++i) {
+            const FlatBone& fb = m_FlatCache->FlatBones[i];
+            const glm::mat4 localM = (fb.ParentIndex == UINT16_MAX)
+                ? m_FlatCache->FlatGlobalTransforms[i]
+                : glm::inverse(m_FlatCache->FlatGlobalTransforms[fb.ParentIndex]) * m_FlatCache->FlatGlobalTransforms[i];
+            glm::vec3 sc, sk; glm::vec4 pp;
+            glm::decompose(localM, sc, prevRot[i], prevPos[i], sk, pp);
+        }
+
+        // 2. Preserve normalized locomotion phase if transitioning between looping locomotion clips
+        float startTime = 0.0f;
+        if (loop && m_IsLooping && m_CurrentAnimation->Duration > 0.001f && targetAnim->Duration > 0.001f) {
+            auto isLoco = [](const AnimationClip* c) -> bool {
+                std::string s = c->Name + " " + c->FilePath;
+                std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                return s.find("walk") != std::string::npos || s.find("run") != std::string::npos ||
+                       s.find("jog") != std::string::npos || s.find("sprint") != std::string::npos ||
+                       s.find("strafe") != std::string::npos;
+            };
+            if (isLoco(m_CurrentAnimation.get()) && isLoco(targetAnim.get())) {
+                float phase = std::fmod(m_CurrentTime, m_CurrentAnimation->Duration) / m_CurrentAnimation->Duration;
+                if (phase < 0.0f) phase += 1.0f;
+                startTime = phase * targetAnim->Duration;
+            }
+        }
+
+        // 3. Switch IMMEDIATELY to single active clip (zero dual-clip CrossFade!)
+        m_CurrentAnimation = targetAnim;
+        m_CurrentTime = startTime;
+        m_TargetAnimation = nullptr;
+        m_IsCrossFading = false;
+        m_IsBlendSpaceActive = false;
+        m_IsBlendSpace2DActive = false;
+        m_IsLooping = loop;
+        m_IsPlaying = true;
+        m_HasPrevSampled = false;
+        m_TriggeredNotifiesThisFrame.clear();
+
+        // 4. Evaluate fresh target pose and compute residual local-space offsets
+        CalculateBoneTransformFlat();
+
+        auto logQuatVec = [](const glm::quat& qIn) -> glm::vec3 {
+            glm::quat q = (qIn.w < 0.0f) ? -qIn : qIn;
+            const float vecLen = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z);
+            if (vecLen < 1e-5f) return glm::vec3(0.0f);
+            const float angle = 2.0f * std::atan2(vecLen, std::clamp(q.w, -1.0f, 1.0f));
+            return glm::vec3(q.x, q.y, q.z) * (angle / vecLen);
+        };
+
+        const bool hasVel = m_FlatCache->HasPrevLocalPose &&
+                            m_FlatCache->PrevLocalDt > 1e-4f &&
+                            m_FlatCache->PrevLocalPos.size() == n &&
+                            m_FlatCache->PrevLocalRot.size() == n;
+        const float invPrevDt = hasVel ? (1.0f / m_FlatCache->PrevLocalDt) : 0.0f;
+
+        m_FlatCache->InertialPosOffset.resize(n, glm::vec3(0.0f));
+        m_FlatCache->InertialPosVel.resize(n, glm::vec3(0.0f));
+        m_FlatCache->InertialRotVecOffset.resize(n, glm::vec3(0.0f));
+        m_FlatCache->InertialRotVecVel.resize(n, glm::vec3(0.0f));
+        m_FlatCache->InertialRotOffset.resize(n, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+        for (size_t i = 0; i < n; ++i) {
+            const FlatBone& fb = m_FlatCache->FlatBones[i];
+            const glm::mat4 localM = (fb.ParentIndex == UINT16_MAX)
+                ? m_FlatCache->FlatGlobalTransforms[i]
+                : glm::inverse(m_FlatCache->FlatGlobalTransforms[fb.ParentIndex]) * m_FlatCache->FlatGlobalTransforms[i];
+            glm::vec3 tPos, sc, sk; glm::quat tRot; glm::vec4 pp;
+            glm::decompose(localM, sc, tRot, tPos, sk, pp);
+
+            m_FlatCache->InertialPosOffset[i] = prevPos[i] - tPos;
+            glm::quat qDiff = prevRot[i] * glm::inverse(tRot);
+            if (qDiff.w < 0.0f) qDiff = -qDiff; // shortest arc
+            qDiff = glm::normalize(qDiff);
+            m_FlatCache->InertialRotOffset[i] = qDiff;
+            m_FlatCache->InertialRotVecOffset[i] = logQuatVec(qDiff);
+
+            if (hasVel) {
+                glm::vec3 linVel = (prevPos[i] - m_FlatCache->PrevLocalPos[i]) * invPrevDt;
+                const float linLen = glm::length(linVel);
+                if (linLen > 25.0f) linVel *= (25.0f / linLen); // clamp teleport spikes
+                m_FlatCache->InertialPosVel[i] = linVel;
+
+                glm::quat qStep = prevRot[i] * glm::inverse(m_FlatCache->PrevLocalRot[i]);
+                glm::vec3 angVel = logQuatVec(glm::normalize(qStep)) * invPrevDt;
+                const float angLen = glm::length(angVel);
+                if (angLen > 25.0f) angVel *= (25.0f / angLen);
+                m_FlatCache->InertialRotVecVel[i] = angVel;
+            } else {
+                m_FlatCache->InertialPosVel[i] = glm::vec3(0.0f);
+                m_FlatCache->InertialRotVecVel[i] = glm::vec3(0.0f);
+            }
+        }
+
+        m_FlatCache->InertialTimer = 0.0f;
+        m_FlatCache->InertialDuration = std::max(0.001f, blendDuration);
+        m_FlatCache->InertialLastWeight = 1.0f;
+        m_FlatCache->InertialActive = true;
+    }
+
+    void Animator::ClearMotionDatabase() {
+        m_FlatCache->MotionDB.Clear();
+        m_FlatCache->MotionClipPaths.clear();
+        m_FlatCache->Matcher.Reset();
+    }
+
+    void Animator::AddMotionPose(const std::string& clipPath, float timestamp, const glm::vec2& localVelocityXZ, const glm::vec2& localFacingXZ) {
+        uint32_t clipIdx = static_cast<uint32_t>(m_FlatCache->MotionClipPaths.size());
+        for (size_t i = 0; i < m_FlatCache->MotionClipPaths.size(); ++i) {
+            if (m_FlatCache->MotionClipPaths[i] == clipPath) {
+                clipIdx = static_cast<uint32_t>(i);
+                break;
+            }
+        }
+        if (clipIdx == m_FlatCache->MotionClipPaths.size()) {
+            m_FlatCache->MotionClipPaths.push_back(clipPath);
+        }
+        m_FlatCache->MotionDB.AddPose(
+            MotionMatchingDatabase::MakeLocomotionFeature(clipIdx, timestamp, localVelocityXZ, localFacingXZ)
+        );
+    }
+
+    bool Animator::UpdateMotionMatching(const glm::vec2& desiredVelocityXZ, const glm::vec2& desiredFacingXZ, float deltaTime, float blendDuration) {
+        if (!m_FlatCache->MotionMatchingEnabled || m_FlatCache->MotionDB.GetPoseCount() == 0) {
+            return false;
+        }
+        constexpr float kSampleTimes[kMotionTrajectorySamples] = { 0.2f, 0.4f, 0.6f };
+        const glm::vec2 normDir = glm::length(desiredFacingXZ) > 1e-4f
+            ? glm::normalize(desiredFacingXZ)
+            : glm::vec2(0.0f, 1.0f);
+
+        MotionMatchingQuery q{};
+        for (size_t i = 0; i < kMotionTrajectorySamples; ++i) {
+            q.FuturePos[i] = desiredVelocityXZ * kSampleTimes[i];
+            q.FutureDir[i] = normDir;
+        }
+        q.HipVel = glm::vec3(desiredVelocityXZ.x, 0.0f, desiredVelocityXZ.y);
+
+        const MotionMatchResult match = m_FlatCache->Matcher.Update(m_FlatCache->MotionDB, q, deltaTime);
+        if (match.Valid && match.ChangedClip && match.ClipIndex < m_FlatCache->MotionClipPaths.size()) {
+            const std::string& clipPath = m_FlatCache->MotionClipPaths[match.ClipIndex];
+            if (auto clip = AnimationClip::LoadFromFile(clipPath, m_Skeleton)) {
+                CrossFade(clip, blendDuration, true);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void Animator::RefreshAimFlags() {
+        const size_t n = m_FlatCache->FlatBones.size();
+        for (size_t i = 0; i < n; ++i) {
+            const std::string& name = m_FlatCache->FlatBoneNames[i];
+            uint8_t flags = 0;
+            if (name == m_AimSpineBone || name.find("Spine") != std::string::npos || name.find("spine") != std::string::npos) {
+                flags |= 0x1;
+            } else if (name == m_AimHeadBone || name.find("Head") != std::string::npos || name.find("head") != std::string::npos) {
+                flags |= 0x2;
+            }
+            m_FlatCache->FlatBones[i].AimFlags = flags;
+        }
+        m_FlatCache->AimFlagsDirty = false;
+    }
+
+    const BoneChannel* const* Animator::GetFlatClipChannels(const AnimationClip* clip, size_t /*cacheSlot*/) {
+        if (!clip) return nullptr;
+        FlatCache::FlatClipBinding& binding = m_FlatCache->ClipBindingsByClip[clip];
+        const size_t boneCount = m_FlatCache->FlatBones.size();
+        if (binding.Clip != clip || binding.ChannelCount != clip->Channels.size() || binding.Channels.size() != boneCount) {
+            binding.Clip = clip;
+            binding.ChannelCount = clip->Channels.size();
+            binding.Channels.resize(boneCount, nullptr);
+            size_t exactHits = 0;
+            size_t retargetedHits = 0;
+            std::unordered_map<std::string, const BoneChannel*> normalizedChannels;
+            bool builtNormalizedMap = false;
+
+            for (size_t i = 0; i < boneCount; ++i) {
+                const std::string& boneName = m_FlatCache->FlatBoneNames[i];
+                const BoneChannel* ch = clip->FindChannel(boneName);
+                if (ch) {
+                    ++exactHits;
+                    binding.Channels[i] = ch;
+                    continue;
+                }
+                if (!builtNormalizedMap) {
+                    normalizedChannels.reserve(clip->Channels.size());
+                    for (const auto& [chName, chData] : clip->Channels) {
+                        normalizedChannels.emplace(NormalizeBoneNameForRetarget(chName), &chData);
+                    }
+                    builtNormalizedMap = true;
+                }
+                const std::string normBone = NormalizeBoneNameForRetarget(boneName);
+                if (auto it = normalizedChannels.find(normBone); it != normalizedChannels.end()) {
+                    binding.Channels[i] = it->second;
+                    ++retargetedHits;
+                } else {
+                    binding.Channels[i] = nullptr;
+                }
+            }
+            if (retargetedHits > 0) {
+                ENG_CORE_INFO("[SkeletalAnim] Auto-retargeted {} bone(s) (exact={}) for clip '{}' via namespace prefix normalization.",
+                    retargetedHits, exactHits, clip->Name.empty() ? clip->FilePath : clip->Name);
+            }
+        }
+        return binding.Channels.data();
+    }
+
+    void Animator::SyncBoneGlobalTransformsMap() const {
+        const size_t n = m_FlatCache->FlatBoneNames.size();
+        if (n == m_FlatCache->FlatGlobalTransforms.size()) {
+            for (size_t i = 0; i < n; ++i) {
+                m_BoneGlobalTransforms[m_FlatCache->FlatBoneNames[i]] = m_FlatCache->FlatGlobalTransforms[i];
+            }
+        }
+        m_FlatCache->BoneMapDirty = false;
+    }
+
+    void Animator::CalculateBoneTransformFlat() {
+        EnsureFlatHierarchy();
+        const size_t boneCount = m_FlatCache->FlatBones.size();
+        if (boneCount == 0) return;
+
+        const bool hasAim = (std::abs(m_AimPitch) > 0.001f || std::abs(m_AimYaw) > 0.001f);
+        glm::mat4 aimRot(1.0f);
+        if (hasAim) {
+            if (m_FlatCache->AimFlagsDirty) RefreshAimFlags();
+            aimRot = glm::rotate(glm::mat4(1.0f), m_AimPitch * 0.5f, glm::vec3(1.0f, 0.0f, 0.0f));
+            aimRot = glm::rotate(aimRot, m_AimYaw * 0.5f, glm::vec3(0.0f, 1.0f, 0.0f));
+        }
+
+        const BoneChannel* const* channels = GetFlatClipChannels(m_CurrentAnimation.get(), 0);
+        const glm::mat4& globalInv = m_Skeleton->GlobalInverseTransform;
+
+        for (size_t i = 0; i < boneCount; ++i) {
+            const FlatBone& fb = m_FlatCache->FlatBones[i];
+            glm::mat4 nodeTransform = (channels && channels[i])
+                ? channels[i]->Interpolate(m_CurrentTime)
+                : fb.LocalTransform;
+
+            if (hasAim && fb.AimFlags != 0) {
+                nodeTransform = nodeTransform * aimRot;
+            }
+
+            const glm::mat4 globalTransform = (fb.ParentIndex == UINT16_MAX)
+                ? nodeTransform
+                : (m_FlatCache->FlatGlobalTransforms[fb.ParentIndex] * nodeTransform);
+            m_FlatCache->FlatGlobalTransforms[i] = globalTransform;
+
+            if (fb.BoneID >= 0) {
+                m_FinalBoneMatrices[fb.BoneID] = globalInv * globalTransform * fb.OffsetMatrix;
+            }
+        }
+        m_FlatCache->BoneMapDirty = true;
+    }
+
+    void Animator::CalculateBlendedBoneTransformFlat(
+        const AnimationClip* animA, float timeA,
+        const AnimationClip* animB, float timeB,
+        float blendWeight
+    ) {
+        EnsureFlatHierarchy();
+        const size_t boneCount = m_FlatCache->FlatBones.size();
+        if (boneCount == 0) return;
+
+        const bool hasAim = (std::abs(m_AimPitch) > 0.001f || std::abs(m_AimYaw) > 0.001f);
+        glm::mat4 aimRot(1.0f);
+        if (hasAim) {
+            if (m_FlatCache->AimFlagsDirty) RefreshAimFlags();
+            aimRot = glm::rotate(glm::mat4(1.0f), m_AimPitch * 0.5f, glm::vec3(1.0f, 0.0f, 0.0f));
+            aimRot = glm::rotate(aimRot, m_AimYaw * 0.5f, glm::vec3(0.0f, 1.0f, 0.0f));
+        }
+
+        const BoneChannel* const* channelsA = GetFlatClipChannels(animA, 0);
+        const BoneChannel* const* channelsB = GetFlatClipChannels(animB, 1);
+        const glm::mat4& globalInv = m_Skeleton->GlobalInverseTransform;
+
+        for (size_t i = 0; i < boneCount; ++i) {
+            const FlatBone& fb = m_FlatCache->FlatBones[i];
+            const BoneChannel* chA = channelsA ? channelsA[i] : nullptr;
+            const BoneChannel* chB = channelsB ? channelsB[i] : nullptr;
+
+            glm::mat4 nodeTransform = fb.LocalTransform;
+            if (chA && chB) {
+                const glm::vec3 blendedPos = glm::mix(chA->InterpolatePosition(timeA), chB->InterpolatePosition(timeB), blendWeight);
+                const glm::quat blendedRot = glm::normalize(glm::slerp(chA->InterpolateRotation(timeA), chB->InterpolateRotation(timeB), blendWeight));
+                const glm::vec3 blendedScale = glm::mix(chA->InterpolateScale(timeA), chB->InterpolateScale(timeB), blendWeight);
+                nodeTransform = glm::translate(glm::mat4(1.0f), blendedPos) * glm::mat4_cast(blendedRot) * glm::scale(glm::mat4(1.0f), blendedScale);
+            } else if (chA) {
+                nodeTransform = chA->Interpolate(timeA);
+            } else if (chB) {
+                nodeTransform = chB->Interpolate(timeB);
+            }
+
+            if (hasAim && fb.AimFlags != 0) {
+                nodeTransform = nodeTransform * aimRot;
+            }
+
+            const glm::mat4 globalTransform = (fb.ParentIndex == UINT16_MAX)
+                ? nodeTransform
+                : (m_FlatCache->FlatGlobalTransforms[fb.ParentIndex] * nodeTransform);
+            m_FlatCache->FlatGlobalTransforms[i] = globalTransform;
+
+            if (fb.BoneID >= 0) {
+                m_FinalBoneMatrices[fb.BoneID] = globalInv * globalTransform * fb.OffsetMatrix;
+            }
+        }
+        m_FlatCache->BoneMapDirty = true;
+    }
+
+    void Animator::CalculateMultiBlendedBoneTransformFlat(
+        const std::vector<const AnimationClip*>& clips,
+        const std::vector<float>& times,
+        const std::vector<float>& weights
+    ) {
+        EnsureFlatHierarchy();
+        const size_t boneCount = m_FlatCache->FlatBones.size();
+        if (boneCount == 0) return;
+
+        const bool hasAim = (std::abs(m_AimPitch) > 0.001f || std::abs(m_AimYaw) > 0.001f);
+        glm::mat4 aimRot(1.0f);
+        if (hasAim) {
+            if (m_FlatCache->AimFlagsDirty) RefreshAimFlags();
+            aimRot = glm::rotate(glm::mat4(1.0f), m_AimPitch * 0.5f, glm::vec3(1.0f, 0.0f, 0.0f));
+            aimRot = glm::rotate(aimRot, m_AimYaw * 0.5f, glm::vec3(0.0f, 1.0f, 0.0f));
+        }
+
+        const size_t clipCount = clips.size();
+        std::vector<const BoneChannel* const*> clipChannelTables(clipCount, nullptr);
+        for (size_t c = 0; c < clipCount; ++c) {
+            clipChannelTables[c] = GetFlatClipChannels(clips[c], c);
+        }
+
+        const glm::mat4& globalInv = m_Skeleton->GlobalInverseTransform;
+
+        for (size_t i = 0; i < boneCount; ++i) {
+            const FlatBone& fb = m_FlatCache->FlatBones[i];
+            glm::mat4 nodeTransform = fb.LocalTransform;
+
+            glm::vec3 blendedPos(0.0f);
+            glm::vec3 blendedScale(0.0f);
+            glm::quat blendedRot(0.0f, 0.0f, 0.0f, 0.0f);
+            float totalWeight = 0.0f;
+            glm::quat referenceRot(1.0f, 0.0f, 0.0f, 0.0f);
+            bool hasReference = false;
+
+            for (size_t c = 0; c < clipCount; ++c) {
+                const float w = weights[c];
+                if (w <= 0.0001f) continue;
+
+                const BoneChannel* const* table = clipChannelTables[c];
+                const BoneChannel* channel = table ? table[i] : nullptr;
+
+                glm::vec3 pos(0.0f);
+                glm::quat rot(1.0f, 0.0f, 0.0f, 0.0f);
+                glm::vec3 scale(1.0f);
+                if (channel) {
+                    pos = channel->InterpolatePosition(times[c]);
+                    rot = channel->InterpolateRotation(times[c]);
+                    scale = channel->InterpolateScale(times[c]);
+                } else {
+                    pos = glm::vec3(fb.LocalTransform[3]);
+                    rot = glm::quat_cast(fb.LocalTransform);
+                    scale = glm::vec3(glm::length(fb.LocalTransform[0]), glm::length(fb.LocalTransform[1]), glm::length(fb.LocalTransform[2]));
+                }
+
+                blendedPos += pos * w;
+                blendedScale += scale * w;
+
+                if (!hasReference) {
+                    referenceRot = rot;
+                    hasReference = true;
+                } else if (glm::dot(referenceRot, rot) < 0.0f) {
+                    rot = -rot;
+                }
+
+                blendedRot.w += rot.w * w;
+                blendedRot.x += rot.x * w;
+                blendedRot.y += rot.y * w;
+                blendedRot.z += rot.z * w;
+                totalWeight += w;
+            }
+
+            if (totalWeight > 0.0001f) {
+                blendedRot = (glm::dot(blendedRot, blendedRot) > 0.0001f)
+                    ? glm::normalize(blendedRot)
+                    : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+                nodeTransform = glm::translate(glm::mat4(1.0f), blendedPos) * glm::mat4_cast(blendedRot) * glm::scale(glm::mat4(1.0f), blendedScale);
+            }
+
+            if (hasAim && fb.AimFlags != 0) {
+                nodeTransform = nodeTransform * aimRot;
+            }
+
+            const glm::mat4 globalTransform = (fb.ParentIndex == UINT16_MAX)
+                ? nodeTransform
+                : (m_FlatCache->FlatGlobalTransforms[fb.ParentIndex] * nodeTransform);
+            m_FlatCache->FlatGlobalTransforms[i] = globalTransform;
+
+            if (fb.BoneID >= 0) {
+                m_FinalBoneMatrices[fb.BoneID] = globalInv * globalTransform * fb.OffsetMatrix;
+            }
+        }
+        m_FlatCache->BoneMapDirty = true;
+    }
+
     void Animator::CalculateBoneTransform(const SkeletonNode& node, const glm::mat4& parentTransform) {
-        std::string nodeName = node.Name;
+        const std::string& nodeName = node.Name;
         glm::mat4 nodeTransform = node.Transformation;
 
         if (m_CurrentAnimation) {
@@ -1553,7 +2876,7 @@ namespace Engivix {
         const AnimationClip* animB, float timeB,
         float blendWeight
     ) {
-        std::string nodeName = node.Name;
+        const std::string& nodeName = node.Name;
         glm::mat4 nodeTransform = node.Transformation;
 
         const BoneChannel* channelA = animA ? animA->FindChannel(nodeName) : nullptr;
@@ -1615,7 +2938,7 @@ namespace Engivix {
         const std::vector<float>& times,
         const std::vector<float>& weights
     ) {
-        std::string nodeName = node.Name;
+        const std::string& nodeName = node.Name;
         glm::mat4 nodeTransform = node.Transformation;
 
         glm::vec3 blendedPos(0.0f);
@@ -1731,6 +3054,7 @@ namespace Engivix {
 
     void Animator::ApplyBoneOffset(const std::string& boneName, const glm::vec3& offsetModelSpace, bool propagateToDescendants) {
         if (!m_Skeleton) return;
+        if (m_FlatCache->BoneMapDirty) SyncBoneGlobalTransformsMap();
         auto it = m_BoneGlobalTransforms.find(boneName);
         if (it == m_BoneGlobalTransforms.end()) return;
 
@@ -1746,6 +3070,7 @@ namespace Engivix {
 
     void Animator::ApplyBoneRotation(const std::string& boneName, const glm::quat& rotDeltaModelSpace, bool propagateToDescendants) {
         if (!m_Skeleton) return;
+        if (m_FlatCache->BoneMapDirty) SyncBoneGlobalTransformsMap();
         auto it = m_BoneGlobalTransforms.find(boneName);
         if (it == m_BoneGlobalTransforms.end()) return;
 
@@ -1773,6 +3098,7 @@ namespace Engivix {
         float weight
     ) {
         if (!m_Skeleton || weight <= 0.0001f) return false;
+        if (m_FlatCache->BoneMapDirty) SyncBoneGlobalTransformsMap();
 
         auto itRoot = m_BoneGlobalTransforms.find(rootBoneName);
         auto itMid = m_BoneGlobalTransforms.find(midBoneName);
@@ -1832,7 +3158,12 @@ namespace Engivix {
 
     void Animator::RecalculateFinalMatrices() {
         if (!m_Skeleton) return;
+        if (m_FlatCache->BoneMapDirty) SyncBoneGlobalTransformsMap();
         for (const auto& [name, transform] : m_BoneGlobalTransforms) {
+            auto idxIt = m_FlatCache->BoneNameToFlatIndex.find(name);
+            if (idxIt != m_FlatCache->BoneNameToFlatIndex.end() && idxIt->second < m_FlatCache->FlatGlobalTransforms.size()) {
+                m_FlatCache->FlatGlobalTransforms[idxIt->second] = transform;
+            }
             const BoneInfo* boneInfo = m_Skeleton->GetBoneInfo(name);
             if (boneInfo && boneInfo->ID >= 0 && boneInfo->ID < MAX_BONES_SUPPORTED) {
                 m_FinalBoneMatrices[boneInfo->ID] = m_Skeleton->GlobalInverseTransform * transform * boneInfo->OffsetMatrix;

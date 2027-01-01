@@ -1,5 +1,6 @@
 #include "Engivix/GAS/AttributeAggregator.h"
 #include "Engivix/GAS/GAS.h"
+#include <cmath>
 
 namespace Engivix {
 
@@ -8,11 +9,13 @@ namespace Engivix {
         const std::vector<AttributeModifier>& modifiers,
         float dynamicMaxValue
     ) const {
-        const float base = EvaluateBase(level);
+        const float rawBase = EvaluateBase(level);
+        const float base = std::isfinite(rawBase) ? rawBase : 0.0f;
         float flatSum = 0.0f;
         float percentMult = 1.0f;
 
         for (const auto& mod : modifiers) {
+            if (!std::isfinite(mod.Value)) continue;
             if (mod.Type == AttributeModifier::ModifierType::FlatAdd) {
                 flatSum += mod.Value;
             } else if (mod.Type == AttributeModifier::ModifierType::PercentMultiply) {

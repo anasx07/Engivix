@@ -8,15 +8,28 @@
 #include <vector>
 #include <algorithm>
 #include <cstring>
+#include <string_view>
 
 namespace Engivix {
 
     namespace {
-        uint64_t HashStringFNV1a(const std::string& str) {
-            uint64_t hash = 14695981039346656037ULL;
-            for (char c : str) {
+        constexpr uint32_t kShaderCacheMagic   = 0x45585343U; // "EXSC"
+        constexpr uint32_t kShaderCacheVersion = 1U;
+
+        struct ShaderCacheHeader {
+            uint32_t Magic        = kShaderCacheMagic;
+            uint32_t Version      = kShaderCacheVersion;
+            uint32_t BinaryFormat = 0;
+            int32_t  BinaryLength = 0;
+        };
+
+        constexpr uint64_t kFNV1aOffsetBasis = 14695981039346656037ULL;
+        constexpr uint64_t kFNV1aPrime       = 1099511628211ULL;
+
+        constexpr uint64_t HashAppendFNV1a(uint64_t hash, std::string_view sv) noexcept {
+            for (char c : sv) {
                 hash ^= static_cast<uint64_t>(static_cast<unsigned char>(c));
-                hash *= 1099511628211ULL;
+                hash *= kFNV1aPrime;
             }
             return hash;
         }
@@ -33,9 +46,14 @@ namespace Engivix {
     }
 
     uint64_t ShaderCache::ComputeDriverHash(const std::string& vertexSource, const std::string& fragmentSource) {
-        std::string driverInfo = GetDriverInfo();
-        std::string combined = vertexSource + "\n" + fragmentSource + "\n" + driverInfo;
-        return HashStringFNV1a(combined);
+        const std::string driverInfo = GetDriverInfo();
+        uint64_t hash = kFNV1aOffsetBasis;
+        hash = HashAppendFNV1a(hash, vertexSource);
+        hash = HashAppendFNV1a(hash, "\n");
+        hash = HashAppendFNV1a(hash, fragmentSource);
+        hash = HashAppendFNV1a(hash, "\n");
+        hash = HashAppendFNV1a(hash, driverInfo);
+        return hash;
     }
 
     std::string ShaderCache::GetVfsCachePath(const std::string& shaderVirtualPath, uint64_t sourceHash) {
@@ -92,35 +110,38 @@ namespace Engivix {
             if (!physicalPath.empty() && std::filesystem::exists(physicalPath)) {
                 std::ifstream in(physicalPath, std::ios::binary | std::ios::ate);
                 if (in.is_open()) {
-                    std::streamsize size = in.tellg();
-                    if (size > 8 && size < 100 * 1024 * 1024) {
+                    const std::streamsize size = in.tellg();
+                    if (size > static_cast<std::streamsize>(sizeof(ShaderCacheHeader)) && size < 100 * 1024 * 1024) {
                         data.resize(static_cast<size_t>(size));
                         in.seekg(0, std::ios::beg);
-                        in.read(reinterpret_cast<char*>(data.data()), size);
+                        if (!in.read(reinterpret_cast<char*>(data.data()), size)) {
+                            data.clear();
+                        }
                     }
                 }
             }
         }
 
-        if (data.size() < sizeof(uint32_t) + sizeof(int32_t)) {
+        if (data.size() < sizeof(ShaderCacheHeader)) {
             return false;
         }
 
-        uint32_t binaryFormat = 0;
-        int32_t binaryLength = 0;
-        std::memcpy(&binaryFormat, data.data(), sizeof(binaryFormat));
-        std::memcpy(&binaryLength, data.data() + sizeof(binaryFormat), sizeof(binaryLength));
+        ShaderCacheHeader header{};
+        std::memcpy(&header, data.data(), sizeof(ShaderCacheHeader));
 
-        if (binaryLength <= 0 || static_cast<size_t>(binaryLength) + 8 > data.size()) {
-            ENG_CORE_WARN("ShaderCache: Corrupted binary cache data for {0}", shaderVirtualPath);
+        if (header.Magic != kShaderCacheMagic ||
+            header.Version != kShaderCacheVersion ||
+            header.BinaryLength <= 0 ||
+            static_cast<size_t>(header.BinaryLength) + sizeof(ShaderCacheHeader) > data.size()) {
+            ENG_CORE_WARN("ShaderCache: Corrupted or incompatible binary cache data for {0}", shaderVirtualPath);
             return false;
         }
 
         unsigned int newRendererID = GraphicsAPI::CreateProgram();
         if (newRendererID == 0) return false;
 
-        const void* binaryPtr = data.data() + sizeof(binaryFormat) + sizeof(binaryLength);
-        GraphicsAPI::ProgramBinary(newRendererID, binaryFormat, binaryPtr, binaryLength);
+        const void* binaryPtr = data.data() + sizeof(ShaderCacheHeader);
+        GraphicsAPI::ProgramBinary(newRendererID, header.BinaryFormat, binaryPtr, header.BinaryLength);
 
         int isLinked = 0;
         GraphicsAPI::GetProgramiv(newRendererID, GL_LINK_STATUS, &isLinked);
@@ -155,13 +176,15 @@ namespace Engivix {
             std::filesystem::create_directories(cachePath.parent_path());
             std::ofstream out(cachePath, std::ios::binary);
             if (out.is_open()) {
-                uint32_t format = binaryFormat;
-                int32_t length = binaryLength;
-                out.write(reinterpret_cast<const char*>(&format), sizeof(format));
-                out.write(reinterpret_cast<const char*>(&length), sizeof(length));
+                ShaderCacheHeader header{};
+                header.BinaryFormat = binaryFormat;
+                header.BinaryLength = binaryLength;
+                out.write(reinterpret_cast<const char*>(&header), sizeof(header));
                 out.write(binaryData.data(), binaryLength);
-                ENG_CORE_INFO("ShaderCache: Saved shader bytecode to {0} (Hash: {1})", cachePath.string(), sourceHash);
-                return true;
+                if (out.good()) {
+                    ENG_CORE_INFO("ShaderCache: Saved shader bytecode to {0} (Hash: {1})", cachePath.string(), sourceHash);
+                    return true;
+                }
             }
         } catch (const std::exception& e) {
             ENG_CORE_WARN("ShaderCache: Failed to save shader cache for {0}: {1}", shaderVirtualPath, e.what());

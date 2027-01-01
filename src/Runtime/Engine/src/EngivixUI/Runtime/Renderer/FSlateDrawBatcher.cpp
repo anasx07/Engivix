@@ -1,5 +1,6 @@
 #include "FSlateDrawBatcher.h"
 #include <algorithm>
+#include <cmath>
 
 namespace Engivix::UI {
 
@@ -21,17 +22,23 @@ void FSlateDrawBatcher::BuildBatches(const FSlateWindowElementList& elementList)
     // 2. ClipRect (Groups elements sharing identical clipping state)
     // 3. Texture (Maximizes texture atlas batching)
     // 4. ElementType (Groups identical shader passes)
+    auto safeFloatCmp = [](float a, float b) -> int {
+        const float sa = std::isfinite(a) ? a : 0.0f;
+        const float sb = std::isfinite(b) ? b : 0.0f;
+        return (sa < sb) ? -1 : ((sa > sb) ? 1 : 0);
+    };
+
     std::stable_sort(sortedElements.begin(), sortedElements.end(),
-        [](const FSlateDrawElement& a, const FSlateDrawElement& b) {
+        [&](const FSlateDrawElement& a, const FSlateDrawElement& b) {
             if (a.LayerId != b.LayerId) return a.LayerId < b.LayerId;
-            if (a.ClipRect.x != b.ClipRect.x) return a.ClipRect.x < b.ClipRect.x;
-            if (a.ClipRect.y != b.ClipRect.y) return a.ClipRect.y < b.ClipRect.y;
-            if (a.ClipRect.z != b.ClipRect.z) return a.ClipRect.z < b.ClipRect.z;
-            if (a.ClipRect.w != b.ClipRect.w) return a.ClipRect.w < b.ClipRect.w;
-            if (a.ClipCornerRadii.x != b.ClipCornerRadii.x) return a.ClipCornerRadii.x < b.ClipCornerRadii.x;
-            if (a.ClipCornerRadii.y != b.ClipCornerRadii.y) return a.ClipCornerRadii.y < b.ClipCornerRadii.y;
-            if (a.ClipCornerRadii.z != b.ClipCornerRadii.z) return a.ClipCornerRadii.z < b.ClipCornerRadii.z;
-            if (a.ClipCornerRadii.w != b.ClipCornerRadii.w) return a.ClipCornerRadii.w < b.ClipCornerRadii.w;
+            if (int c = safeFloatCmp(a.ClipRect.x, b.ClipRect.x); c != 0) return c < 0;
+            if (int c = safeFloatCmp(a.ClipRect.y, b.ClipRect.y); c != 0) return c < 0;
+            if (int c = safeFloatCmp(a.ClipRect.z, b.ClipRect.z); c != 0) return c < 0;
+            if (int c = safeFloatCmp(a.ClipRect.w, b.ClipRect.w); c != 0) return c < 0;
+            if (int c = safeFloatCmp(a.ClipCornerRadii.x, b.ClipCornerRadii.x); c != 0) return c < 0;
+            if (int c = safeFloatCmp(a.ClipCornerRadii.y, b.ClipCornerRadii.y); c != 0) return c < 0;
+            if (int c = safeFloatCmp(a.ClipCornerRadii.z, b.ClipCornerRadii.z); c != 0) return c < 0;
+            if (int c = safeFloatCmp(a.ClipCornerRadii.w, b.ClipCornerRadii.w); c != 0) return c < 0;
             if (a.Texture != b.Texture) return a.Texture < b.Texture;
             return static_cast<uint8_t>(a.Type) < static_cast<uint8_t>(b.Type);
         });

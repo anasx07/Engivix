@@ -112,10 +112,17 @@ namespace Engivix {
     }
 
     void PostProcess::Shutdown() {
-        if (m_QuadVAO) GraphicsAPI::DeleteVertexArrays(1, &m_QuadVAO);
-        if (m_QuadVBO) GraphicsAPI::DeleteBuffers(1, &m_QuadVBO);
-        if (m_NoiseTexture) GraphicsAPI::DeleteTextures(1, &m_NoiseTexture);
-        if (m_BlackTexture) GraphicsAPI::DeleteTextures(1, &m_BlackTexture);
+        if (GraphicsAPI::GetImpl()) {
+            if (m_QuadVAO) { GraphicsAPI::DeleteVertexArrays(1, &m_QuadVAO); m_QuadVAO = 0; }
+            if (m_QuadVBO) { GraphicsAPI::DeleteBuffers(1, &m_QuadVBO); m_QuadVBO = 0; }
+            if (m_NoiseTexture) { GraphicsAPI::DeleteTextures(1, &m_NoiseTexture); m_NoiseTexture = 0; }
+            if (m_BlackTexture) { GraphicsAPI::DeleteTextures(1, &m_BlackTexture); m_BlackTexture = 0; }
+        } else {
+            m_QuadVAO = 0;
+            m_QuadVBO = 0;
+            m_NoiseTexture = 0;
+            m_BlackTexture = 0;
+        }
         for (auto& mip : m_BloomPyramid) {
             mip.FBO.reset();
             mip.Width = 0;

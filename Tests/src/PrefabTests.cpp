@@ -6,6 +6,7 @@
 #include "Engivix/Scene/PrefabSerializer.h"
 #include "Engivix/Scene/SceneSerializer.h"
 #include "Engivix/Core/Archive.h"
+#include "Engivix/Core/DerivedDataCache.h"
 #include <filesystem>
 #include <fstream>
 
@@ -221,6 +222,97 @@ namespace Engivix {
         spawnedRoot.GetComponent<PrefabComponent>().IsSynchronized = false;
         cleanScene->RebuildPrefabInstances();
         EXPECT_EQ(spawnedRoot.GetComponent<PrefabComponent>().InstanceChildren.size(), 1u);
+    }
+
+    TEST_F(PrefabSystemTest, PrefabVariant_InheritsBaseAndMergesSparseOverrides) {
+        const std::string variantPath = "test_heavy_crate_variant.exprefab";
+
+        // 1. Create base prefab with Mass=15.0, LinearDamping=0.05
+        Entity baseCrate = m_Scene->CreateEntity("BP_BaseCrate");
+        auto& rb = baseCrate.AddComponent<RigidbodyComponent>();
+        rb.Type = RigidbodyComponent::BodyType::Dynamic;
+        rb.Mass = 15.0f;
+        rb.LinearDamping = 0.05f;
+        ASSERT_TRUE(PrefabManager::CreatePrefabFromEntity(baseCrate, m_TestPrefabPath));
+
+        // 2. Create Variant overriding ONLY Mass=45.0
+        nlohmann::json variantOverrides;
+        variantOverrides["RigidbodyComponent"]["Mass"] = 45.0f;
+        ASSERT_TRUE(PrefabManager::CreatePrefabVariant(m_TestPrefabPath, variantPath, variantOverrides));
+
+        Entity variantInst = PrefabManager::InstantiatePrefab(m_Scene.get(), variantPath, glm::vec3(4.0f, 0.0f, 0.0f));
+        ASSERT_TRUE(variantInst);
+        ASSERT_TRUE(variantInst.HasComponent<RigidbodyComponent>());
+        EXPECT_FLOAT_EQ(variantInst.GetComponent<RigidbodyComponent>().Mass, 45.0f);
+        EXPECT_FLOAT_EQ(variantInst.GetComponent<RigidbodyComponent>().LinearDamping, 0.05f);
+
+        // 3. Update base prefab LinearDamping=0.40 -> propagates into Variant while keeping Variant Mass=45.0!
+        baseCrate.GetComponent<RigidbodyComponent>().LinearDamping = 0.40f;
+        PrefabSerializer::Serialize(baseCrate, m_TestPrefabPath);
+        EXPECT_GE(PrefabManager::PropagatePrefabChanges(m_Scene.get(), m_TestPrefabPath), 1u);
+
+        EXPECT_FLOAT_EQ(variantInst.GetComponent<RigidbodyComponent>().Mass, 45.0f);
+        EXPECT_FLOAT_EQ(variantInst.GetComponent<RigidbodyComponent>().LinearDamping, 0.40f);
+
+        std::error_code ec;
+        std::filesystem::remove(variantPath, ec);
+    }
+
+    TEST_F(PrefabSystemTest, PrefabInstance_PropertyOverridesSurviveBaseSyncAndRevert) {
+        Entity baseCrate = m_Scene->CreateEntity("BP_OverrideCrate");
+        auto& rb = baseCrate.AddComponent<RigidbodyComponent>();
+        rb.Type = RigidbodyComponent::BodyType::Dynamic;
+        rb.Mass = 10.0f;
+        rb.LinearDamping = 0.10f;
+        ASSERT_TRUE(PrefabManager::CreatePrefabFromEntity(baseCrate, m_TestPrefabPath));
+
+        Entity inst = PrefabManager::InstantiatePrefab(m_Scene.get(), m_TestPrefabPath, glm::vec3(2.0f, 1.0f, 0.0f));
+        ASSERT_TRUE(inst);
+        ASSERT_TRUE(PrefabManager::SetPropertyOverride(inst, "RigidbodyComponent", "Mass", 99.0f));
+
+        // Modify base prefab -> instance keeps Mass=99.0 override, picks up LinearDamping=0.55
+        baseCrate.GetComponent<RigidbodyComponent>().LinearDamping = 0.55f;
+        PrefabSerializer::Serialize(baseCrate, m_TestPrefabPath);
+        ASSERT_TRUE(PrefabManager::SyncPrefabInstance(inst));
+
+        EXPECT_FLOAT_EQ(inst.GetComponent<RigidbodyComponent>().Mass, 99.0f);
+        EXPECT_FLOAT_EQ(inst.GetComponent<RigidbodyComponent>().LinearDamping, 0.55f);
+
+        // Revert clears overrides and restores base Mass=10.0
+        ASSERT_TRUE(PrefabManager::RevertToPrefab(inst));
+        EXPECT_FLOAT_EQ(inst.GetComponent<RigidbodyComponent>().Mass, 10.0f);
+        EXPECT_FLOAT_EQ(inst.GetComponent<RigidbodyComponent>().LinearDamping, 0.55f);
+    }
+
+    TEST(DerivedDataCacheTests, ContentAddressedStoreLoadAndInvalidate) {
+        const std::string testDir = "test_engivix_ddc_temp";
+        DerivedDataCache::SetCacheDirectory(testDir);
+        DerivedDataCache::ResetStats();
+        DerivedDataCache::ClearBucket("shaders");
+
+        const std::string payloadA = "cooked_shader_blob_v1";
+        const uint64_t hashA = DerivedDataCache::ComputeStringHash(payloadA);
+        EXPECT_NE(hashA, 0u);
+        EXPECT_FALSE(DerivedDataCache::Contains("shaders", hashA));
+
+        std::vector<uint8_t> loaded;
+        EXPECT_FALSE(DerivedDataCache::TryLoad("shaders", hashA, loaded));
+        EXPECT_EQ(DerivedDataCache::GetStats().Misses, 1u);
+
+        EXPECT_TRUE(DerivedDataCache::Store("shaders", hashA, payloadA.data(), payloadA.size()));
+        EXPECT_TRUE(DerivedDataCache::Contains("shaders", hashA));
+        EXPECT_TRUE(DerivedDataCache::TryLoad("shaders", hashA, loaded));
+        EXPECT_EQ(DerivedDataCache::GetStats().Hits, 1u);
+        EXPECT_EQ(std::string(loaded.begin(), loaded.end()), payloadA);
+
+        // Different content -> different hash -> cache miss
+        const uint64_t hashB = DerivedDataCache::ComputeStringHash("cooked_shader_blob_v2");
+        EXPECT_NE(hashA, hashB);
+        EXPECT_FALSE(DerivedDataCache::Contains("shaders", hashB));
+
+        DerivedDataCache::ClearBucket("shaders");
+        std::error_code ec;
+        std::filesystem::remove_all(testDir, ec);
     }
 
 }

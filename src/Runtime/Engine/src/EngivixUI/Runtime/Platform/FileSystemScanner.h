@@ -1,9 +1,11 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 #include <filesystem>
 #include <algorithm>
+#include <cctype>
 
 namespace Engivix::UI {
 
@@ -41,30 +43,35 @@ public:
         
         try {
             // Handle empty path -> Current directory
-            std::string scanPath = path.empty() ? "." : path;
-            
-            if (!std::filesystem::exists(scanPath) || !std::filesystem::is_directory(scanPath)) {
+            const std::string scanPath = path.empty() ? "." : path;
+            std::error_code ec;
+            if (!std::filesystem::exists(scanPath, ec) || ec || !std::filesystem::is_directory(scanPath, ec) || ec) {
                 return entries;
             }
 
-            for (const auto& entry : std::filesystem::directory_iterator(scanPath)) {
+            for (const auto& entry : std::filesystem::directory_iterator(scanPath, std::filesystem::directory_options::skip_permission_denied, ec)) {
+                if (ec) break;
                 FFileEntry fileEntry;
                 fileEntry.Name = entry.path().filename().string();
                 fileEntry.Path = entry.path().string();
                 // Normalize path separators to forward slash for consistency in UI
                 std::replace(fileEntry.Path.begin(), fileEntry.Path.end(), '\\', '/');
                 
-                try {
-                    fileEntry.IsDirectory = entry.is_directory();
-                    
-                    if (!fileEntry.IsDirectory) {
-                         fileEntry.Extension = entry.path().extension().string();
-                         fileEntry.Size = entry.file_size();
-                         fileEntry.IsEmpty = (fileEntry.Size == 0);
-                         
-                         // Simple type detection based on extension
-                         std::string ext = fileEntry.Extension;
-                         std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+                std::error_code entryEc;
+                fileEntry.IsDirectory = entry.is_directory(entryEc);
+                if (entryEc) continue;
+
+                if (!fileEntry.IsDirectory) {
+                     fileEntry.Extension = entry.path().extension().string();
+                     const auto fsize = entry.file_size(entryEc);
+                     fileEntry.Size = entryEc ? 0u : static_cast<size_t>(fsize);
+                     fileEntry.IsEmpty = (fileEntry.Size == 0);
+                     
+                     // Simple type detection based on extension
+                     std::string ext = fileEntry.Extension;
+                     std::transform(ext.begin(), ext.end(), ext.begin(), [](char c) {
+                         return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                     });
                          
                          if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" || ext == ".dds" || ext == ".webp") 
                             fileEntry.Type = EFileType::Texture;
@@ -93,27 +100,25 @@ public:
                     } else {
                         fileEntry.Type = EFileType::Directory;
                         fileEntry.Size = 0;
-                        fileEntry.IsEmpty = std::filesystem::is_empty(entry.path());
+                        std::error_code emptyEc;
+                        fileEntry.IsEmpty = std::filesystem::is_empty(entry.path(), emptyEc) && !emptyEc;
                     }
                     
-                    entries.push_back(fileEntry);
-                } catch (const std::exception&) {
-                    // Skip files we definitely can't access (system files etc)
-                    continue;
-                }
+                    entries.push_back(std::move(fileEntry));
             }
             
-            // Sort: Directories first, then alphabetical
+            // Sort: Directories first, then alphabetical (zero-allocation case-insensitive compare)
             std::sort(entries.begin(), entries.end(), [](const FFileEntry& a, const FFileEntry& b) {
                 if (a.IsDirectory != b.IsDirectory) {
                     return a.IsDirectory; // True (Directory) comes first
                 }
-                // Case insensitive sort
-                std::string na = a.Name;
-                std::string nb = b.Name;
-                std::transform(na.begin(), na.end(), na.begin(), ::tolower);
-                std::transform(nb.begin(), nb.end(), nb.begin(), ::tolower);
-                return na < nb;
+                const size_t len = std::min(a.Name.size(), b.Name.size());
+                for (size_t i = 0; i < len; ++i) {
+                    const int ca = std::tolower(static_cast<unsigned char>(a.Name[i]));
+                    const int cb = std::tolower(static_cast<unsigned char>(b.Name[i]));
+                    if (ca != cb) return ca < cb;
+                }
+                return a.Name.size() < b.Name.size();
             });
 
         } catch (const std::exception&) {

@@ -15,13 +15,18 @@
 namespace Engivix {
 
     // Helper: recursively compute world-space transform of an entity
-    static glm::mat4 GetEntityWorldTransform(Entity entity) {
+    static glm::mat4 GetEntityWorldTransform(Entity entity, int depth = 0) {
+        if (!entity.IsValid() || !entity.HasComponent<TransformComponent>() || depth > 128) {
+            return glm::mat4(1.0f);
+        }
         glm::mat4 transform = entity.GetComponent<TransformComponent>().GetTransform();
         if (entity.HasComponent<RelationshipComponent>()) {
             auto parentHandle = entity.GetComponent<RelationshipComponent>().Parent;
             if (parentHandle != entt::null) {
                 Entity parentEntity(parentHandle, entity.GetScene());
-                transform = GetEntityWorldTransform(parentEntity) * transform;
+                if (parentEntity.IsValid()) {
+                    transform = GetEntityWorldTransform(parentEntity, depth + 1) * transform;
+                }
             }
         }
         return transform;
@@ -41,9 +46,16 @@ namespace Engivix {
         outSubmeshes.clear();
         for (unsigned int m = 0; m < scene->mNumMeshes; m++) {
             aiMesh* mesh = scene->mMeshes[m];
+            if (!mesh) continue;
+            if (outVertices.size() + mesh->mNumVertices > std::numeric_limits<uint32_t>::max()) {
+                ENG_CORE_ERROR("StaticMeshMerger: Merged vertex count exceeds uint32_t limit!");
+                return false;
+            }
             ENG_CORE_INFO("StaticMeshMerger: Submesh {0} has {1} vertices, {2} faces", m, mesh->mNumVertices, mesh->mNumFaces);
-            uint32_t vertexOffset = (uint32_t)outVertices.size();
-            uint32_t indexOffset = (uint32_t)outIndices.size();
+            const uint32_t vertexOffset = static_cast<uint32_t>(outVertices.size());
+            const uint32_t indexOffset = static_cast<uint32_t>(outIndices.size());
+            outVertices.reserve(outVertices.size() + mesh->mNumVertices);
+            outIndices.reserve(outIndices.size() + static_cast<size_t>(mesh->mNumFaces) * 3uz);
 
             for (unsigned int i = 0; i < mesh->mNumVertices; i++) {
                 Vertex vertex;
@@ -86,7 +98,7 @@ namespace Engivix {
             Submesh sub;
             sub.BaseVertex = 0;
             sub.BaseIndex = indexOffset;
-            sub.IndexCount = (uint32_t)outIndices.size() - indexOffset;
+            sub.IndexCount = static_cast<uint32_t>(outIndices.size()) - indexOffset;
             sub.MaterialIndex = mesh->mMaterialIndex;
             sub.Name = mesh->mName.C_Str();
             outSubmeshes.push_back(sub);

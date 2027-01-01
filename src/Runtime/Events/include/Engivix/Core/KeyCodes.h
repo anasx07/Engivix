@@ -17,15 +17,15 @@ namespace Engivix {
     };
 
     // Bitwise operators for InputMod
-    inline InputMod operator|(InputMod lhs, InputMod rhs) {
+    [[nodiscard]] constexpr InputMod operator|(InputMod lhs, InputMod rhs) noexcept {
         return static_cast<InputMod>(static_cast<uint8_t>(lhs) | static_cast<uint8_t>(rhs));
     }
 
-    inline InputMod operator&(InputMod lhs, InputMod rhs) {
+    [[nodiscard]] constexpr InputMod operator&(InputMod lhs, InputMod rhs) noexcept {
         return static_cast<InputMod>(static_cast<uint8_t>(lhs) & static_cast<uint8_t>(rhs));
     }
 
-    inline bool HasMod(InputMod mods, InputMod test) {
+    [[nodiscard]] constexpr bool HasMod(InputMod mods, InputMod test) noexcept {
         return (static_cast<uint8_t>(mods) & static_cast<uint8_t>(test)) == static_cast<uint8_t>(test);
     }
 

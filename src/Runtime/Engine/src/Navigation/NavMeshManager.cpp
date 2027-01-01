@@ -42,6 +42,7 @@ namespace Engivix {
         if (!m_AutoGenerate.load()) return;
 
         if (scene) {
+            std::lock_guard<std::mutex> lock(m_WorkerMutex);
             m_CurrentScene = scene;
         }
 
@@ -51,6 +52,7 @@ namespace Engivix {
 
     void NavMeshManager::Update(std::shared_ptr<Scene> scene, float deltaTime) {
         if (scene) {
+            std::lock_guard<std::mutex> lock(m_WorkerMutex);
             m_CurrentScene = scene;
         }
 
@@ -58,7 +60,11 @@ namespace Engivix {
             m_DebounceTimer -= deltaTime;
             if (m_DebounceTimer <= 0.0f) {
                 m_IsDirty = false;
-                auto sc = m_CurrentScene.lock();
+                std::shared_ptr<Scene> sc;
+                {
+                    std::lock_guard<std::mutex> lock(m_WorkerMutex);
+                    sc = m_CurrentScene.lock();
+                }
                 if (sc) {
                     BakeAsync(sc);
                 }
@@ -84,10 +90,10 @@ namespace Engivix {
     void NavMeshManager::BakeAsync(std::shared_ptr<Scene> scene) {
         if (!scene) return;
 
-        m_CurrentScene = scene;
-        m_PendingBake.store(true);
         {
             std::lock_guard<std::mutex> lock(m_WorkerMutex);
+            m_CurrentScene = scene;
+            m_PendingBake.store(true);
             m_WorkerCV.notify_one();
         }
     }
@@ -102,9 +108,9 @@ namespace Engivix {
             if (!m_WorkerRunning.load()) break;
 
             m_PendingBake.store(false);
+            auto scene = m_CurrentScene.lock();
             lock.unlock();
 
-            auto scene = m_CurrentScene.lock();
             if (scene) {
                 m_IsBaking.store(true);
 

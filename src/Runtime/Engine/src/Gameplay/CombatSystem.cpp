@@ -5,6 +5,7 @@
 #include "Engivix/Gameplay/Combat/CombatComponent.h"
 #include "Engivix/Gameplay/CharacterMovementComponent.h"
 #include "Engivix/Physics/PhysicsWorld.h"
+#include "Engivix/Animation/SkeletalAnimation.h"
 #include "Engivix/Scene/Scene.h"
 #include "Engivix/Scene/Entity.h"
 #include "Engivix/Scene/Components.h"
@@ -87,7 +88,7 @@ namespace Engivix {
     }
 
     void CombatSystem::Update(Scene* scene, float deltaTime) {
-        if (!scene || deltaTime <= 0.0f) return;
+        if (!scene || !std::isfinite(deltaTime) || deltaTime <= 0.0f) return;
 
         // 1. Update Combat Components (Poise, Stagger, Parrying)
         auto combatView = scene->GetRegistry().view<CombatComponent>();
@@ -100,9 +101,53 @@ namespace Engivix {
         auto tracerView = scene->GetRegistry().view<MeleeWeaponTracerComponent>();
         auto hurtboxView = scene->GetRegistry().view<HurtboxComponent>();
 
+        auto setEntityAndWeaponTrails = [](Scene* scn, entt::entity attacker, bool emitting) {
+            auto& reg = scn->GetRegistry();
+            if (!reg.valid(attacker)) return;
+            if (reg.all_of<RibbonTrailComponent>(attacker)) {
+                auto& rt = reg.get<RibbonTrailComponent>(attacker);
+                if (!rt.PreviewSwing) rt.Emitting = emitting;
+            }
+            if (reg.all_of<IDComponent>(attacker)) {
+                const uint64_t attackerUUID = static_cast<uint64_t>(reg.get<IDComponent>(attacker).ID);
+                auto sockView = reg.view<SocketAttachmentComponent, RibbonTrailComponent>();
+                for (auto we : sockView) {
+                    const auto& sa = sockView.get<SocketAttachmentComponent>(we);
+                    if (sa.Enabled && sa.TargetEntityUUID == attackerUUID) {
+                        auto& rt = sockView.get<RibbonTrailComponent>(we);
+                        if (!rt.PreviewSwing) rt.Emitting = emitting;
+                    }
+                }
+            }
+        };
+
+        auto spawnImpactSparksBurst = [](Scene* scn, const glm::vec3& worldPos, bool parried) {
+            Entity vfx = scn->CreateEntity("VFX_ImpactSparks");
+            auto& tc = vfx.GetComponent<TransformComponent>();
+            tc.Translation = worldPos;
+            auto& pe = vfx.AddComponent<ParticleEmitterComponent>();
+            pe.Type = GPUParticleType::Sparks;
+            pe.MaxParticles = parried ? 64u : 48u;
+            pe.SpawnRate = parried ? 260.0f : 180.0f;
+            pe.Lifetime = 0.2333f; // Rigmatik spark.json duration
+            pe.Size = parried ? 0.11f : 0.08f;
+            pe.InitialSpeed = parried ? 9.0f : 6.5f;
+            pe.Spread = 0.95f;
+            pe.Gravity = { 0.0f, -6.5f, 0.0f };
+            pe.Active = true;
+            // Rigmatik Impact_Sparks colors: #FDBA74 -> #FFFBEB (cyan-white flash on parry)
+            pe.ColorStart = parried ? glm::vec4(0.65f, 0.92f, 1.0f, 1.0f) : glm::vec4(0.992f, 0.729f, 0.455f, 1.0f);
+            pe.ColorEnd   = glm::vec4(1.0f, 0.984f, 0.922f, 0.0f);
+            auto& tr = vfx.AddComponent<TransientVFXComponent>();
+            tr.TimeRemaining = 0.40f;
+        };
+
         for (auto attackerEnt : tracerView) {
             auto& tracer = tracerView.get<MeleeWeaponTracerComponent>(attackerEnt);
-            if (!tracer.IsActive) continue;
+            if (!tracer.IsActive) {
+                setEntityAndWeaponTrails(scene, attackerEnt, false);
+                continue;
+            }
 
             Entity attackerEntity(attackerEnt, scene);
             uint32_t attackerID = (uint32_t)attackerEnt;
@@ -111,8 +156,12 @@ namespace Engivix {
             tracer.AttackTimer -= deltaTime;
             if (tracer.AttackTimer <= 0.0f) {
                 tracer.StopAttack();
+                setEntityAndWeaponTrails(scene, attackerEnt, false);
                 continue;
             }
+
+            // Enable RibbonTrail only during active melee swing frames
+            setEntityAndWeaponTrails(scene, attackerEnt, true);
 
             // Update multi-hit cooldown timers
             if (tracer.AllowMultiHit) {
@@ -130,7 +179,7 @@ namespace Engivix {
 
             // Need at least 1 previous frame of history to sweep continuously
             if (!tracer.HasPreviousFrame || tracer.PreviousSamplePositions.size() != tracer.CurrentSamplePositions.size()) {
-                tracer.PreviousSamplePositions = tracer.CurrentSamplePositions;
+                std::swap(tracer.PreviousSamplePositions, tracer.CurrentSamplePositions);
                 tracer.HasPreviousFrame = true;
                 tracer.CurrentSamplePositions.clear();
                 continue;
@@ -138,7 +187,7 @@ namespace Engivix {
 
             // Test against all registered hurtbox entities in the scene
             for (auto targetEnt : hurtboxView) {
-                if (targetEnt == attackerEnt) continue; // Cannot hit self
+                if (targetEnt == attackerEnt || !scene->GetRegistry().valid(targetEnt)) continue; // Cannot hit self or destroyed entity
 
                 uint32_t targetID = (uint32_t)targetEnt;
 
@@ -253,21 +302,46 @@ namespace Engivix {
                         resolvedHit = targetEntity.GetComponent<CombatComponent>().ProcessIncomingHit(hitEvent, targetEntity, scene);
                     }
 
-                    // Apply physical knockback impulse
-                    if (resolvedHit.Reaction != ECombatReaction::Parried) {
+                    // Apply physical knockback impulse + Physical Hit-Reaction PD recoil
+                    // (re-validate target after ProcessIncomingHit in case death callback destroyed it)
+                    if (resolvedHit.Reaction != ECombatReaction::Parried && targetEntity.IsValid()) {
                         if (targetEntity.HasComponent<CharacterMovementComponent>()) {
                             targetEntity.GetComponent<CharacterMovementComponent>().Velocity += resolvedHit.ImpactImpulse;
                         }
                         if (scene->GetPhysicsWorld() && scene->GetPhysicsWorld()->Is3DEnabled() && targetEntity.HasComponent<RigidbodyComponent>()) {
                             scene->GetPhysicsWorld()->AddLinearImpulse(targetID, resolvedHit.ImpactImpulse);
                         }
+                        if (targetEntity.HasComponent<AnimatorComponent>()) {
+                            auto& victimAnim = targetEntity.GetComponent<AnimatorComponent>();
+                            if (victimAnim.RuntimeAnimator) {
+                                glm::vec3 localDir = resolvedHit.HitNormal;
+                                if (targetEntity.HasComponent<TransformComponent>()) {
+                                    const glm::quat invRot = glm::inverse(glm::quat(targetEntity.GetComponent<TransformComponent>().Rotation));
+                                    localDir = invRot * resolvedHit.HitNormal;
+                                }
+                                const float impulseMag = std::max(1.0f, glm::length(resolvedHit.ImpactImpulse));
+                                victimAnim.RuntimeAnimator->TriggerHitReaction(localDir, impulseMag, resolvedHit.HitBoneName);
+                            }
+                        }
+                    }
+
+                    // Auto-spawn Rigmatik Impact_Sparks burst at exact contact point (zero leak via TransientVFXComponent)
+                    if (targetEntity.IsValid()) {
+                        const glm::vec3 sparkPos = resolvedHit.HitPoint;
+                        spawnImpactSparksBurst(scene, sparkPos, resolvedHit.Reaction == ECombatReaction::Parried);
+                    }
+
+                    if (!attackerEntity.IsValid()) {
+                        break;
                     }
                 }
             }
 
-            // Advance sample history for continuous sweeping next frame
-            tracer.PreviousSamplePositions = tracer.CurrentSamplePositions;
-            tracer.CurrentSamplePositions.clear();
+            // Advance sample history for continuous sweeping next frame (O(1) swap, no copy)
+            if (attackerEntity.IsValid()) {
+                std::swap(tracer.PreviousSamplePositions, tracer.CurrentSamplePositions);
+                tracer.CurrentSamplePositions.clear();
+            }
         }
     }
 

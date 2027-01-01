@@ -288,14 +288,9 @@ namespace Engivix {
                 }
                 return false;
             }
-            auto it = std::remove_if(m_Bindings.begin(), m_Bindings.end(), [handle](const Binding& b) {
+            return std::erase_if(m_Bindings, [handle](const Binding& b) noexcept {
                 return b.Id == handle.Id;
-            });
-            if (it != m_Bindings.end()) {
-                m_Bindings.erase(it, m_Bindings.end());
-                return true;
-            }
-            return false;
+            }) > 0;
         }
 
         void operator-=(DelegateHandle handle) {
@@ -312,14 +307,24 @@ namespace Engivix {
                 m_PendingCompact = true;
                 return;
             }
-            m_Bindings.erase(std::remove_if(m_Bindings.begin(), m_Bindings.end(), [objectPtr](const Binding& b) {
+            std::erase_if(m_Bindings, [objectPtr](const Binding& b) noexcept {
                 return b.ReceiverPtr == objectPtr;
-            }), m_Bindings.end());
+            });
         }
 
         // Invocation (Safe snapshot copy prevents re-entrancy iterator corruption)
         void Broadcast(Args... args) {
-            ++m_BroadcastDepth;
+            struct BroadcastGuard {
+                TMulticastDelegate& Self;
+                explicit BroadcastGuard(TMulticastDelegate& s) noexcept : Self(s) { ++Self.m_BroadcastDepth; }
+                ~BroadcastGuard() {
+                    if (--Self.m_BroadcastDepth == 0 && Self.m_PendingCompact) {
+                        std::erase_if(Self.m_Bindings, [](const Binding& b) noexcept { return !b.Active; });
+                        Self.m_PendingCompact = false;
+                    }
+                }
+            } guard(*this);
+
             const size_t invocationCount = m_Bindings.size();
             for (size_t i = 0; i < invocationCount; ++i) {
                 if (!m_Bindings[i].Active) continue;
@@ -330,11 +335,6 @@ namespace Engivix {
                 }
                 auto callback = m_Bindings[i].Callback;
                 if (callback) callback(args...);
-            }
-            if (--m_BroadcastDepth == 0 && m_PendingCompact) {
-                m_Bindings.erase(std::remove_if(m_Bindings.begin(), m_Bindings.end(),
-                    [](const Binding& binding) { return !binding.Active; }), m_Bindings.end());
-                m_PendingCompact = false;
             }
         }
 

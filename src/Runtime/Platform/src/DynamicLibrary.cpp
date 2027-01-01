@@ -46,21 +46,29 @@ bool DynamicLibrary::Load(const std::string& path) {
         return true;
     }
     std::error_code ec;
-    if (!std::filesystem::exists(path, ec)) {
+    if (!std::filesystem::exists(path, ec) || ec) {
         return false;
     }
-    m_Path = path;
-    m_LastWriteTime = std::filesystem::last_write_time(m_Path, ec);
+    void* handle = nullptr;
 #ifdef ENG_PLATFORM_WINDOWS
-    std::filesystem::path absP = std::filesystem::absolute(path);
-    m_Handle = LoadLibraryExA(absP.string().c_str(), NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-    if (!m_Handle) {
-        m_Handle = LoadLibraryA(m_Path.c_str());
+    std::filesystem::path absP = std::filesystem::absolute(path, ec);
+    if (!ec) {
+        handle = LoadLibraryExA(absP.string().c_str(), NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    }
+    if (!handle) {
+        handle = LoadLibraryA(path.c_str());
     }
 #else
-    m_Handle = dlopen(m_Path.c_str(), RTLD_LAZY);
+    handle = dlopen(path.c_str(), RTLD_LAZY);
 #endif
-    return m_Handle != nullptr;
+    if (!handle) {
+        return false;
+    }
+    m_Handle = handle;
+    m_Path = path;
+    ec.clear();
+    m_LastWriteTime = std::filesystem::last_write_time(m_Path, ec);
+    return true;
 }
 
 void DynamicLibrary::Unload() {

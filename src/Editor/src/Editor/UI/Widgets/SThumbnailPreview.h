@@ -120,18 +120,15 @@ public:
         m_pollTimer = 0.0f;
 
         Engivix::AssetMetadata meta;
-        if (Engivix::AssetRegistry::GetAssetData(m_handle, meta)) {
-            if (!meta.ThumbnailPath.empty()) {
-                std::error_code ec;
-                if (std::filesystem::exists(meta.ThumbnailPath, ec)) {
-                    applyThumbnail(meta.ThumbnailPath);
-                }
-            }
-        } else if (!m_cachedThumbnailPath.empty()) {
-            std::error_code ec;
-            if (std::filesystem::exists(m_cachedThumbnailPath, ec)) {
-                applyThumbnail(m_cachedThumbnailPath);
-            }
+        std::string candidatePath;
+        if (Engivix::AssetRegistry::GetAssetData(m_handle, meta) && !meta.ThumbnailPath.empty()) {
+            candidatePath = meta.ThumbnailPath;
+        }
+        std::error_code ec;
+        if (!candidatePath.empty() && std::filesystem::exists(candidatePath, ec)) {
+            applyThumbnail(candidatePath);
+        } else if (!m_cachedThumbnailPath.empty() && std::filesystem::exists(m_cachedThumbnailPath, ec)) {
+            applyThumbnail(m_cachedThumbnailPath);
         }
     }
 
@@ -234,19 +231,22 @@ private:
         // Active asset handle: display colored class icon placeholder
         m_asyncImage->placeholder(Engivix::UI::Icon(iconName).iconSize(std::max(16, m_previewSize / 2)).color(activeColor).widget);
 
-        // Check if pre-rendered thumbnail exists
+        // Check if pre-rendered thumbnail exists (check metadata, resolved path, then canonical cache path)
         AssetMetadata metadata;
+        std::error_code ec;
         std::string cachePath;
-        if (AssetRegistry::GetAssetData(m_handle, metadata) && !metadata.ThumbnailPath.empty()) {
+        const bool hasMeta = AssetRegistry::GetAssetData(m_handle, metadata);
+        if (hasMeta && !metadata.ThumbnailPath.empty() && std::filesystem::exists(metadata.ThumbnailPath, ec)) {
             cachePath = metadata.ThumbnailPath;
         } else {
-            cachePath = AssetRegistry::ResolveThumbnailPath(m_handle);
-            if (cachePath.empty()) {
+            std::string resolvedThumb = AssetRegistry::ResolveThumbnailPath(m_handle);
+            if (!resolvedThumb.empty() && std::filesystem::exists(resolvedThumb, ec)) {
+                cachePath = resolvedThumb;
+            } else {
                 cachePath = AssetRegistry::GetThumbnailCachePath(m_handle);
             }
         }
 
-        std::error_code ec;
         if (!cachePath.empty() && std::filesystem::exists(cachePath, ec)) {
             m_cachedThumbnailPath = cachePath;
             m_asyncImage->fill();
@@ -254,12 +254,18 @@ private:
         } else {
             // Request asynchronous thumbnail generation
             std::string assetPath = AssetManager::GetPath(m_handle);
-            if (assetPath.empty() && !metadata.FilePath.empty()) {
+            if (assetPath.empty() && hasMeta && !metadata.FilePath.empty()) {
                 assetPath = metadata.FilePath;
             }
 
             std::string physicalAssetPath = Engivix::VFS::Resolve(assetPath);
-            if (!physicalAssetPath.empty() && std::filesystem::exists(physicalAssetPath)) {
+            std::error_code existsEc;
+            if ((physicalAssetPath.empty() || !std::filesystem::exists(physicalAssetPath, existsEc)) && !assetPath.empty()) {
+                if (std::filesystem::exists(assetPath, existsEc)) {
+                    physicalAssetPath = assetPath;
+                }
+            }
+            if (!physicalAssetPath.empty() && std::filesystem::exists(physicalAssetPath, existsEc)) {
                 m_cachedThumbnailPath = cachePath;
                 m_requestedAssetPath = assetPath;
                 m_waitingForThumbnail = true;

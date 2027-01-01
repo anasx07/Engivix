@@ -55,8 +55,8 @@ namespace Engivix {
         }
 
         Scene* GetScene() const { return Scene::IsSceneActive(m_Scene) ? m_Scene : nullptr; }
-        Scene* GetRawScene() const { return m_Scene; }
-        entt::entity GetHandle() const { return m_EntityHandle; }
+        [[nodiscard]] Scene* GetRawScene() const noexcept { return m_Scene; }
+        [[nodiscard]] entt::entity GetHandle() const noexcept { return m_EntityHandle; }
         UUID GetUUID() const;
 
         void SetParent(Entity parent) 
@@ -82,8 +82,8 @@ namespace Engivix {
 
         operator bool() const { return IsValid(); }
         operator entt::entity() const { return m_EntityHandle; }
-        bool operator==(const Entity& other) const { return m_EntityHandle == other.m_EntityHandle && m_Scene == other.m_Scene; }
-        bool operator!=(const Entity& other) const { return !(*this == other); }
+        [[nodiscard]] bool operator==(const Entity& other) const noexcept { return m_EntityHandle == other.m_EntityHandle && m_Scene == other.m_Scene; }
+        [[nodiscard]] bool operator!=(const Entity& other) const noexcept { return !(*this == other); }
 
     private:
         entt::entity m_EntityHandle{ entt::null };

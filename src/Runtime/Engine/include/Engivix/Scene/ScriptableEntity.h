@@ -22,7 +22,7 @@ namespace Engivix {
             Range, Tooltip, Header
         };
 
-        AttrType Type;
+        AttrType Type = AttrType::Tooltip;
         float Min = 0.0f;
         float Max = 0.0f;
         std::string Text;
@@ -52,8 +52,8 @@ namespace Engivix {
 
     struct ReflectableVariable {
         std::string Name;
-        ReflectableType Type;
-        void* Data;
+        ReflectableType Type = ReflectableType::Float;
+        void* Data = nullptr;
         std::vector<Attribute> Attributes;
 
         ReflectableVariable(const std::string& name, ReflectableType type, void* data, const std::vector<Attribute>& attributes = {})
@@ -116,7 +116,11 @@ namespace Engivix {
         void SetScale(const glm::vec3& scale) { GetComponent<TransformComponent>().Scale = scale; }
 
         // --- Lifecycle ---
-        void Destroy() { m_Entity.GetScene()->DestroyEntity(m_Entity); }
+        void Destroy() {
+            if (Scene* scene = m_Entity.GetScene(); scene && m_Entity.IsValid()) {
+                scene->DestroyEntity(m_Entity);
+            }
+        }
         
         bool IsEnabled() const { return m_Enabled; }
         void SetEnabled(bool enabled) {

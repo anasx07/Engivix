@@ -27,7 +27,9 @@
 #include "EngivixUI/Runtime/Renderer/NVRHIUIRenderer.h"
 #include "EngivixUI/Runtime/Input/InputGlyphManager.h"
 #include <glm/gtc/matrix_transform.hpp>
+#include <spdlog/sinks/base_sink.h>
 #include <fstream>
+#include <mutex>
 
 using namespace Engivix;
 
@@ -923,4 +925,107 @@ TEST(NVRHITests, UploadCompressedBC7AndBC5TexturesOnD3D12AndD3D11) {
     AssetManager::RemoveAsset(hNrm);
     AssetManager::RemoveAsset(hRgh);
     std::filesystem::remove_all(dir, ec);
+}
+
+namespace {
+    class PsoErrorCaptureSink : public spdlog::sinks::base_sink<std::mutex> {
+    public:
+        std::vector<std::string> Errors;
+    protected:
+        void sink_it_(const spdlog::details::log_msg& msg) override {
+            if (msg.level < spdlog::level::err) return;
+            std::string text(msg.payload.data(), msg.payload.size());
+            if (text.find("Failed to create graphics pipeline") != std::string::npos ||
+                text.find("Failed to create a graphics pipeline") != std::string::npos ||
+                text.find("Failed to create binding layout") != std::string::npos ||
+                text.find("duplicate bindings") != std::string::npos ||
+                text.find("0x80070057") != std::string::npos) {
+                Errors.push_back(std::move(text));
+            }
+        }
+        void flush_() override {}
+    };
+}
+
+TEST(NVRHITests, HeadlessD3D12CorePSOSmokeTest) {
+    auto captureSink = std::make_shared<PsoErrorCaptureSink>();
+    auto coreLogger = Log::GetCoreLogger();
+    ASSERT_NE(coreLogger, nullptr);
+    coreLogger->sinks().push_back(captureSink);
+
+    auto removeSink = [&]() {
+        auto& sinks = coreLogger->sinks();
+        sinks.erase(std::remove(sinks.begin(), sinks.end(), captureSink), sinks.end());
+    };
+
+    auto& manager = NVRHIDeviceManager::Get();
+    NVRHIDeviceConfig config;
+    config.backend = NVRHIBackend::D3D12;
+    config.width = 256;
+    config.height = 256;
+    config.windowHandle = nullptr;
+    config.enableValidation = true;
+    ASSERT_TRUE(manager.Init(config)) << (removeSink(), "D3D12 headless init failed");
+
+    {
+        NVRHIViewport vp(256, 256);
+        NVRHISceneRenderer renderer;
+        ASSERT_TRUE(renderer.Init()) << (removeSink(), "NVRHISceneRenderer::Init failed");
+        renderer.SetEnableEditorOverlays(false);
+        renderer.SetShowGrid(false);
+
+        auto scene = std::make_shared<Scene>();
+
+        // 1. Directional sun light (drives Shadow & ShadowMasked PSOs)
+        auto sun = scene->CreateEntity("SmokeSun");
+        sun.AddComponent<DirectionalLightComponent>().Intensity = 3.0f;
+
+        // 2. Opaque static mesh (drives GBuffer + Shadow PSOs)
+        auto opaqueEnt = scene->CreateEntity("SmokeOpaque");
+        opaqueEnt.AddComponent<MeshRendererComponent>();
+
+        // 3. Alpha-masked mesh (drives ShadowMasked PSO with g_BoneMatrices t9 binding)
+        auto maskedMat = CreateRef<MaterialAsset>();
+        maskedMat->Properties.BlendMode = EBlendMode::Masked;
+        maskedMat->Properties.OpacityMaskClipValue = 0.5f;
+        maskedMat->Properties.TwoSided = true;
+        AssetHandle hMasked = 98765432101ULL;
+        AssetManager::AddAssetToCache(hMasked, maskedMat);
+
+        auto maskedEnt = scene->CreateEntity("SmokeMasked");
+        maskedEnt.GetComponent<TransformComponent>().Translation = glm::vec3(2.0f, 0.5f, 0.0f);
+        maskedEnt.AddComponent<MeshRendererComponent>().Material = hMasked;
+
+        // 4. RibbonTrail VFX (drives RibbonTrail PSO)
+        auto trailEnt = scene->CreateEntity("SmokeTrail");
+        auto& trail = trailEnt.AddComponent<RibbonTrailComponent>();
+        trail.Enabled = true;
+        trail.Emitting = true;
+        trail.PreviewSwing = true;
+
+        // 5. VAT Instanced Crowd (drives VATCrowd PSO)
+        auto crowdEnt = scene->CreateEntity("SmokeCrowd");
+        crowdEnt.AddComponent<VATCrowdComponent>();
+
+        const glm::mat4 view = glm::lookAt(glm::vec3(0.0f, 3.0f, 8.0f), glm::vec3(0.0f, 0.5f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        const glm::mat4 proj = glm::perspective(glm::radians(45.0f), 1.0f, 0.1f, 100.0f);
+
+        renderer.SetRenderPath(NVRHIRenderPath::Deferred);
+        renderer.RenderScene(scene, view, proj, &vp, 0.016f);
+        renderer.RenderScene(scene, view, proj, &vp, 0.016f);
+
+        renderer.Shutdown();
+        AssetManager::RemoveAsset(hMasked);
+    }
+
+    manager.Shutdown();
+    removeSink();
+
+    if (!captureSink->Errors.empty()) {
+        std::string joined;
+        for (const auto& e : captureSink->Errors) {
+            joined += "\n  - " + e;
+        }
+        FAIL() << "Headless D3D12 PSO smoke test captured " << captureSink->Errors.size() << " PSO error(s):" << joined;
+    }
 }

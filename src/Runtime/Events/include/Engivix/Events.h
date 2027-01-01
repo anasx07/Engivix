@@ -38,11 +38,11 @@ namespace Engivix {
         UI          = 1 << 7
     };
 
-    inline EventCategory operator|(EventCategory a, EventCategory b) {
+    [[nodiscard]] constexpr EventCategory operator|(EventCategory a, EventCategory b) noexcept {
         return static_cast<EventCategory>(static_cast<int>(a) | static_cast<int>(b));
     }
 
-    inline EventCategory operator&(EventCategory a, EventCategory b) {
+    [[nodiscard]] constexpr EventCategory operator&(EventCategory a, EventCategory b) noexcept {
         return static_cast<EventCategory>(static_cast<int>(a) & static_cast<int>(b));
     }
 

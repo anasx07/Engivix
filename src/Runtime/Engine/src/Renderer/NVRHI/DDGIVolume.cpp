@@ -122,6 +122,7 @@ namespace Engivix {
         m_RayTracePipeline = nullptr;
         m_RayTraceShader = nullptr;
         m_RayTraceBindingLayout = nullptr;
+        m_TLAS = nullptr;
 
         m_UpdateIrradiancePipeline = nullptr;
         m_UpdateIrradianceShader = nullptr;
@@ -191,6 +192,9 @@ namespace Engivix {
         cbDesc.byteSize = sizeof(DDGIConstantBufferData);
         cbDesc.isConstantBuffer = true;
         cbDesc.isVolatile = true;
+        cbDesc.maxVersions = 64;
+        cbDesc.initialState = nvrhi::ResourceStates::ConstantBuffer;
+        cbDesc.keepInitialState = true;
         cbDesc.debugName = "DDGI_ConstantBuffer";
 
         m_ConstantBuffer = m_Device->createBuffer(cbDesc);
@@ -200,6 +204,9 @@ namespace Engivix {
         lightCbDesc.byteSize = sizeof(DDGISceneLightingData);
         lightCbDesc.isConstantBuffer = true;
         lightCbDesc.isVolatile = true;
+        lightCbDesc.maxVersions = 64;
+        lightCbDesc.initialState = nvrhi::ResourceStates::ConstantBuffer;
+        lightCbDesc.keepInitialState = true;
         lightCbDesc.debugName = "DDGI_SceneLightingCB";
 
         m_SceneLightingCB = m_Device->createBuffer(lightCbDesc);
@@ -247,6 +254,7 @@ namespace Engivix {
             layoutDesc.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(1)); // b1: DDGISceneLightingCB
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(0));            // t0: g_IrradianceHistory
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(1));            // t1: g_DepthHistory
+            layoutDesc.addItem(nvrhi::BindingLayoutItem::RayTracingAccelStruct(2));  // t2: g_SceneTLAS
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Sampler(0));                // s0: g_LinearSampler
             layoutDesc.addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(0));   // u0: g_RayDataOutput
 
@@ -338,18 +346,6 @@ namespace Engivix {
         for (uint32_t h = 0; h < 2; ++h) {
             uint32_t histIdx = 1 - h;
 
-            // Ray Trace Binding Set
-            nvrhi::BindingSetDesc rtSetDesc;
-            rtSetDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_ConstantBuffer.Get()));
-            rtSetDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(1, m_SceneLightingCB.Get()));
-            rtSetDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(0, m_IrradianceTextures[histIdx].Get()));
-            rtSetDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(1, m_DepthTextures[histIdx].Get()));
-            rtSetDesc.addItem(nvrhi::BindingSetItem::Sampler(0, m_LinearClampSampler.Get()));
-            rtSetDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(0, m_RayDataBuffer.Get()));
-
-            m_RayTraceBindingSet[h] = m_Device->createBindingSet(rtSetDesc, m_RayTraceBindingLayout.Get());
-            if (!m_RayTraceBindingSet[h]) return false;
-
             // Update Binding Set (Shared for Irradiance, Depth, and Border passes)
             nvrhi::BindingSetDesc updateSetDesc;
             updateSetDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_ConstantBuffer.Get()));
@@ -366,6 +362,39 @@ namespace Engivix {
             m_UpdateBordersBindingSet[h] = m_UpdateIrradianceBindingSet[h];
         }
 
+        return true;
+    }
+
+    bool DDGIVolume::CreateRayTraceBindingSets() {
+        if (!m_Initialized || !m_TLAS || !m_RayTraceBindingLayout) return false;
+
+        for (uint32_t h = 0; h < 2; ++h) {
+            const uint32_t histIdx = 1 - h;
+            nvrhi::BindingSetDesc setDesc;
+            setDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_ConstantBuffer.Get()));
+            setDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(1, m_SceneLightingCB.Get()));
+            setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(0, m_IrradianceTextures[histIdx].Get()));
+            setDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(1, m_DepthTextures[histIdx].Get()));
+            setDesc.addItem(nvrhi::BindingSetItem::RayTracingAccelStruct(2, m_TLAS));
+            setDesc.addItem(nvrhi::BindingSetItem::Sampler(0, m_LinearClampSampler.Get()));
+            setDesc.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(0, m_RayDataBuffer.Get()));
+
+            m_RayTraceBindingSet[h] = m_Device->createBindingSet(setDesc, m_RayTraceBindingLayout.Get());
+            if (!m_RayTraceBindingSet[h]) return false;
+        }
+        return true;
+    }
+
+    bool DDGIVolume::SetTLAS(nvrhi::rt::IAccelStruct* tlas) {
+        if (!tlas || !m_Initialized) return false;
+        if (m_TLAS != tlas) {
+            m_TLAS = tlas;
+            m_RayTraceBindingSet[0] = nullptr;
+            m_RayTraceBindingSet[1] = nullptr;
+        }
+        if (!m_RayTraceBindingSet[0] || !m_RayTraceBindingSet[1]) {
+            return CreateRayTraceBindingSets();
+        }
         return true;
     }
 
@@ -402,7 +431,7 @@ namespace Engivix {
     }
 
     void DDGIVolume::DispatchRays(nvrhi::ICommandList* cl) {
-        if (!cl || !m_Initialized || !m_RayTracePipeline) return;
+        if (!cl || !m_Initialized || !m_RayTracePipeline || !m_TLAS || !m_RayTraceBindingSet[m_ActiveIndex]) return;
 
         cl->writeBuffer(m_ConstantBuffer.Get(), &m_CBData, sizeof(m_CBData));
         cl->writeBuffer(m_SceneLightingCB.Get(), &m_LightingData, sizeof(m_LightingData));

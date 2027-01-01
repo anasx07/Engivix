@@ -1,9 +1,11 @@
 #include "PrimitivesPanel.h"
+#include "Editor/ActorSpawner.h"
 #include "Editor/EditorUI.h"
 #include "Editor/Viewport/SViewportWidget.h"
 #include "Editor/UI/Widgets/EditorCommonWidgets.h"
 #include "Editor/Panels/OutlinerPanel/OutlinerPanel.h"
 #include "Editor/Panels/DetailsPanel/DetailsPanel.h"
+#include "Editor/Panels/DetailsPanel/ParticleVFXPresets.h"
 #include "Engivix/Application.h"
 #include "Engivix/Scene/Scene.h"
 #include "Engivix/Scene/Entity.h"
@@ -30,87 +32,7 @@ namespace Engivix {
         auto scene = Application::Get().GetActiveScene();
         if (!scene) return;
 
-        entt::entity spawnedEntity = entt::null;
-
-        if (actorId == "EmptyActor") {
-            auto entity = scene->CreateEntity("Empty Actor");
-            entity.GetComponent<TransformComponent>().Translation = spawnPos;
-            spawnedEntity = entity.GetHandle();
-        } else if (actorId == "Camera") {
-            auto entity = scene->CreateEntity("Camera");
-            entity.GetComponent<TransformComponent>().Translation = spawnPos;
-            entity.AddComponent<CameraComponent>();
-            spawnedEntity = entity.GetHandle();
-        } else if (actorId == "DirectionalLight") {
-            auto entity = scene->CreateEntity("Directional Light");
-            auto& t = entity.GetComponent<TransformComponent>();
-            t.Translation = spawnPos + glm::vec3(0.0f, 5.0f, 0.0f);
-            t.Rotation = { glm::radians(-45.0f), glm::radians(45.0f), 0.0f };
-            entity.AddComponent<DirectionalLightComponent>();
-            spawnedEntity = entity.GetHandle();
-        } else if (actorId == "PointLight") {
-            auto entity = scene->CreateEntity("Point Light");
-            entity.GetComponent<TransformComponent>().Translation = spawnPos;
-            entity.AddComponent<PointLightComponent>();
-            spawnedEntity = entity.GetHandle();
-        } else if (actorId == "PostProcessVolume") {
-            auto entity = scene->CreateEntity("PostProcess Volume");
-            entity.GetComponent<TransformComponent>().Translation = spawnPos;
-            auto& pp = entity.AddComponent<PostProcessVolumeComponent>();
-            pp.Unbound = true;
-            spawnedEntity = entity.GetHandle();
-        } else if (actorId == "SkyAtmosphere" || actorId == "SkySphere") {
-            auto entity = scene->CreateEntity("Sky Atmosphere");
-            entity.GetComponent<TransformComponent>().Translation = spawnPos;
-            entity.AddComponent<SkySphereComponent>();
-            spawnedEntity = entity.GetHandle();
-        } else if (actorId == "ReflectionProbe") {
-            auto entity = scene->CreateEntity("Reflection Probe");
-            entity.GetComponent<TransformComponent>().Translation = spawnPos;
-            entity.AddComponent<ReflectionProbeComponent>();
-            spawnedEntity = entity.GetHandle();
-        } else if (actorId == "AudioSource") {
-            auto entity = scene->CreateEntity("Audio Source");
-            entity.GetComponent<TransformComponent>().Translation = spawnPos;
-            entity.AddComponent<AudioSourceComponent>();
-            spawnedEntity = entity.GetHandle();
-        } else if (actorId == "ThirdPersonCharacter") {
-            CharacterSetupSettings s; s.SpawnPosition = spawnPos;
-            auto entity = GameplayPhysicsAutomations::SetupThirdPersonCharacter(scene, s);
-            spawnedEntity = entity.GetHandle();
-        } else if (actorId == "FirstPersonRig") {
-            FirstPersonSetupSettings s; s.SpawnPosition = spawnPos;
-            auto entity = GameplayPhysicsAutomations::SetupFirstPersonRig(scene, s);
-            spawnedEntity = entity.GetHandle();
-        } else if (actorId == "VehicleRig") {
-            VehicleSetupSettings s; s.SpawnPosition = spawnPos;
-            auto entity = GameplayPhysicsAutomations::SetupVehicleRig(scene, s);
-            spawnedEntity = entity.GetHandle();
-        } else {
-            // Primitive mesh
-            auto entity = scene->CreateEntity(actorId);
-            auto& t = entity.GetComponent<TransformComponent>();
-            t.Translation = spawnPos;
-            auto& mrc = entity.AddComponent<MeshRendererComponent>();
-            mrc.MeshData = AssetManager::ImportAsset("EngineContent/models/" + actorId + ".glb");
-            mrc.Material = AssetManager::ImportAsset("EngineContent/materials/Default.exmat");
-            Ref<Mesh> primMesh = nullptr;
-            if (actorId == "Cube") primMesh = Renderer3D::GetCubeMesh();
-            else if (actorId == "Sphere") primMesh = Renderer3D::GetSphereMesh();
-            else if (actorId == "Cylinder") primMesh = Renderer3D::GetCylinderMesh();
-            else if (actorId == "Torus") primMesh = Renderer3D::GetTorusMesh();
-            else if (actorId == "Cone") primMesh = Renderer3D::GetConeMesh();
-            else if (actorId == "Capsule") primMesh = Renderer3D::GetCylinderMesh();
-            else if (actorId == "Plane") { primMesh = Renderer3D::GetCubeMesh(); t.Scale = glm::vec3(5.0f, 0.05f, 5.0f); }
-            if (primMesh) {
-                mrc.MeshCached = primMesh;
-                mrc.CachedMeshHandle = mrc.MeshData;
-                mrc.MeshCachedLoaded = true;
-                if (mrc.MeshData != 0) AssetManager::AddAssetToCache(mrc.MeshData, primMesh);
-            }
-            spawnedEntity = entity.GetHandle();
-        }
-
+        entt::entity spawnedEntity = ActorSpawner::SpawnAt(scene, actorId, spawnPos);
         if (spawnedEntity != entt::null) {
             CommandHistory::ExecuteCommand(std::make_shared<EntityCreateCommand>(scene, spawnedEntity));
             if (editor && editor->GetState().Selection) {
@@ -156,6 +78,7 @@ namespace Engivix {
                 "BASIC",
                 {
                     { "EmptyActor",        "Empty Actor",        "empty_axis",         {0.60f, 0.60f, 0.65f, 1.0f} },
+                    { "PlayerStart",       "Player Start",       "flag",               {0.18f, 0.90f, 0.65f, 1.0f} },
                     { "Camera",            "Camera",            "outliner_ob_camera",  {0.35f, 0.70f, 0.95f, 1.0f} }
                 }
             },
@@ -179,7 +102,21 @@ namespace Engivix {
                 {
                     { "PostProcessVolume", "PostProcess Volume", "volume_data",        {0.82f, 0.45f, 0.95f, 1.0f} },
                     { "SkyAtmosphere",     "Sky Atmosphere",     "mat_sphere_sky",     {0.30f, 0.80f, 0.95f, 1.0f} },
-                    { "ReflectionProbe",   "Reflection Probe",   "lightprobe_cubemap", {0.25f, 0.90f, 0.80f, 1.0f} }
+                    { "ReflectionProbe",   "Reflection Probe",   "lightprobe_cubemap", {0.25f, 0.90f, 0.80f, 1.0f} },
+                    { "WaterPlane",        "Water / Planar Refl", "volume_data",       {0.18f, 0.68f, 0.96f, 1.0f} },
+                    { "VATCrowd",          "Stadium Crowd (VAT)", "users",             {0.95f, 0.56f, 0.22f, 1.0f} }
+                }
+            },
+            {
+                "VFX & PARTICLES",
+                {
+                    { "VFX_TorchFire",   "Torch Fire",       "light_point",        {1.0f, 0.55f, 0.15f, 1.0f} },
+                    { "VFX_Campfire",    "Campfire",         "light_point",        {1.0f, 0.38f, 0.10f, 1.0f} },
+                    { "VFX_BlueFlame",   "Blue Plasma Fire", "light_point",        {0.20f, 0.78f, 1.0f, 1.0f} },
+                    { "VFX_Sparks",      "Sparks Burst",     "light_sun",          {1.0f, 0.85f, 0.25f, 1.0f} },
+                    { "VFX_Smoke",       "Thick Smoke",      "volume_data",        {0.65f, 0.68f, 0.72f, 1.0f} },
+                    { "VFX_Rain",        "Rain",             "mat_sphere_sky",     {0.35f, 0.75f, 0.98f, 1.0f} },
+                    { "VFX_MagicEmbers", "Magic Embers",     "lightprobe_cubemap", {0.82f, 0.38f, 1.0f, 1.0f} }
                 }
             },
             {
@@ -300,21 +237,10 @@ namespace Engivix {
             }
         }
 
-        auto scrollBox = SNew(SScrollBox);
+        auto scrollBox = SNew(SScrollBox).showScrollbar(true);
         scrollBox->setContent(container.widget);
 
-        return SNew(SVerticalBox)
-            + vSlot().autoHeight()[
-                SNew(SBorder).backgroundColor(editor::EditorColors::BackgroundLight).padding(8)[
-                    SNew(SHorizontalBox)
-                    + hSlot().autoWidth().vCenter()[
-                        SNew(SIcon).iconName("mesh_cube").size(14.0f).color(editor::EditorColors::TextSecondary)
-                    ]
-                    + hSlot().fill().vCenter().p(6, 0, 0, 0)[
-                        SNew(STextBlock).text("PLACE ACTORS").fontSize(11).bold().color(editor::EditorColors::TextSecondary)
-                    ]
-                ]
-            ]
-            + vSlot().fill()[scrollBox];
+        // Docked tab already provides the "Place Actors" title; return the scrollable list directly to reclaim vertical space.
+        return scrollBox.widget;
     }
 }

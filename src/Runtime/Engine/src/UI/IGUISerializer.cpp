@@ -1,4 +1,5 @@
 #include "Engivix/UI/IGUISerializer.h"
+#include <cmath>
 #include <nlohmann/json.hpp>
 #include "Engivix/Core/Log.h"
 #include "Engivix/Core/Archive.h"
@@ -7,9 +8,11 @@ namespace Engivix {
 
     using json = nlohmann::json;
 
-    static json SerializeWidget(Ref<IGUIWidget> widget) {
+    constexpr int kMaxWidgetDepth = 64;
+
+    static json SerializeWidget(const Ref<IGUIWidget>& widget, int depth) {
         json j;
-        if (!widget) return j;
+        if (!widget || depth > kMaxWidgetDepth) return j;
 
         j["Name"] = widget->GetName();
         j["Anchor"] = widget->GetAnchor();
@@ -132,31 +135,74 @@ namespace Engivix {
         }
 
         json childrenJson = json::array();
-        for (auto& child : widget->GetChildren()) {
-            childrenJson.push_back(SerializeWidget(child));
+        if (depth < kMaxWidgetDepth) {
+            for (const auto& child : widget->GetChildren()) {
+                if (child) {
+                    childrenJson.push_back(SerializeWidget(child, depth + 1));
+                }
+            }
         }
         j["Children"] = childrenJson;
 
         return j;
     }
 
-    std::string IGUISerializer::Serialize(Ref<IGUIWidget> root) {
+    std::string IGUISerializer::Serialize(const Ref<IGUIWidget>& root) {
         if (!root) return "{}";
-        json j = SerializeWidget(root);
+        json j = SerializeWidget(root, 0);
         return j.dump(4);
     }
 
-    static Ref<IGUIWidget> DeserializeWidget(const json& j) {
-        if (!j.contains("Type")) return nullptr;
+    static bool TryGetString(const json& obj, const char* key, std::string& out) {
+        auto it = obj.find(key);
+        if (it != obj.end() && it->is_string()) {
+            out = it->get<std::string>();
+            return true;
+        }
+        return false;
+    }
 
-        std::string type = j["Type"];
+    static bool TryGetFloat(const json& obj, const char* key, float& out) {
+        auto it = obj.find(key);
+        if (it != obj.end() && it->is_number()) {
+            const float v = it->get<float>();
+            if (std::isfinite(v)) {
+                out = v;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static bool TryGetBool(const json& obj, const char* key, bool& out) {
+        auto it = obj.find(key);
+        if (it != obj.end() && it->is_boolean()) {
+            out = it->get<bool>();
+            return true;
+        }
+        return false;
+    }
+
+    static Ref<IGUIWidget> DeserializeWidget(const json& j, int depth, bool& hitDepthLimit) {
+        if (depth > kMaxWidgetDepth) {
+            hitDepthLimit = true;
+            return nullptr;
+        }
+        if (!j.is_object()) return nullptr;
+
+        std::string type;
+        if (!TryGetString(j, "Type", type)) return nullptr;
+
         Ref<IGUIWidget> widget = nullptr;
+        std::string strVal;
+        float floatVal = 0.0f;
+        bool boolVal = false;
 
         if (type == "Text") {
             auto textWidget = CreateRef<IGUIText>();
-            if (j.contains("Text")) textWidget->SetText(j["Text"]);
-            if (j.contains("FontSize")) textWidget->SetFontSize(j["FontSize"]);
-            if (j.contains("BindPath")) textWidget->SetBindPath(j["BindPath"]);
+            if (TryGetString(j, "Text", strVal)) textWidget->SetText(strVal);
+            if (TryGetFloat(j, "FontSize", floatVal)) textWidget->SetFontSize(floatVal);
+            if (TryGetString(j, "BindPath", strVal)) textWidget->SetBindPath(strVal);
             if (j.contains("Color")) {
                 glm::vec4 color{1.0f};
                 Archive::ReadNode(j["Color"], color);
@@ -166,9 +212,9 @@ namespace Engivix {
         }
         else if (type == "Button") {
             auto buttonWidget = CreateRef<IGUIButton>();
-            if (j.contains("Label")) buttonWidget->SetLabel(j["Label"]);
-            if (j.contains("OnClickFuncName")) buttonWidget->SetOnClickFuncName(j["OnClickFuncName"]);
-            if (j.contains("FontSize")) buttonWidget->SetFontSize(j["FontSize"]);
+            if (TryGetString(j, "Label", strVal)) buttonWidget->SetLabel(strVal);
+            if (TryGetString(j, "OnClickFuncName", strVal)) buttonWidget->SetOnClickFuncName(strVal);
+            if (TryGetFloat(j, "FontSize", floatVal)) buttonWidget->SetFontSize(floatVal);
             if (j.contains("Color")) {
                 glm::vec4 color{1.0f};
                 Archive::ReadNode(j["Color"], color);
@@ -187,7 +233,7 @@ namespace Engivix {
             if (j.contains("HoverScale")) {
                 if (j["HoverScale"].is_number()) {
                     float s = j["HoverScale"].get<float>();
-                    buttonWidget->SetHoverScale(glm::vec2(s));
+                    if (std::isfinite(s)) buttonWidget->SetHoverScale(glm::vec2(s));
                 } else {
                     glm::vec2 hs{1.04f, 1.04f};
                     Archive::ReadNode(j["HoverScale"], hs);
@@ -197,7 +243,7 @@ namespace Engivix {
             if (j.contains("PressScale")) {
                 if (j["PressScale"].is_number()) {
                     float s = j["PressScale"].get<float>();
-                    buttonWidget->SetPressScale(glm::vec2(s));
+                    if (std::isfinite(s)) buttonWidget->SetPressScale(glm::vec2(s));
                 } else {
                     glm::vec2 ps{0.95f, 0.95f};
                     Archive::ReadNode(j["PressScale"], ps);
@@ -208,8 +254,8 @@ namespace Engivix {
         }
         else if (type == "ProgressBar") {
             auto progressWidget = CreateRef<IGUIProgressBar>();
-            if (j.contains("Value")) progressWidget->SetValue(j["Value"]);
-            if (j.contains("BindPath")) progressWidget->SetBindPath(j["BindPath"]);
+            if (TryGetFloat(j, "Value", floatVal)) progressWidget->SetValue(floatVal);
+            if (TryGetString(j, "BindPath", strVal)) progressWidget->SetBindPath(strVal);
             if (j.contains("Color")) {
                 glm::vec4 color{0.2f, 0.6f, 1.0f, 1.0f};
                 Archive::ReadNode(j["Color"], color);
@@ -219,15 +265,18 @@ namespace Engivix {
         }
         else if (type == "Slider") {
             auto sliderWidget = CreateRef<IGUISlider>();
-            if (j.contains("Min") && j.contains("Max")) sliderWidget->SetRange(j["Min"], j["Max"]);
-            if (j.contains("Value")) sliderWidget->SetValue(j["Value"]);
-            if (j.contains("BindPath")) sliderWidget->SetBindPath(j["BindPath"]);
-            if (j.contains("OnValueChangedFuncName")) sliderWidget->SetOnValueChangedFuncName(j["OnValueChangedFuncName"]);
+            float minVal = 0.0f, maxVal = 1.0f;
+            if (TryGetFloat(j, "Min", minVal) && TryGetFloat(j, "Max", maxVal)) {
+                sliderWidget->SetRange(minVal, maxVal);
+            }
+            if (TryGetFloat(j, "Value", floatVal)) sliderWidget->SetValue(floatVal);
+            if (TryGetString(j, "BindPath", strVal)) sliderWidget->SetBindPath(strVal);
+            if (TryGetString(j, "OnValueChangedFuncName", strVal)) sliderWidget->SetOnValueChangedFuncName(strVal);
             widget = sliderWidget;
         }
         else if (type == "Image") {
             auto imageWidget = CreateRef<IGUIImage>();
-            if (j.contains("TexturePath")) imageWidget->SetTexturePath(j["TexturePath"]);
+            if (TryGetString(j, "TexturePath", strVal)) imageWidget->SetTexturePath(strVal);
             if (j.contains("TintColor")) {
                 glm::vec4 tint{1.0f};
                 Archive::ReadNode(j["TintColor"], tint);
@@ -242,19 +291,19 @@ namespace Engivix {
         else if (type == "Box" || type == "StackPanel" || type == "VerticalBox" || type == "HorizontalBox") {
             auto defaultOrient = (type == "HorizontalBox") ? IGUIBox::Orientation::Horizontal : IGUIBox::Orientation::Vertical;
             auto boxWidget = CreateRef<IGUIBox>(defaultOrient);
-            if (j.contains("Orientation")) {
-                std::string orientation = j["Orientation"];
-                boxWidget->SetOrientation(orientation == "Horizontal" ? IGUIBox::Orientation::Horizontal : IGUIBox::Orientation::Vertical);
+            if (TryGetString(j, "Orientation", strVal)) {
+                boxWidget->SetOrientation(strVal == "Horizontal" ? IGUIBox::Orientation::Horizontal : IGUIBox::Orientation::Vertical);
             }
-            if (j.contains("Spacing")) {
-                boxWidget->SetSpacing(j["Spacing"].get<float>());
+            if (TryGetFloat(j, "Spacing", floatVal)) {
+                boxWidget->SetSpacing(floatVal);
             }
             if (j.contains("Padding")) {
                 if (j["Padding"].is_number()) {
-                    boxWidget->SetPadding(j["Padding"].get<float>());
+                    const float p = j["Padding"].get<float>();
+                    if (std::isfinite(p)) boxWidget->SetPadding(p);
                 } else if (j["Padding"].is_array()) {
                     const auto& arr = j["Padding"];
-                    if (arr.size() == 2) {
+                    if (arr.size() == 2 && arr[0].is_number() && arr[1].is_number()) {
                         boxWidget->SetPadding(glm::vec4(arr[0].get<float>(), arr[1].get<float>(), arr[0].get<float>(), arr[1].get<float>()));
                     } else if (arr.size() >= 4) {
                         glm::vec4 pad{0.0f};
@@ -284,23 +333,23 @@ namespace Engivix {
                 Archive::ReadNode(j["BorderColor"], bc);
                 borderWidget->SetBorderColor(bc);
             }
-            if (j.contains("BorderThickness")) borderWidget->SetBorderThickness(j["BorderThickness"]);
-            if (j.contains("CornerRadius")) borderWidget->SetCornerRadius(j["CornerRadius"]);
-            if (j.contains("Padding")) borderWidget->SetPadding(j["Padding"]);
+            if (TryGetFloat(j, "BorderThickness", floatVal)) borderWidget->SetBorderThickness(floatVal);
+            if (TryGetFloat(j, "CornerRadius", floatVal)) borderWidget->SetCornerRadius(floatVal);
+            if (TryGetFloat(j, "Padding", floatVal)) borderWidget->SetPadding(floatVal);
             widget = borderWidget;
         }
         else if (type == "InputGlyph") {
             auto glyphWidget = CreateRef<IGUIInputGlyph>();
-            if (j.contains("ActionName")) glyphWidget->SetActionName(j["ActionName"]);
-            if (j.contains("Device")) glyphWidget->SetDevice(j["Device"]);
-            if (j.contains("ButtonGlyph")) glyphWidget->SetButtonGlyph(j["ButtonGlyph"]);
-            if (j.contains("GlyphSize")) glyphWidget->SetGlyphSize(j["GlyphSize"]);
+            if (TryGetString(j, "ActionName", strVal)) glyphWidget->SetActionName(strVal);
+            if (TryGetString(j, "Device", strVal)) glyphWidget->SetDevice(strVal);
+            if (TryGetString(j, "ButtonGlyph", strVal)) glyphWidget->SetButtonGlyph(strVal);
+            if (TryGetFloat(j, "GlyphSize", floatVal)) glyphWidget->SetGlyphSize(floatVal);
             widget = glyphWidget;
         }
 
         if (widget) {
-            if (j.contains("Name")) widget->SetName(j["Name"]);
-            if (j.contains("Anchor")) widget->SetAnchor(j["Anchor"]);
+            if (TryGetString(j, "Name", strVal)) widget->SetName(strVal);
+            if (TryGetString(j, "Anchor", strVal)) widget->SetAnchor(strVal);
             if (j.contains("Offset")) {
                 glm::vec2 offset{0.0f};
                 Archive::ReadNode(j["Offset"], offset);
@@ -316,18 +365,19 @@ namespace Engivix {
                 Archive::ReadNode(j["Pivot"], pivot);
                 widget->SetPivot(pivot);
             }
-            if (j.contains("HAlign")) widget->SetHAlign(j["HAlign"].get<std::string>());
-            if (j.contains("VAlign")) widget->SetVAlign(j["VAlign"].get<std::string>());
-            if (j.contains("AnimatePopup")) widget->SetAnimatePopup(j["AnimatePopup"].get<bool>());
-            if (j.contains("Visibility")) widget->SetVisibility(j["Visibility"].get<std::string>());
-            if (j.contains("VisibilityBindPath")) widget->SetVisibilityBindPath(j["VisibilityBindPath"].get<std::string>());
-            else if (j.contains("VisibleBindPath")) widget->SetVisibilityBindPath(j["VisibleBindPath"].get<std::string>());
+            if (TryGetString(j, "HAlign", strVal)) widget->SetHAlign(strVal);
+            if (TryGetString(j, "VAlign", strVal)) widget->SetVAlign(strVal);
+            if (TryGetBool(j, "AnimatePopup", boolVal)) widget->SetAnimatePopup(boolVal);
+            if (TryGetString(j, "Visibility", strVal)) widget->SetVisibility(strVal);
+            if (TryGetString(j, "VisibilityBindPath", strVal)) widget->SetVisibilityBindPath(strVal);
+            else if (TryGetString(j, "VisibleBindPath", strVal)) widget->SetVisibilityBindPath(strVal);
 
-            if (j.contains("Children")) {
-                for (const auto& childJson : j["Children"]) {
-                    auto childWidget = DeserializeWidget(childJson);
+            auto childrenIt = j.find("Children");
+            if (childrenIt != j.end() && childrenIt->is_array()) {
+                for (const auto& childJson : *childrenIt) {
+                    auto childWidget = DeserializeWidget(childJson, depth + 1, hitDepthLimit);
                     if (childWidget) {
-                        widget->AddChild(childWidget);
+                        widget->AddChild(std::move(childWidget));
                     }
                 }
             }
@@ -336,17 +386,33 @@ namespace Engivix {
         return widget;
     }
 
-    Ref<IGUIWidget> IGUISerializer::Deserialize(const std::string& jsonStr) {
-        if (jsonStr.empty()) return nullptr;
+    std::expected<Ref<IGUIWidget>, UIError> IGUISerializer::TryDeserialize(std::string_view jsonStr) {
+        if (jsonStr.empty()) {
+            return std::unexpected(UIError::EmptyInput);
+        }
 
         try {
-            json j = json::parse(jsonStr);
-            return DeserializeWidget(j);
+            json j = json::parse(jsonStr.begin(), jsonStr.end());
+            bool hitDepthLimit = false;
+            auto root = DeserializeWidget(j, 0, hitDepthLimit);
+            if (!root) {
+                return std::unexpected(hitDepthLimit ? UIError::MaxDepthExceeded : UIError::InvalidSchema);
+            }
+            return root;
         }
-        catch (json::parse_error& e) {
-            ENG_ERROR("IGUISerializer::Deserialize - JSON parse error: {0}", e.what());
-            return nullptr;
+        catch (const json::parse_error& e) {
+            ENG_ERROR("IGUISerializer::TryDeserialize - JSON parse error: {0}", e.what());
+            return std::unexpected(UIError::ParseError);
         }
+        catch (const json::exception& e) {
+            ENG_ERROR("IGUISerializer::TryDeserialize - JSON schema error: {0}", e.what());
+            return std::unexpected(UIError::InvalidSchema);
+        }
+    }
+
+    Ref<IGUIWidget> IGUISerializer::Deserialize(const std::string& jsonStr) {
+        auto result = TryDeserialize(jsonStr);
+        return result ? *result : nullptr;
     }
 
 }

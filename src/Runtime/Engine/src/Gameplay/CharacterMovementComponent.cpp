@@ -4,12 +4,13 @@
 #include "Engivix/Scene/Entity.h"
 #include "Engivix/Scene/Components.h"
 #include <glm/gtc/constants.hpp>
+#include <array>
 #include <cmath>
 
 namespace Engivix {
 
     void CharacterMovementComponent::UpdateMovement(float deltaTime, const MovementInput& input, Scene* scene, Entity entity) {
-        if (deltaTime <= 0.0f) return;
+        if (!std::isfinite(deltaTime) || deltaTime <= 0.0f || !entity.IsValid()) return;
 
         PhysicsWorld* pw = scene ? scene->GetPhysicsWorld() : nullptr;
         uint32_t handle = (uint32_t)entity.GetHandle();
@@ -215,8 +216,9 @@ namespace Engivix {
                 glm::vec3 delta = targetHorizVel - horizVel;
                 float maxAccel = Acceleration * deltaTime;
 
-                if (glm::length(delta) > maxAccel) {
-                    delta = glm::normalize(delta) * maxAccel;
+                const float deltaLen = glm::length(delta);
+                if (deltaLen > maxAccel && deltaLen > 1e-6f) {
+                    delta = (delta / deltaLen) * maxAccel;
                 }
                 horizVel += delta;
             } else {
@@ -328,13 +330,13 @@ namespace Engivix {
         float rayLength = std::max(0.1f, standingTopY - centerPos.y);
 
         float r = CapsuleRadius * 0.65f;
-        glm::vec3 offsets[5] = {
+        const std::array<glm::vec3, 5> offsets = {{
             glm::vec3(0.0f, 0.0f, 0.0f),
             glm::vec3( r,   0.0f, 0.0f),
             glm::vec3(-r,   0.0f, 0.0f),
             glm::vec3(0.0f, 0.0f,  r),
             glm::vec3(0.0f, 0.0f, -r)
-        };
+        }};
 
         uint32_t selfID = (uint32_t)entity.GetHandle();
         glm::vec3 up(0.0f, 1.0f, 0.0f);

@@ -10,7 +10,7 @@
 #include "Engivix/Renderer/Shader.h"
 #include "Engivix/Renderer/Mesh.h"
 #include "Engivix/Renderer/MeshLODGenerator.h"
-#include "Engivix/Core/SmartAssetPipeline.h"
+#include "Engivix/EditorSupport/SmartAssetPipeline.h"
 #include "Engivix/Core/CommandHistory.h"
 #include "Engivix/Scene/SceneCommands.h"
 #include "Editor/Panels/OutlinerPanel/OutlinerPanel.h"

@@ -1,4 +1,5 @@
 #include "CornerGeometryCache.h"
+#include <algorithm>
 #include <cmath>
 
 namespace Engivix::UI {
@@ -14,7 +15,10 @@ CornerGeometryCache& CornerGeometryCache::get() {
 
 const CornerGeometryCache::Mesh& CornerGeometryCache::getMesh(CornerShape shape, int segments, float shapeParam) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    
+
+    segments = std::clamp(segments, 1, 128);
+    shapeParam = std::isfinite(shapeParam) ? std::clamp(shapeParam, 0.1f, 32.0f) : 4.0f;
+
     CacheKey key{shape, segments, shapeParam};
     
     // Check cache

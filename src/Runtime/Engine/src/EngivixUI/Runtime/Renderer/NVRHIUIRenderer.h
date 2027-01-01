@@ -184,6 +184,13 @@ namespace Engivix::UI {
         static constexpr uint32_t MAX_UI_INSTANCES = 16384;
         std::vector<NVRHIUIQuadInstance> m_InstanceData;
 
+        struct BatchDispatchInfo {
+            nvrhi::ITexture* Texture = nullptr;
+            uint32_t InstanceStart = 0;
+            uint32_t InstanceCount = 0;
+        };
+        std::vector<BatchDispatchInfo> m_DispatchList;
+
         // Cached binding sets per texture
         std::unordered_map<nvrhi::ITexture*, nvrhi::BindingSetHandle> m_BindingSets;
 

@@ -1,6 +1,7 @@
 #include "Engivix/Renderer/NVRHI/NVRHIShaderCompiler.h"
 #include "Engivix/Core/Log.h"
 #include "Engivix/Core/VFS.h"
+#include "Engivix/Core/DerivedDataCache.h"
 #include "EmbeddedShaders.h"
 
 #ifdef _WIN32
@@ -330,16 +331,43 @@ namespace Engivix {
             resolvedOptions.source = PreprocessHLSLIncludes(resolvedOptions.source, includedFiles);
         }
 
+        // Content-addressed Hash DDC lookup: skips DXC / D3DCompile entirely when
+        // resolved HLSL source + entryPoint + stage + backend + defines are unchanged.
+        const uint64_t cacheHash = ComputeHash(resolvedOptions);
+        if (cacheHash != 0) {
+            std::vector<uint8_t> cachedBytecode;
+            if (DerivedDataCache::TryLoad("shaders", cacheHash, cachedBytecode) && !cachedBytecode.empty()) {
+                ShaderCompileResult hit;
+                hit.success = true;
+                hit.bytecode = std::move(cachedBytecode);
+                hit.hash = cacheHash;
+                hit.stage = resolvedOptions.stage;
+                hit.backend = resolvedOptions.targetBackend;
+                return hit;
+            }
+        }
+
+        ShaderCompileResult result;
         switch (resolvedOptions.targetBackend) {
             case NVRHIBackend::D3D11:
-                return CompileD3D11(resolvedOptions);
+                result = CompileD3D11(resolvedOptions);
+                break;
             case NVRHIBackend::D3D12:
-                return CompileD3D12(resolvedOptions);
+                result = CompileD3D12(resolvedOptions);
+                break;
             case NVRHIBackend::Vulkan:
-                return CompileVulkan(resolvedOptions);
+                result = CompileVulkan(resolvedOptions);
+                break;
             default:
-                return CompileD3D11(resolvedOptions);
+                result = CompileD3D11(resolvedOptions);
+                break;
         }
+
+        if (result.success && !result.bytecode.empty() && cacheHash != 0) {
+            result.hash = cacheHash;
+            DerivedDataCache::Store("shaders", cacheHash, result.bytecode.data(), result.bytecode.size());
+        }
+        return result;
     }
 
     ShaderCompileResult NVRHIShaderCompiler::CompileD3D11(const ShaderCompileOptions& options) {

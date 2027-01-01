@@ -26,7 +26,7 @@ namespace Engivix {
     }
 
     void MovingPlatformScript::OnUpdate(float deltaTime) {
-        if (deltaTime <= 0.0f || !HasComponent<TransformComponent>()) return;
+        if (!std::isfinite(deltaTime) || deltaTime <= 0.0f || !HasComponent<TransformComponent>()) return;
 
         auto& tc = GetComponent<TransformComponent>();
         if (!Active) {

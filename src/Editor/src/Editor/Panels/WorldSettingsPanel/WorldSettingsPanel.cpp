@@ -204,16 +204,61 @@ namespace Engivix {
             });
             *gmBox + vSlot().autoHeight()[ makeRow("Default Pawn Class", pawnCombo, "The character or vehicle pawn possessed when the game begins.") ];
 
-            // Player Start Location
+            // Sync live with PlayerStartComponent in the active scene (fallback to s_PlayerStartPosition if none exists)
+            Entity livePlayerStart = scene ? scene->FindPlayerStart() : Entity{};
+            glm::vec3 activeStartPos = (livePlayerStart && livePlayerStart.HasComponent<TransformComponent>())
+                ? livePlayerStart.GetComponent<TransformComponent>().Translation
+                : s_PlayerStartPosition;
+            if (livePlayerStart) {
+                s_PlayerStartPosition = activeStartPos;
+            }
+
             auto startPosInput = SNew(SVectorInput)
                 .components(SVectorInput::EComponents::XYZ)
-                .value({ s_PlayerStartPosition.x, s_PlayerStartPosition.y, s_PlayerStartPosition.z });
-            startPosInput.widget->onValueChanged([](const std::vector<float>& v) {
+                .value({ activeStartPos.x, activeStartPos.y, activeStartPos.z });
+            startPosInput.widget->onValueChanged([scene](const std::vector<float>& v) {
                 if (v.size() >= 3) {
                     s_PlayerStartPosition = { v[0], v[1], v[2] };
+                    if (scene) {
+                        Entity ps = scene->FindPlayerStart();
+                        if (ps && ps.HasComponent<TransformComponent>()) {
+                            auto& tc = ps.GetComponent<TransformComponent>();
+                            tc.Translation = s_PlayerStartPosition;
+                            tc.LastCheckedTranslation = s_PlayerStartPosition;
+                            scene->MarkSceneTransformDirty();
+                        }
+                    }
                 }
             });
-            *gmBox + vSlot().autoHeight()[ makeRow("Player Start Position", startPosInput, "Spawn origin for the player character.") ];
+            *gmBox + vSlot().autoHeight()[ makeRow(livePlayerStart ? "PlayerStart Position (Live)" : "Player Start Position", startPosInput, "Spawn origin synced with the scene's PlayerStartComponent.") ];
+
+            // Select or Create PlayerStart entity button
+            auto psBtn = SNew(SButton)
+                .padding(10, 5)
+                .cornerRadius(4.0f)
+                .color(livePlayerStart ? glm::vec4(0.14f, 0.42f, 0.56f, 1.0f) : glm::vec4(0.28f, 0.32f, 0.40f, 1.0f))
+                .tooltip(livePlayerStart ? "Select the active PlayerStart actor in the Outliner & Viewport" : "Create a UE5-style PlayerStart actor in this level")
+                .onClicked([scene, editor]() {
+                    if (!scene) return;
+                    Entity ps = scene->FindPlayerStart();
+                    if (!ps) {
+                        ps = scene->CreateEntity("PlayerStart");
+                        ps.GetComponent<TransformComponent>().Translation = s_PlayerStartPosition;
+                        ps.AddComponent<PlayerStartComponent>();
+                        editor->ShowNotification("Created PlayerStart in Level!", 1);
+                    }
+                    if (editor && editor->GetState().Selection) {
+                        editor->GetState().Selection->SetSelection(ps.GetHandle());
+                    }
+                    OutlinerPanel::Refresh(editor);
+                    WorldSettingsPanel::Refresh(editor);
+                })
+                .content(
+                    SNew(SHorizontalBox).spacing(6).vCenter()
+                    + hSlot().autoWidth().vCenter()[ SNew(SIcon).iconName("flag").size(12.0f).color(glm::vec4(1.0f)) ]
+                    + hSlot().autoWidth().vCenter()[ SNew(STextBlock).text(livePlayerStart ? "Select PlayerStart In Level" : "Create PlayerStart In Level").bold().fontSize(10.0f).color(glm::vec4(1.0f)) ]
+                );
+            *gmBox + vSlot().autoHeight()[ SNew(SBox).padding(0, 2)[ psBtn ] ];
 
             // Quick Pawn Spawner Button
             auto spawnPawnBtn = SNew(SButton)

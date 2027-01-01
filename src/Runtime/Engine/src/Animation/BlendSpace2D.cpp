@@ -133,15 +133,12 @@ namespace Engivix {
             }
 
             // Remove bad triangles
-            currentTriangles.erase(
-                std::remove_if(currentTriangles.begin(), currentTriangles.end(), [&](const Triangle2D& t) {
-                    for (const auto& b : badTriangles) {
-                        if (t.V0 == b.V0 && t.V1 == b.V1 && t.V2 == b.V2) return true;
-                    }
-                    return false;
-                }),
-                currentTriangles.end()
-            );
+            std::erase_if(currentTriangles, [&](const Triangle2D& t) {
+                for (const auto& b : badTriangles) {
+                    if (t.V0 == b.V0 && t.V1 == b.V1 && t.V2 == b.V2) return true;
+                }
+                return false;
+            });
 
             // Keep only unique polygon boundary edges (edges not shared by 2 bad triangles)
             std::vector<Edge> uniqueEdges;
@@ -181,14 +178,18 @@ namespace Engivix {
         if (Samples.size() == 1) return { { 0, 1.0f } };
 
         glm::vec2 P = input;
+        if (!std::isfinite(P.x)) P.x = XMin;
+        if (!std::isfinite(P.y)) P.y = YMin;
 
-        // Angle wrapping on Direction axis
+        // Angle wrapping on Direction axis (O(1) via std::fmod)
         if (XWrap && (XMax - XMin) > 0.001f) {
-            float range = XMax - XMin;
-            while (P.x < XMin) P.x += range;
-            while (P.x > XMax) P.x -= range;
+            const float range = XMax - XMin;
+            P.x = XMin + std::fmod(P.x - XMin, range);
+            if (P.x < XMin) P.x += range;
         }
-        P.y = std::clamp(P.y, YMin, YMax);
+        const float yLo = std::min(YMin, YMax);
+        const float yHi = std::max(YMin, YMax);
+        P.y = std::clamp(P.y, yLo, yHi);
 
         // 2-sample line interpolation
         if (Samples.size() == 2) {

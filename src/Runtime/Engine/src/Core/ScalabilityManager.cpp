@@ -26,7 +26,8 @@ namespace Engivix {
             m_ConfigFilePath = configFilePath;
         }
 
-        if (std::filesystem::exists(m_ConfigFilePath)) {
+        std::error_code ec;
+        if (std::filesystem::exists(m_ConfigFilePath, ec) && !ec) {
             LoadConfig(m_ConfigFilePath);
         } else {
             SetDefaults();
@@ -373,7 +374,8 @@ namespace Engivix {
 
     bool ScalabilityManager::LoadConfig(const std::string& configFilePath) {
         std::string finalPath = configFilePath.empty() ? m_ConfigFilePath : configFilePath;
-        if (!std::filesystem::exists(finalPath)) {
+        std::error_code ec;
+        if (!std::filesystem::exists(finalPath, ec) || ec) {
             ENG_CORE_WARN("ScalabilityManager: Config file '{}' not found, loading defaults.", finalPath);
             SetDefaults();
             return false;
@@ -391,10 +393,11 @@ namespace Engivix {
             if (root.contains("platforms") && root["platforms"].is_object()) {
                 m_Profiles.clear();
                 for (auto& [platformName, platformJson] : root["platforms"].items()) {
+                    if (!platformJson.is_object()) continue;
                     PlatformScalabilityProfile profile;
                     for (int l = 0; l <= 4; l++) {
                         std::string lvlName = QualityLevelToString((EQualityLevel)l);
-                        if (platformJson.contains(lvlName)) {
+                        if (platformJson.contains(lvlName) && platformJson[lvlName].is_object()) {
                             const auto& j = platformJson[lvlName];
                             ScalabilityQualitySettings s;
                             s.ShadowMapResolution = j.value("ShadowMapResolution", 2048u);

@@ -11,16 +11,20 @@
 #include <vector>
 #include <filesystem>
 #include <unordered_set>
+#include <array>
+#include <string_view>
 
 namespace Engivix {
 
     namespace {
-        uint64_t HashString(const std::string& str)
+        constexpr uint64_t kFNV1aOffsetBasis = 14695981039346656037ULL;
+        constexpr uint64_t kFNV1aPrime       = 1099511628211ULL;
+
+        constexpr uint64_t HashAppend(uint64_t hash, std::string_view str) noexcept
         {
-            uint64_t hash = 14695981039346656037ULL;
             for (char c : str) {
-                hash ^= static_cast<uint64_t>(c);
-                hash *= 1099511628211ULL;
+                hash ^= static_cast<uint64_t>(static_cast<unsigned char>(c));
+                hash *= kFNV1aPrime;
             }
             return hash;
         }
@@ -51,64 +55,47 @@ namespace Engivix {
             return false;
         }
 
-        void AnalyzeShaderSourceComplexity(const std::string& fragmentSource, int& outInstructions, int& outSamplers) {
+        void AnalyzeShaderSourceComplexity(std::string_view fragmentSource, int& outInstructions, int& outSamplers) {
             int fsInstructions = 24; // Base fragment overhead
             int fsSamplers = 0;
-            
-            size_t pos = 0;
-            while ((pos = fragmentSource.find("texture(", pos)) != std::string::npos) {
-                fsInstructions += 16;
-                fsSamplers++;
-                pos += 8;
-            }
-            pos = 0;
-            while ((pos = fragmentSource.find("textureLod(", pos)) != std::string::npos) {
-                fsInstructions += 16;
-                fsSamplers++;
-                pos += 11;
-            }
-            pos = 0;
-            while ((pos = fragmentSource.find("texelFetch(", pos)) != std::string::npos) {
-                fsInstructions += 12;
-                fsSamplers++;
-                pos += 11;
-            }
 
-            static const char* kTransFunctions[] = { "pow(", "sin(", "cos(", "tan(", "exp(", "log(", "sqrt(", "inversesqrt(" };
-            for (const char* fn : kTransFunctions) {
-                pos = 0;
-                size_t fnLen = strlen(fn);
-                while ((pos = fragmentSource.find(fn, pos)) != std::string::npos) {
-                    fsInstructions += 5;
-                    pos += fnLen;
+            auto countOccurrences = [&](std::string_view token) -> int {
+                int count = 0;
+                size_t pos = 0;
+                while ((pos = fragmentSource.find(token, pos)) != std::string_view::npos) {
+                    ++count;
+                    pos += token.size();
                 }
+                return count;
+            };
+
+            const int texCount = countOccurrences("texture(") + countOccurrences("textureLod(");
+            const int fetchCount = countOccurrences("texelFetch(");
+            fsSamplers += texCount + fetchCount;
+            fsInstructions += texCount * 16 + fetchCount * 12;
+
+            static constexpr std::array<std::string_view, 8> kTransFunctions = {
+                "pow(", "sin(", "cos(", "tan(", "exp(", "log(", "sqrt(", "inversesqrt("
+            };
+            for (std::string_view fn : kTransFunctions) {
+                fsInstructions += countOccurrences(fn) * 5;
             }
 
-            static const char* kVecFunctions[] = { "dot(", "cross(", "normalize(", "reflect(", "refract(" };
-            for (const char* fn : kVecFunctions) {
-                pos = 0;
-                size_t fnLen = strlen(fn);
-                while ((pos = fragmentSource.find(fn, pos)) != std::string::npos) {
-                    fsInstructions += 4;
-                    pos += fnLen;
-                }
+            static constexpr std::array<std::string_view, 5> kVecFunctions = {
+                "dot(", "cross(", "normalize(", "reflect(", "refract("
+            };
+            for (std::string_view fn : kVecFunctions) {
+                fsInstructions += countOccurrences(fn) * 4;
             }
 
-            static const char* kMathFunctions[] = { "mix(", "clamp(", "smoothstep(" };
-            for (const char* fn : kMathFunctions) {
-                pos = 0;
-                size_t fnLen = strlen(fn);
-                while ((pos = fragmentSource.find(fn, pos)) != std::string::npos) {
-                    fsInstructions += 2;
-                    pos += fnLen;
-                }
+            static constexpr std::array<std::string_view, 3> kMathFunctions = {
+                "mix(", "clamp(", "smoothstep("
+            };
+            for (std::string_view fn : kMathFunctions) {
+                fsInstructions += countOccurrences(fn) * 2;
             }
 
-            pos = 0;
-            while ((pos = fragmentSource.find("discard;", pos)) != std::string::npos) {
-                fsInstructions += 15;
-                pos += 8;
-            }
+            fsInstructions += countOccurrences("discard;") * 15;
 
             outInstructions = fsInstructions;
             outSamplers = fsSamplers;
@@ -200,7 +187,10 @@ namespace Engivix {
             return;
         }
 
-        m_IsLoaded = false;
+        // Keep previous valid shader bound during async hot-reload until new program links
+        if (m_RendererID == 0) {
+            m_IsLoaded = false;
+        }
 
         if (async && Service<TaskScheduler>::IsRegistered()) {
             // Asynchronously preprocess on low-priority background thread
@@ -237,16 +227,25 @@ namespace Engivix {
     }
 
     void Shader::CompileAndLink(const ShaderSource& source) {
-        // Generate unique driver-specific shader hash
-        const char* vendor = glGetString ? (const char*)glGetString(GL_VENDOR) : nullptr;
-        const char* renderer = glGetString ? (const char*)glGetString(GL_RENDERER) : nullptr;
-        const char* version = glGetString ? (const char*)glGetString(GL_VERSION) : nullptr;
-        std::string driverInfo = (vendor ? vendor : "") + std::string(" | ") +
-                                 (renderer ? renderer : "") + std::string(" | ") +
-                                 (version ? version : "");
+        if (!GraphicsAPI::GetImpl()) {
+            return;
+        }
 
-        std::string combinedSource = source.VertexSource + "\n" + source.FragmentSource + "\n" + driverInfo;
-        uint64_t sourceHash = HashString(combinedSource);
+        // Generate unique driver-specific shader hash without concatenating full sources
+        const char* vendor = glGetString ? reinterpret_cast<const char*>(glGetString(GL_VENDOR)) : nullptr;
+        const char* renderer = glGetString ? reinterpret_cast<const char*>(glGetString(GL_RENDERER)) : nullptr;
+        const char* version = glGetString ? reinterpret_cast<const char*>(glGetString(GL_VERSION)) : nullptr;
+
+        uint64_t sourceHash = kFNV1aOffsetBasis;
+        sourceHash = HashAppend(sourceHash, source.VertexSource);
+        sourceHash = HashAppend(sourceHash, "\n");
+        sourceHash = HashAppend(sourceHash, source.FragmentSource);
+        sourceHash = HashAppend(sourceHash, "\n");
+        if (vendor) sourceHash = HashAppend(sourceHash, vendor);
+        sourceHash = HashAppend(sourceHash, " | ");
+        if (renderer) sourceHash = HashAppend(sourceHash, renderer);
+        sourceHash = HashAppend(sourceHash, " | ");
+        if (version) sourceHash = HashAppend(sourceHash, version);
 
         std::filesystem::path cachePath;
         try {
@@ -578,7 +577,7 @@ namespace Engivix {
             }
 
             // Quietly ignore missing common engine uniforms that might be optimized out or missing in custom shaders
-            static const std::unordered_set<std::string> engineUniforms = {
+            static const std::unordered_set<std::string_view> engineUniforms = {
                 // Always-bound engine globals (may be optimized out by the driver)
                 "u_LightSpaceMatrix", "u_View", "u_Projection", "u_ViewProjection", "u_CameraPos",
                 "u_Time", "u_PrevTime", "u_ReflectionProbe",
@@ -659,7 +658,7 @@ namespace Engivix {
     void Shader::SetIntArray(const std::string& name, int* values, uint32_t count)
     {
         int loc = GetUniformLocation(name);
-        if (loc != -1 && GraphicsAPI::GetImpl())
-            GraphicsAPI::Uniform1iv(loc, count, values);
+        if (loc != -1 && GraphicsAPI::GetImpl() && values && count > 0)
+            GraphicsAPI::Uniform1iv(loc, static_cast<GLsizei>(count), values);
     }
 }

@@ -66,21 +66,23 @@ namespace Engivix {
 
     void RenderPipeline::RenderUI(Engivix::UI::UIBackend* uiBackend, float deltaTime,
                                   const glm::vec2& viewportSize) {
+        (void)deltaTime;
         if (!uiBackend) return;
-        uiBackend->tick(deltaTime);
         uiBackend->draw(viewportSize);
     }
 
     void RenderPipeline::ComputeCascadeSplits(float nearPlane, float farPlane) {
+        const float safeNear = (std::isfinite(nearPlane) && nearPlane > 1e-4f) ? nearPlane : 0.1f;
+        const float safeFar = (std::isfinite(farPlane) && farPlane > safeNear) ? farPlane : (safeNear + 100.0f);
         const int activeCascades = std::clamp(m_CascadeCount, 1, CSM_CASCADE_COUNT);
         for (int i = 0; i < CSM_CASCADE_COUNT; ++i) {
             if (i >= activeCascades) {
-                m_CascadeSplits[i] = farPlane * 2.0f;
+                m_CascadeSplits[i] = safeFar * 2.0f;
                 continue;
             }
             const float p = static_cast<float>(i + 1) / static_cast<float>(activeCascades);
-            const float logSplit = nearPlane * std::pow(farPlane / nearPlane, p);
-            const float uniformSplit = nearPlane + (farPlane - nearPlane) * p;
+            const float logSplit = safeNear * std::pow(safeFar / safeNear, p);
+            const float uniformSplit = safeNear + (safeFar - safeNear) * p;
             m_CascadeSplits[i] = glm::mix(uniformSplit, logSplit, m_CascadeSplitLambda);
         }
     }
@@ -100,7 +102,8 @@ namespace Engivix {
                                         static_cast<float>(y) * 2.0f - 1.0f,
                                         static_cast<float>(z) * 2.0f - 1.0f, 1.0f);
                     const glm::vec4 viewCoords = invProj * ndc;
-                    fullCornersVS[idx++] = glm::vec3(viewCoords) / viewCoords.w;
+                    const float safeW = (std::abs(viewCoords.w) > 1e-6f) ? viewCoords.w : 1.0f;
+                    fullCornersVS[idx++] = glm::vec3(viewCoords) / safeW;
                 }
             }
         }
@@ -134,7 +137,10 @@ namespace Engivix {
         const uint32_t shadowRes = std::max(m_ShadowMapRes, 1u);
         const float worldUnitsPerTexel = (2.0f * radius) / static_cast<float>(shadowRes);
 
-        const glm::vec3 normLightDir = glm::normalize(lightDir);
+        const float lightDirLenSq = glm::dot(lightDir, lightDir);
+        const glm::vec3 normLightDir = (std::isfinite(lightDirLenSq) && lightDirLenSq > 1e-8f)
+            ? (lightDir / std::sqrt(lightDirLenSq))
+            : glm::vec3(0.0f, -1.0f, 0.0f);
         const glm::vec3 up = glm::abs(normLightDir.y) > 0.99f
             ? glm::vec3(0.0f, 0.0f, 1.0f)
             : glm::vec3(0.0f, 1.0f, 0.0f);

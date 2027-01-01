@@ -31,14 +31,14 @@ namespace Engivix {
                 return nameLower.find("left") != std::string::npos ||
                        nameLower.find("_l") != std::string::npos ||
                        nameLower.find(".l") != std::string::npos ||
-                       nameLower.rfind("_l") == nameLower.length() - 2 ||
-                       nameLower.rfind(".l") == nameLower.length() - 2;
+                       nameLower.ends_with("_l") ||
+                       nameLower.ends_with(".l");
             } else {
                 return nameLower.find("right") != std::string::npos ||
                        nameLower.find("_r") != std::string::npos ||
                        nameLower.find(".r") != std::string::npos ||
-                       nameLower.rfind("_r") == nameLower.length() - 2 ||
-                       nameLower.rfind(".r") == nameLower.length() - 2;
+                       nameLower.ends_with("_r") ||
+                       nameLower.ends_with(".r");
             }
         }
 
@@ -125,7 +125,7 @@ namespace Engivix {
     }
 
     void FootIKSystem::Update(Scene* scene, float deltaTime) {
-        if (!scene) return;
+        if (!scene || !std::isfinite(deltaTime) || deltaTime < 0.0f) return;
 
         auto* physicsWorld = scene->GetPhysicsWorld();
         auto& registry = scene->GetRegistry();
@@ -139,7 +139,12 @@ namespace Engivix {
             glm::vec3 ActorUp = glm::vec3(0.0f, 1.0f, 0.0f);
         };
 
-        std::vector<FootIKWorkItem> workItems;
+        thread_local std::vector<FootIKWorkItem> workItems;
+        workItems.clear();
+        struct ClearWorkItemsGuard {
+            std::vector<FootIKWorkItem>& items;
+            ~ClearWorkItemsGuard() { items.clear(); }
+        } clearGuard{ workItems };
         auto view = registry.view<FootIKComponent, AnimatorComponent, TransformComponent>();
         workItems.reserve(view.size_hint());
 
@@ -151,8 +156,9 @@ namespace Engivix {
             auto& animComp = view.get<AnimatorComponent>(entityHandle);
             auto& transformComp = view.get<TransformComponent>(entityHandle);
 
-            if (!ikComp.Enabled || ikComp.Weight <= 0.0001f) {
-                // Smoothly decay offsets when disabled
+            if (!ikComp.Enabled || ikComp.Weight <= 0.0001f || !physicsWorld) {
+                // Smoothly decay offsets and weight when disabled or in Edit Mode (no physics world)
+                ikComp.CurrentWeight = glm::mix(ikComp.CurrentWeight, 0.0f, decayAlpha);
                 ikComp.CurrentLeftOffset = glm::mix(ikComp.CurrentLeftOffset, 0.0f, decayAlpha);
                 ikComp.CurrentRightOffset = glm::mix(ikComp.CurrentRightOffset, 0.0f, decayAlpha);
                 ikComp.CurrentPelvisOffset = glm::mix(ikComp.CurrentPelvisOffset, 0.0f, decayAlpha);
@@ -163,14 +169,22 @@ namespace Engivix {
 
             if (!animComp.RuntimeAnimator || !animComp.RuntimeAnimator->GetSkeleton()) continue;
 
-            // Check if grounded when CharacterMovementComponent is present
+            // Check if grounded and optionally fade FootIK weight during fast running/sprinting (UE5/Unity standard)
             bool isGrounded = true;
-            if (ikComp.DisableInAir && registry.all_of<CharacterMovementComponent>(entityHandle)) {
+            float speedScale = 1.0f;
+            if (registry.all_of<CharacterMovementComponent>(entityHandle)) {
                 const auto& moveComp = registry.get<CharacterMovementComponent>(entityHandle);
-                isGrounded = moveComp.IsGrounded;
+                if (ikComp.DisableInAir) {
+                    isGrounded = moveComp.IsGrounded;
+                }
+                if (ikComp.EnableSpeedWeightFade && ikComp.SpeedFadeEnd > ikComp.SpeedFadeStart + 0.01f) {
+                    const float hSpeed = std::sqrt(moveComp.Velocity.x * moveComp.Velocity.x + moveComp.Velocity.z * moveComp.Velocity.z);
+                    const float t = glm::clamp((hSpeed - ikComp.SpeedFadeStart) / (ikComp.SpeedFadeEnd - ikComp.SpeedFadeStart), 0.0f, 1.0f);
+                    speedScale = glm::mix(1.0f, glm::clamp(ikComp.MinRunWeight, 0.0f, 1.0f), t);
+                }
             }
 
-            float targetWeight = isGrounded ? ikComp.Weight : 0.0f;
+            float targetWeight = isGrounded ? (ikComp.Weight * speedScale) : 0.0f;
             ikComp.CurrentWeight = glm::mix(ikComp.CurrentWeight, targetWeight, weightAlpha);
             if (ikComp.CurrentWeight <= 0.001f) continue;
 
@@ -222,19 +236,27 @@ namespace Engivix {
 
             if (physicsWorld) {
                 glm::vec3 rayStart = leftFootWorld + actorUp * ikComp.RaycastUpDistance;
-                HitResult hit = physicsWorld->Raycast(rayStart, -actorUp, totalRayDist);
+                HitResult hit = physicsWorld->RaycastIgnoring(rayStart, -actorUp, totalRayDist, (uint32_t)entityHandle);
                 if (hit.Hit && hit.EntityID != (uint32_t)entityHandle) {
                     leftHitGround = true;
                     glm::vec3 targetAnklePos = hit.Position + actorUp * ikComp.FootHeightOffset;
                     leftOffsetTarget = glm::dot(targetAnklePos - leftFootWorld, actorUp);
-                    leftOffsetTarget = std::clamp(leftOffsetTarget, ikComp.MaxFootDropOffset, ikComp.MaxFootClimbOffset);
+                    const float minDrop = std::min(ikComp.MaxFootDropOffset, ikComp.MaxFootClimbOffset);
+                    const float maxClimb = std::max(ikComp.MaxFootDropOffset, ikComp.MaxFootClimbOffset);
+                    leftOffsetTarget = std::clamp(leftOffsetTarget, minDrop, maxClimb);
 
                     if (ikComp.AlignFootToGround && glm::length2(hit.Normal) > 0.001f) {
                         glm::vec3 n = glm::normalize(hit.Normal);
                         float cosAngle = glm::dot(actorUp, n);
                         float minCos = std::cos(glm::radians(ikComp.MaxSurfaceAngleDegrees));
                         if (cosAngle >= minCos && cosAngle < 0.9999f) {
-                            leftRotTarget = InverseKinematics::RotationBetweenVectors(actorUp, n);
+                            glm::quat alignQ = InverseKinematics::RotationBetweenVectors(actorUp, n);
+                            const float maxPitchRad = glm::radians(std::max(0.0f, ikComp.MaxFootPitchDegrees));
+                            const float curAngle = glm::angle(alignQ);
+                            if (curAngle > maxPitchRad && curAngle > 1e-4f) {
+                                alignQ = glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f), alignQ, maxPitchRad / curAngle);
+                            }
+                            leftRotTarget = alignQ;
                         }
                     }
                 }
@@ -247,19 +269,27 @@ namespace Engivix {
 
             if (physicsWorld) {
                 glm::vec3 rayStart = rightFootWorld + actorUp * ikComp.RaycastUpDistance;
-                HitResult hit = physicsWorld->Raycast(rayStart, -actorUp, totalRayDist);
+                HitResult hit = physicsWorld->RaycastIgnoring(rayStart, -actorUp, totalRayDist, (uint32_t)entityHandle);
                 if (hit.Hit && hit.EntityID != (uint32_t)entityHandle) {
                     rightHitGround = true;
                     glm::vec3 targetAnklePos = hit.Position + actorUp * ikComp.FootHeightOffset;
                     rightOffsetTarget = glm::dot(targetAnklePos - rightFootWorld, actorUp);
-                    rightOffsetTarget = std::clamp(rightOffsetTarget, ikComp.MaxFootDropOffset, ikComp.MaxFootClimbOffset);
+                    const float minDrop = std::min(ikComp.MaxFootDropOffset, ikComp.MaxFootClimbOffset);
+                    const float maxClimb = std::max(ikComp.MaxFootDropOffset, ikComp.MaxFootClimbOffset);
+                    rightOffsetTarget = std::clamp(rightOffsetTarget, minDrop, maxClimb);
 
                     if (ikComp.AlignFootToGround && glm::length2(hit.Normal) > 0.001f) {
                         glm::vec3 n = glm::normalize(hit.Normal);
                         float cosAngle = glm::dot(actorUp, n);
                         float minCos = std::cos(glm::radians(ikComp.MaxSurfaceAngleDegrees));
                         if (cosAngle >= minCos && cosAngle < 0.9999f) {
-                            rightRotTarget = InverseKinematics::RotationBetweenVectors(actorUp, n);
+                            glm::quat alignQ = InverseKinematics::RotationBetweenVectors(actorUp, n);
+                            const float maxPitchRad = glm::radians(std::max(0.0f, ikComp.MaxFootPitchDegrees));
+                            const float curAngle = glm::angle(alignQ);
+                            if (curAngle > maxPitchRad && curAngle > 1e-4f) {
+                                alignQ = glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f), alignQ, maxPitchRad / curAngle);
+                            }
+                            rightRotTarget = alignQ;
                         }
                     }
                 }
@@ -293,8 +323,8 @@ namespace Engivix {
             float effectiveLeftOffset = (ikComp.CurrentLeftOffset - ikComp.CurrentPelvisOffset) * effectiveWeight;
             float effectiveRightOffset = (ikComp.CurrentRightOffset - ikComp.CurrentPelvisOffset) * effectiveWeight;
 
-            // 5. Solve Left Leg IK
-            {
+            // 5. Solve Left Leg IK (skip when offset is negligible to preserve authored animation)
+            if (std::abs(effectiveLeftOffset) > 0.002f) {
                 glm::mat4 hipMat(1.0f), kneeMat(1.0f), footMat(1.0f);
                 if (animator->GetSocketTransform(ikComp.LeftHipBone, hipMat) &&
                     animator->GetSocketTransform(ikComp.LeftKneeBone, kneeMat) &&
@@ -325,8 +355,8 @@ namespace Engivix {
                 }
             }
 
-            // 6. Solve Right Leg IK
-            {
+            // 6. Solve Right Leg IK (skip when offset is negligible to preserve authored animation)
+            if (std::abs(effectiveRightOffset) > 0.002f) {
                 glm::mat4 hipMat(1.0f), kneeMat(1.0f), footMat(1.0f);
                 if (animator->GetSocketTransform(ikComp.RightHipBone, hipMat) &&
                     animator->GetSocketTransform(ikComp.RightKneeBone, kneeMat) &&
@@ -381,14 +411,15 @@ namespace Engivix {
 
         auto& ts = TaskScheduler::Get();
         if (workItems.size() >= 2 && ts.IsRunning() && ts.GetActiveWorkerCount() > 0) {
+            const FootIKWorkItem* itemsData = workItems.data();
             uint32_t workerCount = static_cast<uint32_t>(std::max<size_t>(2, ts.GetActiveWorkerCount()));
             uint32_t batchSize = std::max<uint32_t>(1u, static_cast<uint32_t>((workItems.size() + workerCount - 1) / workerCount));
             ts.ParallelFor(
                 static_cast<uint32_t>(workItems.size()),
                 batchSize,
-                [&](uint32_t startIndex, uint32_t batchCount) {
+                [&, itemsData](uint32_t startIndex, uint32_t batchCount) {
                     for (uint32_t i = 0; i < batchCount; ++i) {
-                        solveItem(workItems[startIndex + i]);
+                        solveItem(itemsData[startIndex + i]);
                     }
                 }
             );

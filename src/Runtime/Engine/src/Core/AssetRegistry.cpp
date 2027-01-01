@@ -125,7 +125,7 @@ namespace Engivix {
     void AssetRegistry::ProcessFile(const std::filesystem::path& filePath) {
         std::string pathStr = filePath.string();
         std::string ext = filePath.extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
 
         // Skip meta files themselves or recursive .meta files
         if (ext == ".meta" || pathStr.ends_with(".meta") || pathStr.find(".meta.") != std::string::npos) return;
@@ -161,17 +161,69 @@ namespace Engivix {
         AssetManager::ImportAsset(metadata.Handle, metadata.FilePath);
     }
 
+    namespace {
+        std::string NormalizeStemSpaces(std::string stem) {
+            std::replace(stem.begin(), stem.end(), ' ', '_');
+            return stem;
+        }
+
+        bool HasCompanionFile(const std::filesystem::path& dir, const std::string& stem, const char* ext, const char* subdir = nullptr) {
+            std::error_code ec;
+            const std::filesystem::path base = subdir ? (dir / subdir) : dir;
+            if (std::filesystem::exists(base / (stem + ext), ec)) return true;
+            const std::string underscored = NormalizeStemSpaces(stem);
+            if (underscored != stem && std::filesystem::exists(base / (underscored + ext), ec)) return true;
+            return false;
+        }
+    }
+
+    bool AssetRegistry::IsRawSourceWithCookedCompanion(const std::filesystem::path& filePath) {
+        std::string ext = filePath.extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
+        if (ext != ".fbx" && ext != ".obj" && ext != ".gltf" && ext != ".glb") {
+            return false;
+        }
+        std::string lowerPath = filePath.generic_string();
+        std::transform(lowerPath.begin(), lowerPath.end(), lowerPath.begin(), [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
+        const std::string stem = filePath.stem().string();
+        const std::filesystem::path dir = filePath.parent_path();
+        const bool hasExmesh = HasCompanionFile(dir, stem, ".exmesh") ||
+                               HasCompanionFile(dir, stem, ".exmesh", "Models");
+        const bool hasExanim = HasCompanionFile(dir, stem, ".exanim") ||
+                               HasCompanionFile(dir, stem, ".exanim", "Animations");
+        const bool inAnimDir = (ext == ".fbx") && (lowerPath.find("/animations/") != std::string::npos);
+        return hasExmesh || hasExanim || inAnimDir;
+    }
+
     AssetType AssetRegistry::DetermineAssetType(const std::filesystem::path& filePath) {
         std::string filename = filePath.filename().string();
         std::string ext = filePath.extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
 
         if (ext == ".meta" || filename.find(".meta.") != std::string::npos || filePath.string().ends_with(".meta"))
             return AssetType::Unknown;
 
         if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" || ext == ".dds" || ext == ".webp") 
             return AssetType::Texture2D;
-        if (ext == ".obj" || ext == ".fbx" || ext == ".gltf" || ext == ".glb" || ext == ".exmesh") 
+        if (ext == ".fbx") {
+            // If this FBX is an animation-only clip (inside an Animations folder, or already
+            // converted to a companion .exanim without a companion .exmesh), classify it as Animation.
+            // Check both original stem and space->underscore stem (SmartAssetPipeline naming).
+            std::string lowerPath = filePath.generic_string();
+            std::transform(lowerPath.begin(), lowerPath.end(), lowerPath.begin(), [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
+            const std::string stem = filePath.stem().string();
+            const std::filesystem::path dir = filePath.parent_path();
+            const bool hasExmesh = HasCompanionFile(dir, stem, ".exmesh") ||
+                                   HasCompanionFile(dir, stem, ".exmesh", "Models");
+            const bool hasExanim = HasCompanionFile(dir, stem, ".exanim") ||
+                                   HasCompanionFile(dir, stem, ".exanim", "Animations");
+            const bool inAnimationsDir = lowerPath.find("/animations/") != std::string::npos;
+            if (!hasExmesh && (hasExanim || inAnimationsDir)) {
+                return AssetType::Animation;
+            }
+            return AssetType::Mesh;
+        }
+        if (ext == ".obj" || ext == ".gltf" || ext == ".glb" || ext == ".exmesh")
             return AssetType::Mesh;
         if (ext == ".wav" || ext == ".mp3" || ext == ".ogg") 
             return AssetType::Unknown; // audio, not registered as asset type for now
@@ -522,8 +574,10 @@ namespace Engivix {
 
     void AssetRegistry::InvalidateThumbnail(const std::string& path) {
         std::string canonicalPath = CanonicalizePath(path);
+        FOnThumbnailInvalidated callbackCopy;
         {
             std::lock_guard<std::recursive_mutex> lock(s_Mutex);
+            callbackCopy = s_ThumbnailInvalidatedCallback;
             auto it = s_PathToHandleMap.find(canonicalPath);
             if (it != s_PathToHandleMap.end()) {
                 auto regIt = s_Registry.find(it->second);
@@ -553,14 +607,14 @@ namespace Engivix {
             }
         }
 
-        if (s_ThumbnailInvalidatedCallback) {
-            s_ThumbnailInvalidatedCallback(path);
+        if (callbackCopy) {
+            callbackCopy(path);
         }
     }
 
     static bool IsNativeAsset(const std::string& path) {
         std::string ext = std::filesystem::path(path).extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
         return ext == ".exbp" || ext == ".exmat" || ext == ".exlvl" || ext == ".exprefab" || ext == ".exasset";
     }
 
@@ -613,6 +667,14 @@ namespace Engivix {
                     else if (tStr == "Animation") outMetadata.Type = AssetType::Animation;
                 }
             }
+            // Self-heal stale .fbx.meta files that cached Type=Mesh before companion .exanim existed
+            if (outMetadata.Type == AssetType::Mesh && !outMetadata.FilePath.empty()) {
+                const std::string resolvedCheck = VFS::Resolve(outMetadata.FilePath);
+                const std::filesystem::path checkPath = !resolvedCheck.empty() ? std::filesystem::path(resolvedCheck) : std::filesystem::path(outMetadata.FilePath);
+                if (DetermineAssetType(checkPath) == AssetType::Animation) {
+                    outMetadata.Type = AssetType::Animation;
+                }
+            }
             if (j.contains("Tags")) outMetadata.Tags = j["Tags"].get<std::vector<std::string>>();
             if (j.contains("ThumbnailPath")) outMetadata.ThumbnailPath = j["ThumbnailPath"].get<std::string>();
             if (j.contains("SourceFilePath") && j["SourceFilePath"].is_string()) {
@@ -637,9 +699,15 @@ namespace Engivix {
         }
 
         std::string writePath = isNative ? assetPath : (assetPath + ".meta");
+        std::error_code ec;
+        if (!std::filesystem::exists(writePath, ec)) {
+            std::string resolvedWrite = VFS::Resolve(writePath);
+            if (!resolvedWrite.empty()) {
+                writePath = std::move(resolvedWrite);
+            }
+        }
 
         nlohmann::json j;
-        std::error_code ec;
         if (std::filesystem::exists(writePath, ec)) {
             // Preserve existing native asset data or SmartAssetPipeline importer metadata (.meta)
             std::ifstream in(writePath);
@@ -655,7 +723,25 @@ namespace Engivix {
         j["Name"] = metadata.Name;
         j["Type"] = static_cast<uint8_t>(metadata.Type);
         j["Tags"] = metadata.Tags;
-        j["ThumbnailPath"] = metadata.ThumbnailPath;
+        std::string serializedThumb = metadata.ThumbnailPath;
+        if (!serializedThumb.empty()) {
+            const std::string projRoot = VFS::GetActiveProjectRoot();
+            if (!projRoot.empty()) {
+                std::error_code ec;
+                std::filesystem::path normThumb = std::filesystem::path(serializedThumb).lexically_normal();
+                std::filesystem::path normRoot = std::filesystem::path(projRoot).lexically_normal();
+                if (normThumb.is_absolute()) {
+                    std::filesystem::path rel = normThumb.lexically_relative(normRoot);
+                    if (!rel.empty() && rel.native().find(L"..") != 0) {
+                        serializedThumb = rel.generic_string();
+                    }
+                }
+            } else {
+                std::string virt = VFS::ToVirtualPath(serializedThumb);
+                if (!virt.empty()) serializedThumb = virt;
+            }
+        }
+        j["ThumbnailPath"] = serializedThumb;
         if (!metadata.SourceFilePath.empty()) {
             j["SourceFilePath"] = metadata.SourceFilePath;
         }
@@ -668,22 +754,14 @@ namespace Engivix {
     }
 
     std::string AssetRegistry::CanonicalizePath(const std::string& path) {
-        std::filesystem::path p(path);
-        p = p.lexically_normal();
-
-        std::string pathStr = p.string();
-        
-        // Unify slashes to forward slashes
-        std::replace(pathStr.begin(), pathStr.end(), '\\', '/');
-
-        // Force lower-case for robust case-insensitive lookups (Windows style)
-        std::transform(pathStr.begin(), pathStr.end(), pathStr.begin(), ::tolower);
-
+        if (path.empty()) return "";
+        // Store canonical VFS-relative paths (e.g. "enginecontent/...", "content/...") directly in AssetRegistry
+        // so projects remain 100% portable across machines and Debug/Release build directories.
+        std::string pathStr = VFS::ToVirtualPath(path);
         // Strip trailing slashes
-        if (pathStr.length() > 1 && pathStr.back() == '/') {
+        while (pathStr.length() > 1 && pathStr.back() == '/') {
             pathStr.pop_back();
         }
-
         return pathStr;
     }
 

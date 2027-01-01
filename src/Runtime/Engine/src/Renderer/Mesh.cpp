@@ -727,12 +727,16 @@ namespace Engivix {
 
         Assimp::Importer importer;
         importer.SetPropertyFloat(AI_CONFIG_GLOBAL_SCALE_FACTOR_KEY, scale);
+#ifdef AI_CONFIG_IMPORT_FBX_PRESERVE_PIVOTS
+        importer.SetPropertyBool(AI_CONFIG_IMPORT_FBX_PRESERVE_PIVOTS, false);
+#endif
 
         unsigned int flags = aiProcess_Triangulate
             | aiProcess_GenSmoothNormals
             | aiProcess_CalcTangentSpace
             | aiProcess_FlipUVs
             | aiProcess_JoinIdenticalVertices
+            | aiProcess_LimitBoneWeights
             | aiProcess_GlobalScale;
 
         std::vector<uint8_t> memBuf;

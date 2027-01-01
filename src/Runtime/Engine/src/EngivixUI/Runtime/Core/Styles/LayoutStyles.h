@@ -182,14 +182,14 @@ struct FSplitterStyle {
 // FScrollBoxStyle - Scrollbar styling
 // ============================================================================
 struct FScrollBoxStyle {
-    FBrush TrackBrush = FBrush::Color({0.1f, 0.1f, 0.1f, 1.0f});
-    FBrush ThumbBrush = FBrush::Color({0.4f, 0.4f, 0.4f, 1.0f});
-    FBrush ThumbHoveredBrush = FBrush::Color({0.6f, 0.6f, 0.6f, 1.0f});
-    FBrush ThumbDraggingBrush = FBrush::Color({0.7f, 0.7f, 0.7f, 1.0f});
+    FBrush TrackBrush = FBrush::Color({0.0f, 0.0f, 0.0f, 0.18f});
+    FBrush ThumbBrush = FBrush::Color({0.55f, 0.58f, 0.65f, 0.48f});
+    FBrush ThumbHoveredBrush = FBrush::Color({0.72f, 0.76f, 0.84f, 0.78f});
+    FBrush ThumbDraggingBrush = FBrush::Color({0.35f, 0.65f, 0.98f, 0.95f});
     
-    float Thickness = 10.0f;
-    float ThumbMinSize = 20.0f;
-    float ThumbRoundness = 4.0f;
+    float Thickness = 7.0f;
+    float ThumbMinSize = 28.0f;
+    float ThumbRoundness = 3.5f;
     FMargin TrackPadding = FMargin(0); // Padding around track? Or inside track?
     
     FScrollBoxStyle& trackBrush(const FBrush& b) { TrackBrush = b; return *this; }

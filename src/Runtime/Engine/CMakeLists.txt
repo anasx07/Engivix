@@ -49,7 +49,8 @@ set(SRC_FILES
     # Core Subsystems
     src/Application.cpp
     src/Audio/AudioMixer.cpp
-    src/Core/AIProjectToolkit.cpp
+    src/Audio/AudioCue.cpp
+    src/Audio/VehicleEngineAudio.cpp
     src/Core/CollaborativeSyncManager.cpp
     src/Core/GameplayHotReload.cpp
     src/Core/BlueprintIR.cpp
@@ -59,13 +60,12 @@ set(SRC_FILES
     src/Core/BlueprintCodeGenerator.cpp
     src/Core/RenderPipeline.cpp
     src/Core/AssetManager.cpp
+    src/Core/DerivedDataCache.cpp
     src/Core/AssetRegistry.cpp
     src/Core/GraphSerialization.cpp
     src/Core/GraphProcessor.cpp
     src/Core/PluginManager.cpp
     src/Core/SceneManager.cpp
-    src/Core/SmartAssetPipeline.cpp
-    src/Core/AutoSaveManager.cpp
     src/Core/PerformanceDiagnosticsManager.cpp
     src/Core/EnvironmentAtmosphereManager.cpp
     src/Core/ScalabilityManager.cpp
@@ -86,11 +86,14 @@ set(SRC_FILES
     src/Crowd/SpatialHashGrid.cpp
     src/Crowd/ORCASolver.cpp
     src/Crowd/CrowdSimulationSystem.cpp
-    src/Core/SmartBuildStripper.cpp
+    src/Crowd/VATAnimationData.cpp
+    src/VFX/RibbonTrail.cpp
     src/Animation/SkeletalAnimation.cpp
     src/Animation/InverseKinematics.cpp
     src/Animation/FootIKSystem.cpp
     src/Animation/BlendSpace2D.cpp
+    src/Animation/MotionMatching.cpp
+    src/Animation/PhysicalHitReaction.cpp
     src/Navigation/NavMesh.cpp
     src/Navigation/NavMeshManager.cpp
     
@@ -137,10 +140,12 @@ set(SRC_FILES
     src/Renderer/ShaderCache.cpp
     src/Renderer/Texture.cpp
     src/Renderer/TextureCompression.cpp
+    src/Renderer/ProceduralTextureGenerator.cpp
     src/Renderer/Framebuffer.cpp
     src/Renderer/Mesh.cpp
     src/Renderer/Meshlet.cpp
     src/Renderer/MeshLODGenerator.cpp
+    src/Renderer/MeshLODAutomation.cpp
     src/Renderer/ShaderPreprocessor.cpp
     src/Renderer/Frustum.cpp
     src/Renderer/OcclusionCuller.cpp
@@ -151,6 +156,10 @@ set(SRC_FILES
     src/Renderer/PostProcess.cpp
     src/Renderer/AutoExposure.cpp
     src/Renderer/MaterialGraph.cpp
+    src/Renderer/MaterialGraphCompilerCommonNodes.cpp
+    src/Renderer/MaterialGraphCompilerGLSL.cpp
+    src/Renderer/MaterialGraphCompilerHLSL.cpp
+    src/Renderer/MaterialGraphCompilerEXSH.cpp
     src/Renderer/MaterialSerializer.cpp
     src/Renderer/MasterMaterialTemplates.cpp
     src/Renderer/GPUProfiler.cpp
@@ -285,6 +294,7 @@ add_custom_command(TARGET Engine POST_BUILD
 add_library(Engivix.Renderer SHARED
     src/Renderer/NVRHI/NVRHIViewport.cpp
     src/Renderer/NVRHI/NVRHISceneRenderer.cpp
+    src/Renderer/NVRHI/NVRHISceneRenderer_Shadows.cpp
     src/Renderer/NVRHI/NVRHISceneRenderer_RayTracing.cpp
     src/Renderer/NVRHI/NVRHISceneRenderer_Subsurface.cpp
     src/Renderer/NVRHI/NVRHISceneRenderer_PostProcess.cpp
@@ -293,12 +303,14 @@ add_library(Engivix.Renderer SHARED
     src/Renderer/NVRHI/NVRHISceneRenderer_GPUDriven.cpp
     src/Renderer/NVRHI/NVRHISceneRenderer_Deferred.cpp
     src/Renderer/NVRHI/NVRHISceneRenderer_Overlay.cpp
+    src/Renderer/NVRHI/NVRHISceneRenderer_Accessors.cpp
     src/Renderer/NVRHI/NVRHIRenderGraph.cpp
     src/Renderer/NVRHI/GPUScene.cpp
     src/Renderer/NVRHI/VirtualShadowMap.cpp
     src/Renderer/NVRHI/GPUOcclusionCulling.cpp
     src/Renderer/NVRHI/DDGIVolume.cpp
     src/Renderer/NVRHI/TemporalSuperResolution.cpp
+    src/Renderer/NVRHI/NeDOClothSolver.cpp
 )
 
 if(TARGET EngivixUHT)
@@ -343,6 +355,7 @@ target_precompile_headers(Engivix.Renderer PRIVATE
     <glm/gtc/matrix_transform.hpp>
     <entt/entt.hpp>
     <nlohmann/json.hpp>
+    <nvrhi/nvrhi.h>
     <spdlog/spdlog.h>
 )
 

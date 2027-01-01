@@ -61,15 +61,6 @@ namespace Engivix {
         std::unordered_map<int, ShaderSourceLocation> m_Mappings;
     };
 
-    struct MaterialShaderIRNode {
-        std::string NodeId;
-        std::string NodeTitle;
-        std::string NodeType;
-        std::string OutputType;
-        std::string Expression;
-        std::vector<std::string> Instructions;
-    };
-
     struct MaterialTextureBinding {
         std::string Name;
         std::string NodeId;
@@ -90,6 +81,62 @@ namespace Engivix {
         Float4,
         Texture2D,
         TextureCube
+    };
+
+    enum class MaterialIROperation : uint8_t {
+        Unknown = 0,
+        Add,
+        Subtract,
+        Multiply,
+        Divide,
+        Minimum,
+        Maximum,
+        LinearInterpolate,
+        Power,
+        Saturate,
+        Clamp,
+        Absolute,
+        OneMinus,
+        Sine,
+        Cosine,
+        Floor,
+        Ceil,
+        Fraction,
+        SmoothStep,
+        Step,
+        DotProduct,
+        CrossProduct,
+        Normalize,
+        MakeFloat3,
+        MakeFloat4,
+        AppendVector,
+        ComponentMask,
+        TextureCoordinate,
+        TextureSample,
+        NormalMapSample,
+        TextureParameter,
+        TextureObject
+    };
+
+    struct MaterialShaderIRPin {
+        std::string PinId;
+        std::string PinName;
+        MaterialValueType Type = MaterialValueType::Unknown;
+        std::string DefaultValue;
+        std::string LinkedNodeId;
+        std::string LinkedPinId;
+    };
+
+    struct MaterialShaderIRNode {
+        std::string NodeId;
+        std::string NodeTitle;
+        std::string NodeType;
+        MaterialIROperation Operation = MaterialIROperation::Unknown;
+        std::string OutputType;
+        std::string Expression;
+        std::vector<std::string> Instructions;
+        std::vector<MaterialShaderIRPin> Inputs;
+        std::vector<MaterialShaderIRPin> Outputs;
     };
 
     ENGIVIX_API std::string MaterialValueTypeToString(MaterialValueType type);
@@ -153,13 +200,16 @@ public:
 
     const ShaderSourceMap& GetSourceMap() const { return m_SourceMap; }
     const std::vector<MaterialShaderIRNode>& GetIRNodes() const { return m_IRNodes; }
+    MaterialIROperation GetIROperation(const Engivix::UI::GraphNode* node) const;
 
     // Step 8: Type Inference Pass
     bool InferTypes(Ref<Engivix::UI::Graph> graph, const std::vector<Engivix::UI::GraphNode*>& order, CompileResult& outResult);
     MaterialValueType GetPinInferredType(Engivix::UI::GraphPin* pin) const;
+    bool HasInferredTypes() const { return !m_InferredPinTypes.empty(); }
     std::string GetPinInferredHLSLType(Engivix::UI::GraphPin* pin) const;
     MaterialValueType GetPromotedType(MaterialValueType a, MaterialValueType b) const;
     void ClearInferredTypes();
+    void IndexIRNodes();
 
 private:
     struct NodeCode {
@@ -187,12 +237,14 @@ private:
     // Caching members
     std::string m_CachedSignatureGLSL;
     std::string m_CachedGLSL;
+    std::vector<MaterialShaderIRNode> m_CachedIRNodesGLSL;
 
     std::string m_CachedSignatureEXSH;
     std::string m_CachedEXSH;
 
     std::string m_CachedSignatureHLSL;
     CompileResult m_CachedResultHLSL;
+    std::vector<MaterialShaderIRNode> m_CachedIRNodesHLSL;
 
     std::string m_CachedSignatureValidate;
     std::string m_CachedValidateError;
@@ -201,6 +253,7 @@ private:
     // Type inference maps
     std::unordered_map<const Engivix::UI::GraphPin*, MaterialValueType> m_InferredPinTypes;
     std::unordered_map<std::string, MaterialValueType> m_InferredPinTypesById;
+    std::unordered_map<std::string, MaterialIROperation> m_IRNodeOperations;
 };
 
 }

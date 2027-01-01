@@ -19,6 +19,7 @@
 #include "Engivix/Core/MessageQueue.h"
 #include "Engivix/UI/IGUI.h"
 #include <fstream>
+#include <string_view>
 #include <nlohmann/json.hpp>
 #include "Engivix/Reflect/ClassDB.h"
 
@@ -277,7 +278,7 @@ namespace Engivix {
 
         if (self) {
             auto entity = self->GetEntity();
-            if (entity.HasComponent<CharacterControllerComponent>()) {
+            if (entity.IsValid() && entity.HasComponent<CharacterControllerComponent>()) {
                 if (auto scene = entity.GetScene()) {
                     if (auto physics = scene->GetPhysicsWorld()) {
                         physics->JumpCharacter((uint32_t)entity.GetHandle(), speed);
@@ -299,13 +300,13 @@ namespace Engivix {
 
         if (self) {
             auto entity = self->GetEntity();
-            if (entity.HasComponent<CharacterControllerComponent>()) {
+            if (entity.IsValid() && entity.HasComponent<CharacterControllerComponent>()) {
                 if (auto scene = entity.GetScene()) {
                     if (auto physics = scene->GetPhysicsWorld()) {
                         physics->MoveCharacter((uint32_t)entity.GetHandle(), glm::vec3(x, y, z), 0.0f);
                     }
                 }
-            } else if (entity.HasComponent<RigidbodyComponent>()) {
+            } else if (entity.IsValid() && entity.HasComponent<RigidbodyComponent>()) {
                 if (auto scene = entity.GetScene()) {
                     if (auto physics = scene->GetPhysicsWorld()) {
                         physics->SetLinearVelocity((uint32_t)entity.GetHandle(), glm::vec3(x, y, z));
@@ -421,7 +422,7 @@ namespace Engivix {
             for (const auto& compName : includeList) {
                 bool hasComp = false;
                 ForEachComponent(AllComponents{}, [&]<typename T>() {
-                    if (std::string(T::GetTypeName()) == compName) {
+                    if (std::string_view(T::GetTypeName()) == compName) {
                         if (reg.template any_of<T>(ent)) {
                             hasComp = true;
                         }
@@ -438,7 +439,7 @@ namespace Engivix {
             for (const auto& compName : excludeList) {
                 bool hasComp = false;
                 ForEachComponent(AllComponents{}, [&]<typename T>() {
-                    if (std::string(T::GetTypeName()) == compName) {
+                    if (std::string_view(T::GetTypeName()) == compName) {
                         if (reg.template any_of<T>(ent)) {
                             hasComp = true;
                         }
@@ -456,7 +457,7 @@ namespace Engivix {
                 bool matchesOr = false;
                 for (const auto& compName : orList) {
                     ForEachComponent(AllComponents{}, [&]<typename T>() {
-                        if (std::string(T::GetTypeName()) == compName) {
+                        if (std::string_view(T::GetTypeName()) == compName) {
                             if (reg.template any_of<T>(ent)) {
                                 matchesOr = true;
                             }
@@ -516,7 +517,7 @@ namespace Engivix {
         LuaScript* self = (LuaScript*)lua_touserdata(L, -1);
         lua_pop(L, 1);
 
-        if (self && self->GetEntity().HasComponent<TransformComponent>()) {
+        if (self && self->GetEntity().IsValid() && self->GetEntity().HasComponent<TransformComponent>()) {
             auto& pos = self->GetEntity().GetComponent<TransformComponent>().Translation;
             lua_pushnumber(L, pos.x);
             lua_pushnumber(L, pos.y);
@@ -535,7 +536,7 @@ namespace Engivix {
         LuaScript* self = (LuaScript*)lua_touserdata(L, -1);
         lua_pop(L, 1);
 
-        if (self && self->GetEntity().HasComponent<TransformComponent>()) {
+        if (self && self->GetEntity().IsValid() && self->GetEntity().HasComponent<TransformComponent>()) {
             auto& tc = self->GetEntity().GetComponent<TransformComponent>();
             tc.Translation = { x, y, z };
             tc.DirtyTick++;
@@ -543,7 +544,12 @@ namespace Engivix {
         return 0;
     }
 
-    static nlohmann::json LuaValueToJson(lua_State* L, int idx) {
+    static constexpr int kMaxLuaJsonDepth = 64;
+
+    static nlohmann::json LuaValueToJson(lua_State* L, int idx, int depth = 0) {
+        if (depth >= kMaxLuaJsonDepth) {
+            return nullptr;
+        }
         int type = lua_type(L, idx);
         switch (type) {
             case LUA_TNIL:
@@ -560,31 +566,33 @@ namespace Engivix {
             case LUA_TSTRING:
                 return lua_tostring(L, idx);
             case LUA_TTABLE: {
+                if (!lua_checkstack(L, 4)) return nullptr;
+                const int absIdx = lua_absindex(L, idx);
                 nlohmann::json j;
                 bool isArray = true;
                 size_t arrayLen = 0;
                 
                 lua_pushnil(L);
-                while (lua_next(L, idx < 0 ? idx - 1 : idx) != 0) {
+                while (lua_next(L, absIdx) != 0) {
                     if (lua_type(L, -2) != LUA_TNUMBER || !lua_isinteger(L, -2)) {
                         isArray = false;
-                        lua_pop(L, 1);
+                        lua_pop(L, 2); // pop both value AND key
                         break;
                     }
                     int64_t key = lua_tointeger(L, -2);
                     if (key <= 0) {
                         isArray = false;
-                        lua_pop(L, 1);
+                        lua_pop(L, 2); // pop both value AND key
                         break;
                     }
-                    arrayLen = std::max(arrayLen, (size_t)key);
+                    arrayLen = std::max(arrayLen, static_cast<size_t>(key));
                     lua_pop(L, 1);
                 }
 
                 if (isArray) {
                     size_t actualCount = 0;
                     lua_pushnil(L);
-                    while (lua_next(L, idx < 0 ? idx - 1 : idx) != 0) {
+                    while (lua_next(L, absIdx) != 0) {
                         actualCount++;
                         lua_pop(L, 1);
                     }
@@ -596,14 +604,14 @@ namespace Engivix {
                 if (isArray && arrayLen > 0) {
                     j = nlohmann::json::array();
                     for (size_t i = 1; i <= arrayLen; ++i) {
-                        lua_rawgeti(L, idx, (int)i);
-                        j.push_back(LuaValueToJson(L, -1));
+                        lua_rawgeti(L, absIdx, static_cast<lua_Integer>(i));
+                        j.push_back(LuaValueToJson(L, -1, depth + 1));
                         lua_pop(L, 1);
                     }
                 } else {
                     j = nlohmann::json::object();
                     lua_pushnil(L);
-                    while (lua_next(L, idx < 0 ? idx - 1 : idx) != 0) {
+                    while (lua_next(L, absIdx) != 0) {
                         std::string key;
                         if (lua_type(L, -2) == LUA_TSTRING) {
                             key = lua_tostring(L, -2);
@@ -612,7 +620,7 @@ namespace Engivix {
                         } else {
                             key = "unsupported_key";
                         }
-                        j[key] = LuaValueToJson(L, -1);
+                        j[key] = LuaValueToJson(L, -1, depth + 1);
                         lua_pop(L, 1);
                     }
                 }
@@ -623,7 +631,11 @@ namespace Engivix {
         }
     }
 
-    static void JsonToLuaValue(lua_State* L, const nlohmann::json& j) {
+    static void JsonToLuaValue(lua_State* L, const nlohmann::json& j, int depth = 0) {
+        if (depth >= kMaxLuaJsonDepth || !lua_checkstack(L, 4)) {
+            lua_pushnil(L);
+            return;
+        }
         if (j.is_null()) {
             lua_pushnil(L);
         } else if (j.is_boolean()) {
@@ -639,14 +651,14 @@ namespace Engivix {
         } else if (j.is_array()) {
             lua_newtable(L);
             for (size_t i = 0; i < j.size(); ++i) {
-                JsonToLuaValue(L, j[i]);
-                lua_rawseti(L, -2, (int)(i + 1));
+                JsonToLuaValue(L, j[i], depth + 1);
+                lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
             }
         } else if (j.is_object()) {
             lua_newtable(L);
             for (auto it = j.begin(); it != j.end(); ++it) {
                 lua_pushstring(L, it.key().c_str());
-                JsonToLuaValue(L, it.value());
+                JsonToLuaValue(L, it.value(), depth + 1);
                 lua_settable(L, -3);
             }
         } else {
@@ -785,6 +797,26 @@ namespace Engivix {
         return 0;
     }
 
+    // Never lock sm.MeshCached to AssetManager's async placeholder cube!
+    static Ref<Skeleton> ResolveEntitySkeleton(Entity entity, AnimatorComponent& anim) {
+        if (entity.HasComponent<SkeletalMeshComponent>()) {
+            auto& sm = entity.GetComponent<SkeletalMeshComponent>();
+            if (sm.MeshCached && sm.MeshCached->GetSkeleton()) {
+                return sm.MeshCached->GetSkeleton();
+            }
+            if (sm.MeshData && AssetManager::IsAssetLoaded(sm.MeshData)) {
+                auto realMesh = AssetManager::GetMesh(sm.MeshData);
+                if (realMesh) {
+                    sm.MeshCached = realMesh;
+                    if (auto skel = realMesh->GetSkeleton()) return skel;
+                }
+            } else {
+                sm.MeshCached = nullptr; // Clear stale placeholder if cached prematurely
+            }
+        }
+        return anim.RuntimeAnimator ? anim.RuntimeAnimator->GetSkeleton() : nullptr;
+    }
+
     static int Lua_PlayAnimation(lua_State* L) {
         const char* animPath = luaL_checkstring(L, 1);
         bool loop = lua_isboolean(L, 2) ? (bool)lua_toboolean(L, 2) : true;
@@ -795,11 +827,7 @@ namespace Engivix {
 
         if (self && self->GetEntity().HasComponent<AnimatorComponent>()) {
             auto& anim = self->GetEntity().GetComponent<AnimatorComponent>();
-            Ref<Skeleton> skeleton = nullptr;
-            if (self->GetEntity().HasComponent<SkeletalMeshComponent>()) {
-                auto& sm = self->GetEntity().GetComponent<SkeletalMeshComponent>();
-                if (sm.MeshData) { if (!sm.MeshCached) sm.MeshCached = AssetManager::GetMesh(sm.MeshData); if (sm.MeshCached) skeleton = sm.MeshCached->GetSkeleton(); }
-            }
+            Ref<Skeleton> skeleton = ResolveEntitySkeleton(self->GetEntity(), anim);
             anim.Play(animPath, skeleton, loop);
         }
         return 0;
@@ -816,14 +844,182 @@ namespace Engivix {
 
         if (self && self->GetEntity().HasComponent<AnimatorComponent>()) {
             auto& anim = self->GetEntity().GetComponent<AnimatorComponent>();
-            Ref<Skeleton> skeleton = nullptr;
-            if (self->GetEntity().HasComponent<SkeletalMeshComponent>()) {
-                auto& sm = self->GetEntity().GetComponent<SkeletalMeshComponent>();
-                if (sm.MeshData) { if (!sm.MeshCached) sm.MeshCached = AssetManager::GetMesh(sm.MeshData); if (sm.MeshCached) skeleton = sm.MeshCached->GetSkeleton(); }
-            }
+            Ref<Skeleton> skeleton = ResolveEntitySkeleton(self->GetEntity(), anim);
             anim.CrossFade(targetAnim, skeleton, duration, loop);
         }
         return 0;
+    }
+
+    static int Lua_SetAnimationSpeed(lua_State* L) {
+        float speed = lua_isnumber(L, 1) ? static_cast<float>(lua_tonumber(L, 1)) : 1.0f;
+        speed = std::clamp(speed, 0.0f, 4.0f);
+        lua_getfield(L, LUA_REGISTRYINDEX, "self");
+        LuaScript* self = (LuaScript*)lua_touserdata(L, -1);
+        lua_pop(L, 1);
+        if (self && self->GetEntity().HasComponent<AnimatorComponent>()) {
+            auto& anim = self->GetEntity().GetComponent<AnimatorComponent>();
+            anim.PlaybackSpeed = speed;
+            if (anim.RuntimeAnimator) {
+                anim.RuntimeAnimator->SetPlaybackSpeed(speed);
+            }
+        }
+        return 0;
+    }
+
+    static int Lua_SetInertializationEnabled(lua_State* L) {
+        bool enabled = lua_toboolean(L, 1) != 0;
+        lua_getfield(L, LUA_REGISTRYINDEX, "self");
+        LuaScript* self = (LuaScript*)lua_touserdata(L, -1);
+        lua_pop(L, 1);
+        if (self && self->GetEntity().HasComponent<AnimatorComponent>()) {
+            auto& anim = self->GetEntity().GetComponent<AnimatorComponent>();
+            if (!anim.RuntimeAnimator) anim.RuntimeAnimator = CreateRef<Animator>();
+            anim.RuntimeAnimator->SetInertializationEnabled(enabled);
+        }
+        return 0;
+    }
+
+    static int Lua_PlayUpperBodyLayer(lua_State* L) {
+        const char* animPath = luaL_checkstring(L, 1);
+        float weight = lua_isnumber(L, 2) ? (float)lua_tonumber(L, 2) : 1.0f;
+        bool loop = lua_isboolean(L, 3) ? (bool)lua_toboolean(L, 3) : false;
+        const char* maskBone = lua_isstring(L, 4) ? lua_tostring(L, 4) : "Spine";
+
+        lua_getfield(L, LUA_REGISTRYINDEX, "self");
+        LuaScript* self = (LuaScript*)lua_touserdata(L, -1);
+        lua_pop(L, 1);
+
+        if (self && self->GetEntity().HasComponent<AnimatorComponent>()) {
+            auto& anim = self->GetEntity().GetComponent<AnimatorComponent>();
+            Ref<Skeleton> skeleton = ResolveEntitySkeleton(self->GetEntity(), anim);
+            if (!anim.RuntimeAnimator) anim.RuntimeAnimator = CreateRef<Animator>(skeleton);
+            else if (skeleton && !anim.RuntimeAnimator->GetSkeleton()) anim.RuntimeAnimator->SetSkeleton(skeleton);
+            if (auto clip = AnimationClip::LoadFromFile(animPath, skeleton)) {
+                anim.RuntimeAnimator->PlayUpperBodyLayer(clip, weight, loop, maskBone);
+            }
+        }
+        return 0;
+    }
+
+    static int Lua_ClearUpperBodyLayer(lua_State* L) {
+        lua_getfield(L, LUA_REGISTRYINDEX, "self");
+        LuaScript* self = (LuaScript*)lua_touserdata(L, -1);
+        lua_pop(L, 1);
+
+        if (self && self->GetEntity().HasComponent<AnimatorComponent>()) {
+            auto& anim = self->GetEntity().GetComponent<AnimatorComponent>();
+            if (anim.RuntimeAnimator) anim.RuntimeAnimator->ClearUpperBodyLayer();
+        }
+        return 0;
+    }
+
+    static int Lua_TriggerHitReaction(lua_State* L) {
+        const float dx = (float)luaL_checknumber(L, 1);
+        const float dy = (float)luaL_checknumber(L, 2);
+        const float dz = (float)luaL_checknumber(L, 3);
+        const float impulse = lua_isnumber(L, 4) ? (float)lua_tonumber(L, 4) : 120.0f;
+        const char* boneName = lua_isstring(L, 5) ? lua_tostring(L, 5) : "";
+
+        lua_getfield(L, LUA_REGISTRYINDEX, "self");
+        LuaScript* self = (LuaScript*)lua_touserdata(L, -1);
+        lua_pop(L, 1);
+
+        if (self && self->GetEntity().HasComponent<AnimatorComponent>()) {
+            auto& anim = self->GetEntity().GetComponent<AnimatorComponent>();
+            if (anim.RuntimeAnimator) {
+                anim.RuntimeAnimator->TriggerHitReaction(glm::vec3(dx, dy, dz), impulse, boneName);
+            }
+        }
+        return 0;
+    }
+
+    static int Lua_SetMotionMatchingEnabled(lua_State* L) {
+        const bool enabled = lua_toboolean(L, 1) != 0;
+        lua_getfield(L, LUA_REGISTRYINDEX, "self");
+        LuaScript* self = (LuaScript*)lua_touserdata(L, -1);
+        lua_pop(L, 1);
+
+        if (self && self->GetEntity().HasComponent<AnimatorComponent>()) {
+            auto& anim = self->GetEntity().GetComponent<AnimatorComponent>();
+            if (anim.RuntimeAnimator) {
+                anim.RuntimeAnimator->SetMotionMatchingEnabled(enabled);
+            }
+        }
+        return 0;
+    }
+
+    static int Lua_AddMotionPose(lua_State* L) {
+        const char* clipPath = luaL_checkstring(L, 1);
+        const float vx = (float)luaL_checknumber(L, 2);
+        const float vz = (float)luaL_checknumber(L, 3);
+        const float fx = lua_isnumber(L, 4) ? (float)lua_tonumber(L, 4) : 0.0f;
+        const float fz = lua_isnumber(L, 5) ? (float)lua_tonumber(L, 5) : 1.0f;
+        const float timestamp = lua_isnumber(L, 6) ? (float)lua_tonumber(L, 6) : 0.0f;
+
+        lua_getfield(L, LUA_REGISTRYINDEX, "self");
+        LuaScript* self = (LuaScript*)lua_touserdata(L, -1);
+        lua_pop(L, 1);
+
+        if (self && self->GetEntity().HasComponent<AnimatorComponent>()) {
+            auto& anim = self->GetEntity().GetComponent<AnimatorComponent>();
+            if (anim.RuntimeAnimator) {
+                anim.RuntimeAnimator->AddMotionPose(clipPath, timestamp, glm::vec2(vx, vz), glm::vec2(fx, fz));
+            }
+        }
+        return 0;
+    }
+
+    static int Lua_UpdateMotionMatching(lua_State* L) {
+        const float vx = (float)luaL_checknumber(L, 1);
+        const float vz = (float)luaL_checknumber(L, 2);
+        const float fx = (float)luaL_checknumber(L, 3);
+        const float fz = (float)luaL_checknumber(L, 4);
+        const float dt = (float)luaL_checknumber(L, 5);
+        const float blendDur = lua_isnumber(L, 6) ? (float)lua_tonumber(L, 6) : 0.15f;
+
+        lua_getfield(L, LUA_REGISTRYINDEX, "self");
+        LuaScript* self = (LuaScript*)lua_touserdata(L, -1);
+        lua_pop(L, 1);
+
+        bool changed = false;
+        if (self && self->GetEntity().HasComponent<AnimatorComponent>()) {
+            auto& anim = self->GetEntity().GetComponent<AnimatorComponent>();
+            if (anim.RuntimeAnimator) {
+                changed = anim.RuntimeAnimator->UpdateMotionMatching(glm::vec2(vx, vz), glm::vec2(fx, fz), dt, blendDur);
+            }
+        }
+        lua_pushboolean(L, changed ? 1 : 0);
+        return 1;
+    }
+
+    static int Lua_SetRootMotionEnabled(lua_State* L) {
+        bool enabled = lua_toboolean(L, 1) != 0;
+
+        lua_getfield(L, LUA_REGISTRYINDEX, "self");
+        LuaScript* self = (LuaScript*)lua_touserdata(L, -1);
+        lua_pop(L, 1);
+
+        if (self && self->GetEntity().HasComponent<AnimatorComponent>()) {
+            auto& anim = self->GetEntity().GetComponent<AnimatorComponent>();
+            if (anim.RuntimeAnimator) anim.RuntimeAnimator->SetRootMotionEnabled(enabled);
+        }
+        return 0;
+    }
+
+    static int Lua_ConsumeRootMotionDelta(lua_State* L) {
+        lua_getfield(L, LUA_REGISTRYINDEX, "self");
+        LuaScript* self = (LuaScript*)lua_touserdata(L, -1);
+        lua_pop(L, 1);
+
+        glm::vec3 d(0.0f);
+        if (self && self->GetEntity().HasComponent<AnimatorComponent>()) {
+            auto& anim = self->GetEntity().GetComponent<AnimatorComponent>();
+            if (anim.RuntimeAnimator) d = anim.RuntimeAnimator->ConsumeRootMotionDelta();
+        }
+        lua_pushnumber(L, d.x);
+        lua_pushnumber(L, d.y);
+        lua_pushnumber(L, d.z);
+        return 3;
     }
 
     static int Lua_SetBlendWeight(lua_State* L) {
@@ -1972,6 +2168,16 @@ namespace Engivix {
         // Skeletal Animation API
         lua_register(L, "PlayAnimation", Lua_PlayAnimation);
         lua_register(L, "CrossFadeAnimation", Lua_CrossFadeAnimation);
+        lua_register(L, "SetAnimationSpeed", Lua_SetAnimationSpeed);
+        lua_register(L, "SetInertializationEnabled", Lua_SetInertializationEnabled);
+        lua_register(L, "PlayUpperBodyLayer", Lua_PlayUpperBodyLayer);
+        lua_register(L, "ClearUpperBodyLayer", Lua_ClearUpperBodyLayer);
+        lua_register(L, "TriggerHitReaction", Lua_TriggerHitReaction);
+        lua_register(L, "SetMotionMatchingEnabled", Lua_SetMotionMatchingEnabled);
+        lua_register(L, "AddMotionPose", Lua_AddMotionPose);
+        lua_register(L, "UpdateMotionMatching", Lua_UpdateMotionMatching);
+        lua_register(L, "SetRootMotionEnabled", Lua_SetRootMotionEnabled);
+        lua_register(L, "ConsumeRootMotionDelta", Lua_ConsumeRootMotionDelta);
         lua_register(L, "SetBlendWeight", Lua_SetBlendWeight);
         lua_register(L, "SetAimOffset", Lua_SetAimOffset);
         lua_register(L, "GetSocketPosition", Lua_GetSocketPosition);
@@ -2124,7 +2330,7 @@ namespace Engivix {
     }
 
     void LuaScript::ClearCachedRefs() {
-        if (L) {
+        if (L && L == s_GlobalLuaState) {
             if (m_OnCreateRef != LUA_REFNIL) {
                 luaL_unref(L, LUA_REGISTRYINDEX, m_OnCreateRef);
                 m_OnCreateRef = LUA_REFNIL;
@@ -2141,15 +2347,21 @@ namespace Engivix {
                 luaL_unref(L, LUA_REGISTRYINDEX, m_OnDestroyRef);
                 m_OnDestroyRef = LUA_REFNIL;
             }
+        } else {
+            m_OnCreateRef = LUA_REFNIL;
+            m_OnUpdateRef = LUA_REFNIL;
+            m_OnFixedUpdateRef = LUA_REFNIL;
+            m_OnDestroyRef = LUA_REFNIL;
         }
     }
 
     LuaScript::~LuaScript() {
-        *m_Alive = false;
-        if (L) {
+        if (m_Alive) *m_Alive = false;
+        if (L && L == s_GlobalLuaState) {
             ClearCachedRefs();
             if (m_EnvRef != LUA_REFNIL) {
                 luaL_unref(L, LUA_REGISTRYINDEX, m_EnvRef);
+                m_EnvRef = LUA_REFNIL;
             }
         }
     }
@@ -2235,12 +2447,13 @@ namespace Engivix {
 
         // Run OnCreate if found
         if (m_OnCreateRef != LUA_REFNIL) {
+            auto hasError = m_HasError;
             lua_rawgeti(L, LUA_REGISTRYINDEX, m_OnCreateRef); // [ OnCreate_func ]
             if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
                 const char* error = lua_tostring(L, -1);
-                ENG_CORE_ERROR("Lua OnCreate Error: {0}", error);
+                ENG_CORE_ERROR("Lua OnCreate Error: {0}", error ? error : "unknown");
                 lua_pop(L, 1); // pop error
-                *m_HasError = true;
+                *hasError = true;
             }
         }
 
@@ -2248,66 +2461,72 @@ namespace Engivix {
     }
 
     void LuaScript::TriggerReload() {
+        if (!L || L != s_GlobalLuaState) return;
         ENG_CORE_INFO("LuaScript: Event-driven hot-reloading triggered for '{}'", m_FilePath);
         *m_HasError = false;
         ClearCachedRefs();
-        if (L && m_EnvRef != LUA_REFNIL) {
+        if (m_EnvRef != LUA_REFNIL) {
             luaL_unref(L, LUA_REGISTRYINDEX, m_EnvRef);
+            m_EnvRef = LUA_REFNIL;
         }
         CreateEnvironmentTable();
         OnCreate();
     }
 
     void LuaScript::OnUpdate(float deltaTime) {
-        if (*m_HasError) return;
+        if (*m_HasError || !L || L != s_GlobalLuaState) return;
 
         if (m_OnUpdateRef != LUA_REFNIL) {
+            auto hasError = m_HasError;
             LuaSelfGuard guard(L, this);
             lua_rawgeti(L, LUA_REGISTRYINDEX, m_OnUpdateRef); // [ OnUpdate_func ]
             lua_pushnumber(L, deltaTime); // [ OnUpdate_func, dt ]
             if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
                 const char* error = lua_tostring(L, -1);
-                ENG_CORE_ERROR("Lua OnUpdate Error: {0}", error);
+                ENG_CORE_ERROR("Lua OnUpdate Error: {0}", error ? error : "unknown");
                 lua_pop(L, 1); // pop error
-                *m_HasError = true;
+                *hasError = true;
             }
         }
     }
 
     void LuaScript::OnFixedUpdate(float fixedDeltaTime) {
-        if (*m_HasError) return;
+        if (*m_HasError || !L || L != s_GlobalLuaState) return;
 
         if (m_OnFixedUpdateRef != LUA_REFNIL) {
+            auto hasError = m_HasError;
             LuaSelfGuard guard(L, this);
             lua_rawgeti(L, LUA_REGISTRYINDEX, m_OnFixedUpdateRef);
             lua_pushnumber(L, fixedDeltaTime);
             if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
                 const char* error = lua_tostring(L, -1);
-                ENG_CORE_ERROR("Lua OnFixedUpdate Error: {0}", error);
+                ENG_CORE_ERROR("Lua OnFixedUpdate Error: {0}", error ? error : "unknown");
                 lua_pop(L, 1);
-                *m_HasError = true;
+                *hasError = true;
             }
         }
     }
 
     void LuaScript::OnDestroy() {
-        if (*m_HasError) return;
+        if (*m_HasError || !L || L != s_GlobalLuaState) return;
 
         if (m_OnDestroyRef != LUA_REFNIL) {
+            auto hasError = m_HasError;
             LuaSelfGuard guard(L, this);
             lua_rawgeti(L, LUA_REGISTRYINDEX, m_OnDestroyRef); // [ OnDestroy_func ]
             if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
                 const char* error = lua_tostring(L, -1);
-                ENG_CORE_ERROR("Lua OnDestroy Error: {0}", error);
+                ENG_CORE_ERROR("Lua OnDestroy Error: {0}", error ? error : "unknown");
                 lua_pop(L, 1); // pop error
-                *m_HasError = true;
+                *hasError = true;
             }
         }
     }
 
     void LuaScript::CallMethod(const std::string& methodName) {
-        if (*m_HasError) return;
+        if (*m_HasError || !L || L != s_GlobalLuaState || m_EnvRef == LUA_REFNIL) return;
 
+        auto hasError = m_HasError;
         LuaSelfGuard guard(L, this);
 
         // Retrieve env table
@@ -2318,9 +2537,9 @@ namespace Engivix {
         if (lua_isfunction(L, -1)) {
             if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
                 const char* error = lua_tostring(L, -1);
-                ENG_CORE_ERROR("Lua Error calling {0}: {1}", methodName, error);
+                ENG_CORE_ERROR("Lua Error calling {0}: {1}", methodName, error ? error : "unknown");
                 lua_pop(L, 1); // pop error
-                *m_HasError = true;
+                *hasError = true;
             }
         } else {
             lua_pop(L, 1); // pop nil/non-func
@@ -2330,8 +2549,9 @@ namespace Engivix {
     }
 
     void LuaScript::OnCollisionBegin(Entity other) {
-        if (*m_HasError) return;
+        if (*m_HasError || !L || L != s_GlobalLuaState || m_EnvRef == LUA_REFNIL) return;
 
+        auto hasError = m_HasError;
         LuaSelfGuard guard(L, this);
 
         // Retrieve env table
@@ -2349,9 +2569,9 @@ namespace Engivix {
 
             if (lua_pcall(L, 1, 0, 0) != LUA_OK) { // [ env, err ]
                 const char* error = lua_tostring(L, -1);
-                ENG_CORE_ERROR("Lua OnCollisionBegin Error: {0}", error);
+                ENG_CORE_ERROR("Lua OnCollisionBegin Error: {0}", error ? error : "unknown");
                 lua_pop(L, 1); // pop error
-                *m_HasError = true;
+                *hasError = true;
             }
         } else {
             lua_pop(L, 1); // pop nil/non-func
@@ -2361,8 +2581,9 @@ namespace Engivix {
     }
 
     void LuaScript::OnCollisionEnd(Entity other) {
-        if (*m_HasError) return;
+        if (*m_HasError || !L || L != s_GlobalLuaState || m_EnvRef == LUA_REFNIL) return;
 
+        auto hasError = m_HasError;
         LuaSelfGuard guard(L, this);
 
         // Retrieve env table
@@ -2380,9 +2601,9 @@ namespace Engivix {
 
             if (lua_pcall(L, 1, 0, 0) != LUA_OK) { // [ env, err ]
                 const char* error = lua_tostring(L, -1);
-                ENG_CORE_ERROR("Lua OnCollisionEnd Error: {0}", error);
+                ENG_CORE_ERROR("Lua OnCollisionEnd Error: {0}", error ? error : "unknown");
                 lua_pop(L, 1); // pop error
-                *m_HasError = true;
+                *hasError = true;
             }
         } else {
             lua_pop(L, 1); // pop nil/non-func
@@ -2392,8 +2613,9 @@ namespace Engivix {
     }
 
     void LuaScript::OnTriggerEnter(Entity other) {
-        if (*m_HasError) return;
+        if (*m_HasError || !L || L != s_GlobalLuaState || m_EnvRef == LUA_REFNIL) return;
 
+        auto hasError = m_HasError;
         LuaSelfGuard guard(L, this);
 
         // Retrieve env table
@@ -2407,9 +2629,9 @@ namespace Engivix {
 
             if (lua_pcall(L, 1, 0, 0) != LUA_OK) { // [ env, err ]
                 const char* error = lua_tostring(L, -1);
-                ENG_CORE_ERROR("Lua OnTriggerEnter Error: {0}", error);
+                ENG_CORE_ERROR("Lua OnTriggerEnter Error: {0}", error ? error : "unknown");
                 lua_pop(L, 1); // pop error
-                *m_HasError = true;
+                *hasError = true;
             }
         } else {
             lua_pop(L, 1); // pop nil/non-func
@@ -2419,8 +2641,10 @@ namespace Engivix {
     }
 
     void LuaScript::OnAnimNotify(const AnimNotifyEvent& notify) {
-        if (*m_HasError) return;
+        if (*m_HasError || !L || L != s_GlobalLuaState || m_EnvRef == LUA_REFNIL) return;
 
+        auto alive = m_Alive;
+        auto hasError = m_HasError;
         LuaSelfGuard guard(L, this);
 
         lua_rawgeti(L, LUA_REGISTRYINDEX, m_EnvRef); // [ env ]
@@ -2432,24 +2656,24 @@ namespace Engivix {
             lua_pushstring(L, notify.Payload.c_str());
             if (lua_pcall(L, 2, 0, 0) != LUA_OK) {
                 const char* error = lua_tostring(L, -1);
-                ENG_CORE_ERROR("Lua OnAnimNotify Error: {0}", error);
+                ENG_CORE_ERROR("Lua OnAnimNotify Error: {0}", error ? error : "unknown");
                 lua_pop(L, 1);
-                *m_HasError = true;
+                *hasError = true;
             }
         } else {
             lua_pop(L, 1);
         }
 
         // 2. Also allow direct handler named after notify (e.g. function Footstep_Left(payload))
-        if (!*m_HasError && !notify.Name.empty()) {
+        if (*alive && !*hasError && !notify.Name.empty()) {
             lua_getfield(L, -1, notify.Name.c_str());
             if (lua_isfunction(L, -1)) {
                 lua_pushstring(L, notify.Payload.c_str());
                 if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
                     const char* error = lua_tostring(L, -1);
-                    ENG_CORE_ERROR("Lua AnimNotify '{}' Error: {}", notify.Name, error);
+                    ENG_CORE_ERROR("Lua AnimNotify '{}' Error: {}", notify.Name, error ? error : "unknown");
                     lua_pop(L, 1);
-                    *m_HasError = true;
+                    *hasError = true;
                 }
             } else {
                 lua_pop(L, 1);
@@ -2460,8 +2684,9 @@ namespace Engivix {
     }
 
     void LuaScript::OnTriggerExit(Entity other) {
-        if (*m_HasError) return;
+        if (*m_HasError || !L || L != s_GlobalLuaState || m_EnvRef == LUA_REFNIL) return;
 
+        auto hasError = m_HasError;
         LuaSelfGuard guard(L, this);
 
         // Retrieve env table
@@ -2475,9 +2700,9 @@ namespace Engivix {
 
             if (lua_pcall(L, 1, 0, 0) != LUA_OK) { // [ env, err ]
                 const char* error = lua_tostring(L, -1);
-                ENG_CORE_ERROR("Lua OnTriggerExit Error: {0}", error);
+                ENG_CORE_ERROR("Lua OnTriggerExit Error: {0}", error ? error : "unknown");
                 lua_pop(L, 1); // pop error
-                *m_HasError = true;
+                *hasError = true;
             }
         } else {
             lua_pop(L, 1); // pop nil/non-func

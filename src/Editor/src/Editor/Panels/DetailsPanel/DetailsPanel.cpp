@@ -20,6 +20,7 @@
 #include "EngivixUI/Runtime/Widgets/Dialog/SFormDialog.h"
 #include "Engivix/Scene/ScriptableEntity.h"
 #include "Engivix/Core/Log.h"
+#include "Engivix/Core/Memory.h"
 #include "Engivix/Renderer/GPUProfiler.h"
 #include "Engivix/Renderer/Renderer3D.h"
 #include "Engivix/Renderer/NVRHI/NVRHISceneRenderer.h"
@@ -153,6 +154,13 @@ namespace Engivix {
 
                             if (targetIdx >= 0 && targetIdx < (int)targetEntities.size()) {
                                 Entity targetEnt = targetEntities[targetIdx];
+                                if (!editor || !entity.GetScene() || !targetEnt.GetScene() ||
+                                    !entity.GetScene()->GetRegistry().valid(entity.GetHandle()) ||
+                                    !targetEnt.GetScene()->GetRegistry().valid(targetEnt.GetHandle()) ||
+                                    !targetEnt.HasComponent<NativeScriptComponent>()) {
+                                    dialog->close(false);
+                                    return;
+                                }
                                 auto& dstNsc = targetEnt.GetComponent<NativeScriptComponent>();
                                 if (dstNsc.Instance && slotIdx >= 0 && slotIdx < (int)dstNsc.Instance->GetReflectedMethods().size()) {
                                     std::string methodName = dstNsc.Instance->GetReflectedMethods()[slotIdx].Name;
@@ -318,57 +326,115 @@ namespace Engivix {
                 ];
         };
 
-        // --- 2. Key Metrics Row 1 (Visible Instances & Culled Instances) ---
-        auto cardVisible = makeMetricCard(
-            "VISIBLE INSTANCES", "layers", glm::vec4(0.30f, 0.88f, 0.55f, 1.0f),
-            TAttribute<std::string>([editor]() {
-                uint32_t total = 0, culled = 0;
-                if (editor->GetState().UseNVRHIViewport && editor->GetState().NvrhiSceneRenderer) {
+        // --- 2. Key Metrics Row 1 (Visible Instances & Culled Instances, throttled to ~4 Hz) ---
+        struct MetricsCardCache {
+            std::chrono::steady_clock::time_point LastUpdate{};
+            bool Initialized = false;
+            std::string VisibleText = "0 / 0";
+            std::string VisibleSubText = "100.0% Rendered to Screen";
+            std::string CulledText = "0 Culled";
+            std::string CulledSubText = "Frustum: 0 | Hi-Z: 0";
+            std::string DrawCallsText = "0 Calls";
+            std::string DrawCallsSubText = "0 Triangles | GPU Indirect";
+            std::string ShadowAtlasText = "0 / 1024 cells (0.0%)";
+            std::string ShadowAtlasSubText = "0 Pt | 0 Spot | Cached: 0";
+            std::string FrameAllocText = "0.0 / 64.0 MB (0.0%)";
+            std::string FrameAllocSubText = "Peak: 0.0 MB | Ring: 2x | Arenas: 0";
+
+            void Refresh(EditorUI* editor) {
+                auto now = std::chrono::steady_clock::now();
+                if (Initialized && std::chrono::duration<float>(now - LastUpdate).count() < 0.25f) {
+                    return;
+                }
+                Initialized = true;
+                LastUpdate = now;
+
+                uint32_t total = 0, culled = 0, f = 0, h = 0, dc = 0, tris = 0;
+                uint32_t atlasUsed = 0, atlasTotal = 1024, atlasPt = 0, atlasSpot = 0, atlasCached = 0, shadowDC = 0;
+                if (editor && editor->GetState().UseNVRHIViewport && editor->GetState().NvrhiSceneRenderer) {
                     const auto& s = editor->GetState().NvrhiSceneRenderer->GetStats();
                     total = s.instances;
                     culled = s.culledInstances;
+                    f = s.frustumCulled;
+                    h = s.hiZCulled;
+                    dc = s.drawCalls;
+                    tris = s.triangles;
+                    atlasUsed = s.shadowAtlasUsedCells;
+                    atlasTotal = s.shadowAtlasTotalCells > 0 ? s.shadowAtlasTotalCells : 1024;
+                    atlasPt = s.shadowAtlasPointLights;
+                    atlasSpot = s.shadowAtlasSpotLights;
+                    atlasCached = s.cachedShadowsUsed;
+                    shadowDC = s.shadowDrawCalls;
                 } else {
                     auto r3d = Renderer3D::GetStats();
                     total = r3d.Instances;
+                    dc = r3d.DrawCalls;
                 }
-                uint32_t visible = (total >= culled) ? (total - culled) : 0;
-                return std::to_string(visible) + " / " + std::to_string(total);
-            }),
-            TAttribute<std::string>([editor]() {
-                uint32_t total = 0, culled = 0;
-                if (editor->GetState().UseNVRHIViewport && editor->GetState().NvrhiSceneRenderer) {
-                    const auto& s = editor->GetState().NvrhiSceneRenderer->GetStats();
-                    total = s.instances;
-                    culled = s.culledInstances;
-                } else {
-                    auto r3d = Renderer3D::GetStats();
-                    total = r3d.Instances;
-                }
+
                 uint32_t visible = (total >= culled) ? (total - culled) : 0;
                 float pct = total > 0 ? (float(visible) / float(total) * 100.0f) : 100.0f;
+
                 char buf[64];
+                VisibleText = std::to_string(visible) + " / " + std::to_string(total);
                 snprintf(buf, sizeof(buf), "%.1f%% Rendered to Screen", pct);
-                return std::string(buf);
+                VisibleSubText = buf;
+
+                CulledText = std::to_string(culled) + " Culled";
+                CulledSubText = "Frustum: " + std::to_string(f) + " | Hi-Z: " + std::to_string(h);
+
+                DrawCallsText = std::to_string(dc) + " Calls";
+                if (tris >= 1000) {
+                    snprintf(buf, sizeof(buf), "%.1fk Triangles | GPU Indirect", float(tris) / 1000.0f);
+                    DrawCallsSubText = buf;
+                } else {
+                    DrawCallsSubText = std::to_string(tris) + " Triangles | GPU Indirect";
+                }
+
+                const float atlasPct = atlasTotal > 0 ? (float(atlasUsed) / float(atlasTotal) * 100.0f) : 0.0f;
+                snprintf(buf, sizeof(buf), "%u / %u cells (%.1f%%)", atlasUsed, atlasTotal, atlasPct);
+                ShadowAtlasText = buf;
+                char atlasSubBuf[96];
+                snprintf(atlasSubBuf, sizeof(atlasSubBuf), "%u Pt | %u Spot | Cached: %u | Draws: %u",
+                         atlasPt, atlasSpot, atlasCached, shadowDC);
+                ShadowAtlasSubText = atlasSubBuf;
+
+                const auto faStats = FrameAlloc::GetStats();
+                const double usedMB = double(faStats.LastFrameUsedBytes) / (1024.0 * 1024.0);
+                const double capMB = double(faStats.TotalCapacityBytes) / (1024.0 * 1024.0);
+                const double peakMB = double(faStats.PeakUsedBytes) / (1024.0 * 1024.0);
+                const double usedPct = (capMB > 0.0001) ? (usedMB / capMB * 100.0) : 0.0;
+                char faBuf[96];
+                snprintf(faBuf, sizeof(faBuf), "%.2f / %.1f MB (%.1f%%)", usedMB, capMB, usedPct);
+                FrameAllocText = faBuf;
+                char faSubBuf[128];
+                snprintf(faSubBuf, sizeof(faSubBuf), "Peak: %.2f MB | Ring: %zux | Arenas: %zu | Overflow: %zu",
+                         peakMB, faStats.RingCount, faStats.ActiveArenaCount, faStats.OverflowPageCount);
+                FrameAllocSubText = faSubBuf;
+            }
+        };
+        auto metricsCache = std::make_shared<MetricsCardCache>();
+
+        auto cardVisible = makeMetricCard(
+            "VISIBLE INSTANCES", "layers", glm::vec4(0.30f, 0.88f, 0.55f, 1.0f),
+            TAttribute<std::string>([editor, metricsCache]() {
+                metricsCache->Refresh(editor);
+                return metricsCache->VisibleText;
+            }),
+            TAttribute<std::string>([editor, metricsCache]() {
+                metricsCache->Refresh(editor);
+                return metricsCache->VisibleSubText;
             })
         );
 
         auto cardCulled = makeMetricCard(
             "CULLED INSTANCES", "eye-off", glm::vec4(0.96f, 0.52f, 0.22f, 1.0f),
-            TAttribute<std::string>([editor]() {
-                uint32_t culled = 0;
-                if (editor->GetState().UseNVRHIViewport && editor->GetState().NvrhiSceneRenderer) {
-                    culled = editor->GetState().NvrhiSceneRenderer->GetStats().culledInstances;
-                }
-                return std::to_string(culled) + " Culled";
+            TAttribute<std::string>([editor, metricsCache]() {
+                metricsCache->Refresh(editor);
+                return metricsCache->CulledText;
             }),
-            TAttribute<std::string>([editor]() {
-                uint32_t f = 0, h = 0;
-                if (editor->GetState().UseNVRHIViewport && editor->GetState().NvrhiSceneRenderer) {
-                    const auto& s = editor->GetState().NvrhiSceneRenderer->GetStats();
-                    f = s.frustumCulled;
-                    h = s.hiZCulled;
-                }
-                return "Frustum: " + std::to_string(f) + " | Hi-Z: " + std::to_string(h);
+            TAttribute<std::string>([editor, metricsCache]() {
+                metricsCache->Refresh(editor);
+                return metricsCache->CulledSubText;
             })
         );
 
@@ -380,26 +446,13 @@ namespace Engivix {
         // --- 3. Key Metrics Row 2 (Draw Calls & GPU Frame Times) ---
         auto cardDrawCalls = makeMetricCard(
             "DRAW CALLS", "box", glm::vec4(0.45f, 0.70f, 0.98f, 1.0f),
-            TAttribute<std::string>([editor]() {
-                uint32_t dc = 0;
-                if (editor->GetState().UseNVRHIViewport && editor->GetState().NvrhiSceneRenderer) {
-                    dc = editor->GetState().NvrhiSceneRenderer->GetStats().drawCalls;
-                } else {
-                    dc = Renderer3D::GetStats().DrawCalls;
-                }
-                return std::to_string(dc) + " Calls";
+            TAttribute<std::string>([editor, metricsCache]() {
+                metricsCache->Refresh(editor);
+                return metricsCache->DrawCallsText;
             }),
-            TAttribute<std::string>([editor]() {
-                uint32_t tris = 0;
-                if (editor->GetState().UseNVRHIViewport && editor->GetState().NvrhiSceneRenderer) {
-                    tris = editor->GetState().NvrhiSceneRenderer->GetStats().triangles;
-                }
-                if (tris >= 1000) {
-                    char buf[64];
-                    snprintf(buf, sizeof(buf), "%.1fk Triangles | GPU Indirect", float(tris) / 1000.0f);
-                    return std::string(buf);
-                }
-                return std::to_string(tris) + " Triangles | GPU Indirect";
+            TAttribute<std::string>([editor, metricsCache]() {
+                metricsCache->Refresh(editor);
+                return metricsCache->DrawCallsSubText;
             })
         );
 
@@ -420,15 +473,16 @@ namespace Engivix {
                     LastUpdate = now;
                 }
 
-                float curGpu = 0.0f;
-                float curFrame = 16.6f;
+                const FrameStats fs = GPUProfiler::Get().GetFrameStats();
+                const float curFrame = (fs.FrameMs > 0.001f) ? fs.FrameMs : 16.6f;
+                const float passSumMs = GPUProfiler::Get().GetTotalGPUTimeMs();
+                float curGpu = (passSumMs > 0.001f) ? passSumMs : fs.GPUMs;
                 if (editor && editor->GetState().UseNVRHIViewport && editor->GetState().NvrhiSceneRenderer) {
                     const auto& s = editor->GetState().NvrhiSceneRenderer->GetStats();
-                    if (s.frameTimeMs > 0.001f) curFrame = s.frameTimeMs;
-                    if (s.gpuTimeMs > 0.001f) curGpu = s.gpuTimeMs;
-                }
-                if (curGpu <= 0.001f) {
-                    curGpu = GPUProfiler::Get().GetTotalGPUTimeMs();
+                    // Guard against cross-frame D3D12 timer query queue-overlap spikes exceeding real wall-clock frame time
+                    if (s.gpuTimeMs > 0.001f && s.gpuTimeMs <= curFrame * 1.05f) {
+                        curGpu = s.gpuTimeMs;
+                    }
                 }
                 AccumGpuMs += curGpu;
                 AccumFrameMs += curFrame;
@@ -444,7 +498,6 @@ namespace Engivix {
                         DisplayGpuMs = avgGpu;
                         DisplayFrameMs = avgFrame;
                     } else {
-                        // Exponential smoothing to eliminate micro-fluctuations
                         DisplayGpuMs = DisplayGpuMs * 0.4f + avgGpu * 0.6f;
                         DisplayFrameMs = DisplayFrameMs * 0.4f + avgFrame * 0.6f;
                     }
@@ -454,8 +507,9 @@ namespace Engivix {
                     snprintf(bufGpu, sizeof(bufGpu), "%.2f ms", DisplayGpuMs);
                     GpuText = bufGpu;
 
-                    char bufFrame[64];
-                    snprintf(bufFrame, sizeof(bufFrame), "Frame: %.1f ms (%.0f FPS)", DisplayFrameMs, DisplayFps);
+                    char bufFrame[128];
+                    snprintf(bufFrame, sizeof(bufFrame), "Frame: %.1f ms (%.0f FPS) | Game: %.1f UI: %.1f Wait: %.1f",
+                             DisplayFrameMs, DisplayFps, fs.GameMs, fs.RenderUIMs, fs.PresentMs);
                     FrameText = bufFrame;
 
                     LastUpdate = now;
@@ -485,6 +539,32 @@ namespace Engivix {
             + hSlot().fill(1.0f)[ cardFrameTime ];
         *contentBox + vSlot().autoHeight()[ row2 ];
 
+        auto cardShadowAtlas = makeMetricCard(
+            "SHADOW ATLAS (4096×4096 D32)", "sun", glm::vec4(0.68f, 0.56f, 0.98f, 1.0f),
+            TAttribute<std::string>([editor, metricsCache]() {
+                metricsCache->Refresh(editor);
+                return metricsCache->ShadowAtlasText;
+            }),
+            TAttribute<std::string>([editor, metricsCache]() {
+                metricsCache->Refresh(editor);
+                return metricsCache->ShadowAtlasSubText;
+            })
+        );
+        *contentBox + vSlot().autoHeight()[ cardShadowAtlas ];
+
+        auto cardFrameAlloc = makeMetricCard(
+            "FRAME ALLOCATOR (N/N+1 RING)", "cpu", glm::vec4(0.32f, 0.85f, 0.72f, 1.0f),
+            TAttribute<std::string>([editor, metricsCache]() {
+                metricsCache->Refresh(editor);
+                return metricsCache->FrameAllocText;
+            }),
+            TAttribute<std::string>([editor, metricsCache]() {
+                metricsCache->Refresh(editor);
+                return metricsCache->FrameAllocSubText;
+            })
+        );
+        *contentBox + vSlot().autoHeight()[ cardFrameAlloc ];
+
         // --- 4. GPU Passes Latency Breakdown Table ---
         auto passesCard = SNew(SBorder)
             .backgroundColor(glm::vec4(0.08f, 0.10f, 0.13f, 0.90f))
@@ -511,8 +591,36 @@ namespace Engivix {
             { "PostProcessing",     glm::vec4(0.95f, 0.40f, 0.50f, 1.0f) }
         };
 
+        struct PassTimeCache {
+            std::chrono::steady_clock::time_point LastUpdate{};
+            bool Initialized = false;
+            std::string CachedText = "0.05 ms";
+
+            const std::string& Get(const std::string& pName) {
+                auto now = std::chrono::steady_clock::now();
+                if (!Initialized || std::chrono::duration<float>(now - LastUpdate).count() >= 0.25f) {
+                    Initialized = true;
+                    LastUpdate = now;
+                    float ms = GPUProfiler::Get().GetPassTimeMs(pName);
+                    if (ms <= 0.001f) {
+                        for (const auto& p : GPUProfiler::Get().GetPasses()) {
+                            if (p.Name == pName) {
+                                ms = p.SmoothTimeMs > 0.0f ? p.SmoothTimeMs : p.TimeMs;
+                                break;
+                            }
+                        }
+                    }
+                    char buf[32];
+                    snprintf(buf, sizeof(buf), "%.2f ms", ms > 0.001f ? ms : 0.05f);
+                    CachedText = buf;
+                }
+                return CachedText;
+            }
+        };
+
         for (const auto& [passName, passColor] : trackedPasses) {
             std::string pName = passName;
+            auto passCache = std::make_shared<PassTimeCache>();
             auto passRow = SNew(SHorizontalBox).spacing(6).vCenter()
                 + hSlot().autoWidth().vCenter()[
                     SNew(SBox).w(6.0f).h(6.0f)[
@@ -523,19 +631,8 @@ namespace Engivix {
                     SNew(STextBlock).text(pName).fontSize(10).color(glm::vec4(0.85f, 0.88f, 0.92f, 1.0f))
                 ]
                 + hSlot().autoWidth().vCenter()[
-                    SNew(STextBlock).text(TAttribute<std::string>([pName]() {
-                        float ms = GPUProfiler::Get().GetPassTimeMs(pName);
-                        if (ms <= 0.001f) {
-                            for (const auto& p : GPUProfiler::Get().GetPasses()) {
-                                if (p.Name == pName) {
-                                    ms = p.SmoothTimeMs > 0.0f ? p.SmoothTimeMs : p.TimeMs;
-                                    break;
-                                }
-                            }
-                        }
-                        char buf[32];
-                        snprintf(buf, sizeof(buf), "%.2f ms", ms > 0.001f ? ms : 0.05f);
-                        return std::string(buf);
+                    SNew(STextBlock).text(TAttribute<std::string>([pName, passCache]() {
+                        return passCache->Get(pName);
                     })).fontSize(10).bold().color(passColor)
                 ];
             *passList + vSlot().autoHeight()[ passRow ];
@@ -865,9 +962,11 @@ namespace Engivix {
             + hSlot().fill().vCenter()[ searchBox ]
             + hSlot().autoWidth().vCenter()[ expertToggleBtn ];
 
-        *wrapper + vSlot().autoHeight().padding(6, 4, 6, 6)[
-            filterRow
-        ];
+        if (s_ActiveTab == DetailsTab::Properties) {
+            *wrapper + vSlot().autoHeight().padding(6, 4, 6, 6)[
+                filterRow
+            ];
+        }
 
         // 3. Draw Tab Content
         if (s_ActiveTab == DetailsTab::Properties) {
@@ -901,6 +1000,36 @@ namespace Engivix {
 
             if (!validEntities.empty()) {
                 for (const auto& entry : DetailCustomizationRegistry::GetEntries()) {
+                    if (entry.ComponentName == "IDComponent" || entry.ComponentName == "ID Component") {
+                        // Hide IDComponent by default; only show read-only when Expert Settings are enabled
+                        // to prevent accidental UUID edits that desync Scene::m_EntityMap and prefab links.
+                        if (!isGlobalExpert || multiSelect || !matches(entry.ComponentName)) continue;
+                        if (!entry.HasComponent(primaryEntity)) continue;
+                        const auto& idComp = primaryEntity.GetComponent<IDComponent>();
+                        auto idCard = SNew(SBorder)
+                            .backgroundColor(glm::vec4(0.11f, 0.12f, 0.15f, 0.90f))
+                            .borderColor(glm::vec4(0.24f, 0.26f, 0.30f, 0.70f))
+                            .borderThickness(1.0f)
+                            .cornerRadius(4.0f)
+                            .padding(8.0f, 6.0f)
+                            [
+                                SNew(SVerticalBox).spacing(4)
+                                + vSlot().autoHeight()[
+                                    SNew(STextBlock).text("IDComponent (Read-Only)").fontSize(11).bold().color(glm::vec4(0.82f, 0.84f, 0.88f, 1.0f))
+                                ]
+                                + vSlot().autoHeight()[
+                                    SNew(SHorizontalBox).spacing(8).vCenter()
+                                    + hSlot().autoWidth().vCenter()[
+                                        SNew(STextBlock).text("UUID").fontSize(10).color(glm::vec4(0.60f, 0.64f, 0.70f, 1.0f))
+                                    ]
+                                    + hSlot().fill().vCenter()[
+                                        SNew(STextBlock).text(std::to_string(static_cast<uint64_t>(idComp.ID))).fontSize(10).color(glm::vec4(0.75f, 0.82f, 0.90f, 1.0f))
+                                    ]
+                                ]
+                            ];
+                        *detailsContent + vSlot().autoHeight()[ idCard ];
+                        continue;
+                    }
                     if (!matches(entry.ComponentName)) continue;
                     bool allHaveComponent = std::all_of(validEntities.begin(), validEntities.end(), [&](entt::entity e) {
                         return entry.HasComponent(Entity(e, scene.get()));
@@ -911,7 +1040,69 @@ namespace Engivix {
                     if (multiSelect && validEntities.size() > 1) {
                         customization->CustomizeDetailsMulti(validEntities, scene, editor, detailsContent);
                     } else {
-                        customization->CustomizeDetails(Entity(validEntities.front(), scene.get()), editor, detailsContent);
+                        entt::entity singleEnt = validEntities.front();
+                        Entity entObj(singleEnt, scene.get());
+                        auto compContainer = SNew(SVerticalBox).spacing(2).widget;
+                        customization->CustomizeDetails(entObj, editor, compContainer);
+                        if (entry.RemoveComponent &&
+                            entry.ComponentName != "Transform" &&
+                            entry.ComponentName != "Tag" &&
+                            !compContainer->getChildren().empty()) {
+                            static std::string s_PendingRemoveKey;
+                            const std::string removeKey = std::to_string(static_cast<uint32_t>(singleEnt)) + ":" + entry.ComponentName;
+                            const bool isConfirming = (s_PendingRemoveKey == removeKey);
+                            auto removeFn = entry.RemoveComponent;
+
+                            Ref<SHorizontalBox> removeActions = SNew(SHorizontalBox).spacing(4).vCenter();
+                            if (isConfirming) {
+                                *removeActions
+                                    + hSlot().autoWidth().vCenter()[
+                                        SNew(SButton)
+                                            .text("Confirm Remove")
+                                            .padding(6, 1)
+                                            .color(glm::vec4(0.72f, 0.16f, 0.16f, 1.0f))
+                                            .onClicked([singleEnt, editor, removeFn]() {
+                                                s_PendingRemoveKey.clear();
+                                                if (auto s = Application::Get().GetActiveScene()) {
+                                                    if (s->GetRegistry().valid(singleEnt)) {
+                                                        removeFn(Entity(singleEnt, s.get()));
+                                                        DetailsPanel::Refresh(editor);
+                                                    }
+                                                }
+                                            })
+                                    ]
+                                    + hSlot().autoWidth().vCenter()[
+                                        SNew(SButton)
+                                            .text("Cancel")
+                                            .padding(6, 1)
+                                            .color(glm::vec4(0.22f, 0.24f, 0.28f, 1.0f))
+                                            .onClicked([editor]() {
+                                                s_PendingRemoveKey.clear();
+                                                DetailsPanel::Refresh(editor);
+                                            })
+                                    ];
+                            } else {
+                                *removeActions
+                                    + hSlot().autoWidth().vCenter()[
+                                        SNew(SButton)
+                                            .text("Remove")
+                                            .padding(6, 1)
+                                            .color(glm::vec4(0.28f, 0.14f, 0.14f, 0.95f))
+                                            .onClicked([editor, removeKey]() {
+                                                s_PendingRemoveKey = removeKey;
+                                                DetailsPanel::Refresh(editor);
+                                            })
+                                    ];
+                            }
+
+                            auto removeRow = SNew(SHorizontalBox).vCenter()
+                                + hSlot().fill().vCenter()[
+                                    SNew(STextBlock).text(entry.ComponentName).fontSize(10).color(glm::vec4(0.50f, 0.54f, 0.60f, 0.90f))
+                                ]
+                                + hSlot().autoWidth().vCenter()[ removeActions ];
+                            *detailsContent + vSlot().autoHeight().padding(0, 2, 0, 0)[ removeRow ];
+                        }
+                        *detailsContent + vSlot().autoHeight()[ compContainer ];
                     }
                 }
             }

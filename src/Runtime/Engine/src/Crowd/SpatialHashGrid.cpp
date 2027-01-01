@@ -5,12 +5,13 @@
 namespace Engivix {
 
     SpatialHashGrid::SpatialHashGrid(float cellSize, uint32_t bucketCount, uint32_t initialCapacity)
-        : m_CellSize(std::max(0.1f, cellSize)),
+        : m_CellSize((std::isfinite(cellSize) && cellSize >= 0.1f) ? cellSize : 0.1f),
           m_InvCellSize(1.0f / m_CellSize)
     {
-        // Round bucketCount to next power of 2
-        uint32_t p = 1;
-        while (p < bucketCount) p <<= 1;
+        // Round bucketCount to next power of 2, clamped to prevent uint32_t shift overflow
+        const uint32_t clampedBuckets = std::clamp(bucketCount, 16u, 1u << 24);
+        uint32_t p = 16u;
+        while (p < clampedBuckets) p <<= 1;
         m_BucketCount = p;
 
         m_Buckets.resize(m_BucketCount, -1);
@@ -32,6 +33,7 @@ namespace Engivix {
     }
 
     void SpatialHashGrid::Insert(uint32_t agentId, const glm::vec2& position, float radius, const glm::vec2& velocity) {
+        if (!std::isfinite(position.x) || !std::isfinite(position.y)) return;
         int32_t cx = static_cast<int32_t>(std::floor(position.x * m_InvCellSize));
         int32_t cy = static_cast<int32_t>(std::floor(position.y * m_InvCellSize));
         uint32_t bucket = HashCoords(cx, cy);
@@ -54,13 +56,16 @@ namespace Engivix {
         uint32_t maxNeighbors,
         CrowdNeighbor* outNeighbors
     ) const {
-        if (!outNeighbors || maxNeighbors == 0) return 0;
+        if (!outNeighbors || maxNeighbors == 0 || !std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(range) || range < 0.0f) return 0;
 
+        constexpr int32_t kMaxCellRadius = 64;
         const float rangeSq = range * range;
-        const int32_t minX = static_cast<int32_t>(std::floor((position.x - range) * m_InvCellSize));
-        const int32_t maxX = static_cast<int32_t>(std::floor((position.x + range) * m_InvCellSize));
-        const int32_t minY = static_cast<int32_t>(std::floor((position.y - range) * m_InvCellSize));
-        const int32_t maxY = static_cast<int32_t>(std::floor((position.y + range) * m_InvCellSize));
+        const int32_t centerX = static_cast<int32_t>(std::floor(position.x * m_InvCellSize));
+        const int32_t centerY = static_cast<int32_t>(std::floor(position.y * m_InvCellSize));
+        const int32_t minX = std::max(centerX - kMaxCellRadius, static_cast<int32_t>(std::floor((position.x - range) * m_InvCellSize)));
+        const int32_t maxX = std::min(centerX + kMaxCellRadius, static_cast<int32_t>(std::floor((position.x + range) * m_InvCellSize)));
+        const int32_t minY = std::max(centerY - kMaxCellRadius, static_cast<int32_t>(std::floor((position.y - range) * m_InvCellSize)));
+        const int32_t maxY = std::min(centerY + kMaxCellRadius, static_cast<int32_t>(std::floor((position.y + range) * m_InvCellSize)));
 
         uint32_t count = 0;
         float maxDistSqInSet = rangeSq;

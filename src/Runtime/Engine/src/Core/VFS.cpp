@@ -65,8 +65,11 @@ namespace Engivix {
 
     static bool IsPathWithin(const std::filesystem::path& path, const std::filesystem::path& base) {
         if (base.empty()) return false;
-        auto normalPath = std::filesystem::absolute(path).lexically_normal();
-        auto normalBase = std::filesystem::absolute(base).lexically_normal();
+        std::error_code ec;
+        auto normalPath = std::filesystem::absolute(path, ec).lexically_normal();
+        if (ec) return false;
+        auto normalBase = std::filesystem::absolute(base, ec).lexically_normal();
+        if (ec) return false;
 
         auto itPath = normalPath.begin();
         auto itBase = normalBase.begin();
@@ -79,10 +82,8 @@ namespace Engivix {
                 return false;
             }
 #if defined(_WIN32)
-            std::string pComp = itPath->string();
-            std::string bComp = itBase->string();
-            std::transform(pComp.begin(), pComp.end(), pComp.begin(), ::tolower);
-            std::transform(bComp.begin(), bComp.end(), bComp.begin(), ::tolower);
+            std::string pComp = ToLowerCopy(itPath->string());
+            std::string bComp = ToLowerCopy(itBase->string());
             if (pComp != bComp) {
                 return false;
             }
@@ -140,9 +141,9 @@ namespace Engivix {
         const std::string& inputDir,
         const std::string& outputPakPath,
         bool compress,
-        bool protect
+        bool obfuscate
     ) {
-        auto res = BuildEpakV2Archive(inputDir, outputPakPath, compress, protect);
+        auto res = BuildEpakV2Archive(inputDir, outputPakPath, compress, obfuscate);
         if (!res.Success) {
             ENG_CORE_ERROR("VFS::BuildPak failed for '{}' -> '{}': {}", inputDir, outputPakPath, res.ErrorMessage);
             return false;
@@ -170,13 +171,24 @@ namespace Engivix {
             return;
         }
 
+        constexpr uint32_t kMaxPakFiles = 1'000'000u;
+        constexpr uint64_t kMaxTocBytes = 256ULL * 1024ULL * 1024ULL;
+        if (headerV1.FileCount > kMaxPakFiles) {
+            ENG_CORE_ERROR("VFS: Pak file count {0} exceeds safety limit in {1}", headerV1.FileCount, pakFilePath);
+            return;
+        }
+
         std::unordered_map<std::string, PakEntry> pakMap;
         pakMap.reserve(headerV1.FileCount);
 
         if (headerV1.Version == EPAK_VERSION_V1) {
             std::vector<PakEntryV1Disk> diskEntries(headerV1.FileCount);
             if (headerV1.FileCount > 0) {
-                in.read(reinterpret_cast<char*>(diskEntries.data()), sizeof(PakEntryV1Disk) * headerV1.FileCount);
+                in.read(reinterpret_cast<char*>(diskEntries.data()), static_cast<std::streamsize>(sizeof(PakEntryV1Disk) * static_cast<size_t>(headerV1.FileCount)));
+                if (!in) {
+                    ENG_CORE_ERROR("VFS: Truncated EPAK v1 entry table in {0}", pakFilePath);
+                    return;
+                }
             }
             for (uint32_t i = 0; i < headerV1.FileCount; ++i) {
                 PakEntry entry{};
@@ -201,6 +213,10 @@ namespace Engivix {
                 return;
             }
 
+            if (headerV2.FileCount > kMaxPakFiles || headerV2.TocCompressedSize > kMaxTocBytes || headerV2.TocUncompressedSize > kMaxTocBytes) {
+                ENG_CORE_ERROR("VFS: EPAK v2 TOC/file count exceeds safety limits in {0}", pakFilePath);
+                return;
+            }
             std::vector<uint8_t> tocBuf(static_cast<size_t>(headerV2.TocCompressedSize));
             if (headerV2.TocCompressedSize > 0) {
                 in.seekg(static_cast<std::streamoff>(headerV2.TocOffset), std::ios::beg);
@@ -213,7 +229,7 @@ namespace Engivix {
 
             if ((headerV2.Flags & EPAK_FLAG_PROTECTED) != 0) {
                 static constexpr uint64_t kTocContextId = 0x544F4332ULL; // "TOC2"
-                EpakDetail::EpakCryptBuffer(tocBuf.data(), tocBuf.size(), headerV2.ArchiveSalt, kTocContextId);
+                EpakDetail::EpakObfuscateBuffer(tocBuf.data(), tocBuf.size(), headerV2.ArchiveSalt, kTocContextId);
             }
 
             std::vector<uint8_t> rawToc;
@@ -411,23 +427,31 @@ namespace Engivix {
     static std::filesystem::path GetProjectRoot() {
         std::error_code ec;
         std::filesystem::path current = std::filesystem::current_path(ec);
+        std::filesystem::path fallbackRoot;
         std::filesystem::path candidateRoot = current;
         for (int i = 0; i < 5; ++i) {
-            if (std::filesystem::exists(candidateRoot / "CMakeLists.txt", ec) ||
-                std::filesystem::exists(candidateRoot / "EngineContent", ec) ||
-                std::filesystem::exists(candidateRoot / "src", ec)) {
+            if (std::filesystem::exists(candidateRoot / "CMakeLists.txt", ec)) {
                 return std::filesystem::absolute(candidateRoot).lexically_normal();
+            }
+            if (fallbackRoot.empty() &&
+                (std::filesystem::exists(candidateRoot / "EngineContent", ec) ||
+                 std::filesystem::exists(candidateRoot / "src", ec))) {
+                fallbackRoot = std::filesystem::absolute(candidateRoot).lexically_normal();
             }
             if (!candidateRoot.has_parent_path() || candidateRoot == candidateRoot.parent_path()) {
                 break;
             }
             candidateRoot = candidateRoot.parent_path();
         }
-        return std::filesystem::absolute(current).lexically_normal();
+        return fallbackRoot.empty()
+            ? std::filesystem::absolute(current).lexically_normal()
+            : fallbackRoot;
     }
 
     static bool IsSandboxedPath(const std::filesystem::path& path, const std::vector<std::string>& allowedRoots = {}, const std::string& activeProjectRoot = "") {
-        auto normalPath = std::filesystem::absolute(path).lexically_normal();
+        std::error_code ec;
+        auto normalPath = std::filesystem::absolute(path, ec).lexically_normal();
+        if (ec) return false;
 
         // 0. Check against Active Project Root
         if (!activeProjectRoot.empty() && IsPathWithin(normalPath, activeProjectRoot)) {
@@ -441,9 +465,8 @@ namespace Engivix {
         }
 
         // 2. Check against Current Working Directory
-        std::error_code ec;
-        auto cwd = std::filesystem::absolute(std::filesystem::current_path(ec)).lexically_normal();
-        if (IsPathWithin(normalPath, cwd)) {
+        auto cwd = std::filesystem::absolute(std::filesystem::current_path(ec), ec).lexically_normal();
+        if (!ec && IsPathWithin(normalPath, cwd)) {
             return true;
         }
 
@@ -567,6 +590,17 @@ namespace Engivix {
                     return std::filesystem::path(physical).string();
                 }
             }
+
+            // Compatibility alias: legacy/serialized "project_content/..." paths map to "content/..."
+            // when no explicit "project_content" mount is registered.
+            const std::string lowerLookup = ToLowerCopy(NormalizeSlashes(pakLookupPath));
+            if (lowerLookup.rfind("project_content/", 0) == 0 && !activeProject.empty()) {
+                const std::string rel = std::string("Content/") + pakLookupPath.substr(16);
+                std::string physical = (std::filesystem::path(activeProject) / rel).lexically_normal().string();
+                if (IsPathWithin(physical, activeProject)) {
+                    return physical;
+                }
+            }
             physicalRoots.reserve(physicalRoots.size() + s_Mounts.size() + s_PakMounts.size());
             for (const auto& [v, p] : s_Mounts) {
                 physicalRoots.push_back(p);
@@ -584,6 +618,14 @@ namespace Engivix {
         std::string clean = NormalizeSlashes(std::filesystem::path(path).lexically_normal().string());
         std::string cleanLower = ToLowerCopy(clean);
 
+        // Normalize legacy "project_content/..." prefix directly to canonical "content/..."
+        if (cleanLower.rfind("project_content/", 0) == 0) {
+            return std::string("content/") + ToLowerCopy(clean.substr(16));
+        }
+        if (cleanLower == "project_content") {
+            return "content";
+        }
+
         std::lock_guard<std::mutex> lock(s_Mutex);
 
         // 1. Match longest mounted physical root -> virtual mount prefix
@@ -591,6 +633,8 @@ namespace Engivix {
         std::string bestResult;
         for (const auto& [vpath, ppath] : s_Mounts) {
             if (ppath.empty()) continue;
+            // Never emit the legacy "project_content" alias as a canonical virtual path
+            if (ToLowerCopy(NormalizeSlashes(vpath)) == "project_content") continue;
             std::string pClean = NormalizeSlashes(std::filesystem::path(ppath).lexically_normal().string());
             while (pClean.size() > 1 && pClean.back() == '/') pClean.pop_back();
             std::string pLower = ToLowerCopy(pClean);
@@ -813,7 +857,7 @@ namespace Engivix {
                 }
 
                 if ((pakEntry.Flags & EPAK_FLAG_PROTECTED) != 0) {
-                    EpakDetail::EpakCryptBuffer(
+                    EpakDetail::EpakObfuscateBuffer(
                         stored.data(),
                         stored.size(),
                         pakEntry.ArchiveSalt,
@@ -860,6 +904,7 @@ namespace Engivix {
     }
 
     void VFS::ReadFileAsync(const std::string& path, AsyncFileCallback callback) {
+        if (!callback) return;
         TaskScheduler::Get().Enqueue([path, callback = std::move(callback)]() {
             std::vector<uint8_t> data = ReadFile(path);
             callback(std::move(data));

@@ -40,13 +40,9 @@ namespace Engivix {
         if (m_Window) {
             m_Window->ProcessEvents();
         }
-        m_SubWindows.erase(
-            std::remove_if(m_SubWindows.begin(), m_SubWindows.end(),
-                [](const std::shared_ptr<IPlatformWindow>& w) {
-                    return !w || w->IsClosed();
-                }),
-            m_SubWindows.end()
-        );
+        std::erase_if(m_SubWindows, [](const std::shared_ptr<IPlatformWindow>& w) {
+            return !w || w->IsClosed();
+        });
         auto subWindows = m_SubWindows;
         for (auto& sub : subWindows) {
             if (sub && !sub->IsClosed()) {
@@ -56,7 +52,7 @@ namespace Engivix {
     }
 
     std::shared_ptr<IPlatformWindow> WindowManager::CreateSubWindow(const WindowProps& props) {
-        auto sub = std::shared_ptr<IPlatformWindow>(IPlatformWindow::Create(props).release());
+        std::shared_ptr<IPlatformWindow> sub = IPlatformWindow::Create(props);
         if (sub && m_EventCallback) {
             sub->SetEventCallback(m_EventCallback);
         }
@@ -77,9 +73,9 @@ namespace Engivix {
     }
 
     void WindowManager::UnregisterSubWindow(IPlatformWindow* window) {
-        auto it = std::remove_if(m_SubWindows.begin(), m_SubWindows.end(),
-            [window](const std::shared_ptr<IPlatformWindow>& w) { return w.get() == window; });
-        m_SubWindows.erase(it, m_SubWindows.end());
+        std::erase_if(m_SubWindows, [window](const std::shared_ptr<IPlatformWindow>& w) {
+            return w.get() == window;
+        });
     }
 
 }

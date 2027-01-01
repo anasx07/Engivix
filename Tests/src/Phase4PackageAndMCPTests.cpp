@@ -1,5 +1,5 @@
 #include <gtest/gtest.h>
-#include "Engivix/Core/AIProjectToolkit.h"
+#include "Engivix/EditorSupport/AIProjectToolkit.h"
 #include "Engivix/Core/VFS.h"
 #include <filesystem>
 #include <fstream>

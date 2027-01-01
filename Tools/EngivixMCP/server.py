@@ -23,6 +23,8 @@ def find_project_tool() -> str:
         return env_override
 
     candidates = [
+        REPO_ROOT / "build-ninja" / "bin" / "EngivixProjectTool.exe",
+        REPO_ROOT / "build-ninja-debug" / "bin" / "EngivixProjectTool.exe",
         REPO_ROOT / "build" / "bin" / "Debug" / "EngivixProjectTool.exe",
         REPO_ROOT / "build" / "bin" / "Release" / "EngivixProjectTool.exe",
         REPO_ROOT / "build" / "bin" / "Debug" / "EngivixProjectTool",
@@ -95,6 +97,33 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "inspect_anim",
+        "description": "Inspect one .exanim file or a directory of .exanim files and return a compact AI-friendly JSON summary (duration, fps, channels, keyframe counts, notifies, DDC cooked binary cache status) without dumping thousands of keyframes.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "anim_path": {"type": "string", "description": "Path to a .exanim file or a directory containing .exanim files"},
+                "include_bones": {"type": "boolean", "description": "If true, include the list of bone/channel names", "default": False},
+            },
+            "required": ["anim_path"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "organize_outliner",
+        "description": "Organize a level's Outliner entities into UE5-style nested FolderPath groups (Environment/Walls, Characters/Hero, Weapons, etc.) or clear all folders.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_path": {"type": "string", "description": "Path to <Project>.exproj"},
+                "level_path": {"type": "string", "description": "Optional relative or absolute .exlvl path (defaults to StartupLevel)"},
+                "clear": {"type": "boolean", "description": "If true, clear all Outliner folders back to root", "default": False},
+            },
+            "required": ["project_path"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "validate_project",
         "description": "Validate .exproj JSON, Lua script syntax, .exbp blueprints, and .exlvl entity/component references.",
         "inputSchema": {
@@ -137,6 +166,151 @@ TOOLS: List[Dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "add_entity",
+        "description": "Schema-safe C++ entity creation inside a .exlvl scene (UUIDs and RelationshipComponent links handled by SceneSerializer).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_path": {"type": "string"},
+                "level": {"type": "string"},
+                "tag": {"type": "string"},
+                "parent": {"type": "string"},
+                "pos": {"type": "string", "description": "x,y,z"},
+                "rot": {"type": "string", "description": "rx,ry,rz in degrees"},
+                "scale": {"type": "string", "description": "sx,sy,sz"},
+                "mesh": {"type": "string"},
+                "material": {"type": "string"},
+                "collider": {"type": "string", "description": "box[:trigger][:friction=F][:restitution=R]"},
+                "light": {"type": "string", "description": "point|spot|directional[:color=r,g,b][:intensity=I][:range=R][:falloff=F][:inner=A][:outer=B]"},
+            },
+            "required": ["project_path", "tag"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "set_component",
+        "description": "Update Transform, Mesh, Material, Collider, or Light on an existing entity inside a .exlvl scene.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_path": {"type": "string"},
+                "level": {"type": "string"},
+                "entity": {"type": "string", "description": "Entity tag or UUID"},
+                "tag": {"type": "string"},
+                "pos": {"type": "string"},
+                "rot": {"type": "string"},
+                "scale": {"type": "string"},
+                "mesh": {"type": "string"},
+                "material": {"type": "string"},
+                "collider": {"type": "string"},
+                "light": {"type": "string"},
+            },
+            "required": ["project_path", "entity"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "delete_entity",
+        "description": "Safely delete an entity by tag or UUID using Scene::DestroyEntity (preserves RelationshipComponent links).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_path": {"type": "string"},
+                "level": {"type": "string"},
+                "entity": {"type": "string"},
+            },
+            "required": ["project_path", "entity"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "set_parent",
+        "description": "Reparent an entity under a parent tag/UUID (or 'none' to unparent) via Scene::ParentEntity/UnparentEntity.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_path": {"type": "string"},
+                "level": {"type": "string"},
+                "entity": {"type": "string"},
+                "parent": {"type": "string"},
+            },
+            "required": ["project_path", "entity", "parent"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "array_spawn",
+        "description": "Batch-spawn N entities along a line (start + step * i) inside a .exlvl scene in one call.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_path": {"type": "string"},
+                "level": {"type": "string"},
+                "tag": {"type": "string"},
+                "pos": {"type": "string"},
+                "step": {"type": "string"},
+                "count": {"type": "integer"},
+                "rot": {"type": "string"},
+                "scale": {"type": "string"},
+                "mesh": {"type": "string"},
+                "material": {"type": "string"},
+                "collider": {"type": "string"},
+                "light": {"type": "string"},
+                "parent": {"type": "string"},
+            },
+            "required": ["project_path", "tag", "pos", "step", "count"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "create_material",
+        "description": "Create a schema-valid .exmat PBR material asset.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_path": {"type": "string"},
+                "name": {"type": "string"},
+                "output_path": {"type": "string"},
+                "albedo": {"type": "string", "description": "r,g,b[,a]"},
+                "emissive": {"type": "string", "description": "r,g,b"},
+                "metallic": {"type": "number"},
+                "roughness": {"type": "number"},
+                "opacity": {"type": "number"},
+                "blend": {"type": "string", "description": "opaque|masked|translucent|additive"},
+                "two_sided": {"type": "boolean"},
+                "world_uv": {"type": "number"},
+            },
+            "required": ["project_path", "name"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "generate_pbr_texture",
+        "description": "Synthesize seamless tileable AAA procedural PBR texture maps (Albedo, Sobel Normal, Roughness, AO, optional Metallic/ORM) and optionally wire them into a ready-to-use .exmat material.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_path": {"type": "string"},
+                "preset": {"type": "string", "description": "sand|stone|cobblestone|asphalt|wood|metal|brick|concrete|grass|marble"},
+                "name": {"type": "string", "description": "Texture filename prefix (e.g. T_Arena_Stone)"},
+                "size": {"type": "integer", "description": "256|512|1024|2048 (default 1024)"},
+                "seed": {"type": "integer"},
+                "tiles": {"type": "integer", "description": "Pattern tile repeat (>= 1)"},
+                "tint": {"type": "string", "description": "Optional r,g,b tint multiplier"},
+                "normal_strength": {"type": "number"},
+                "roughness_scale": {"type": "number"},
+                "wetness": {"type": "number", "description": "0.0..1.0 puddle wetness"},
+                "orm": {"type": "boolean", "description": "Also output packed ORM PNG"},
+                "tex_out": {"type": "string", "description": "Output directory (default Content/Textures)"},
+                "create_material": {"type": "string", "description": "Optional .exmat name to auto-wire all maps"},
+                "mat_out": {"type": "string"},
+                "world_uv": {"type": "number"},
+            },
+            "required": ["project_path", "preset", "name"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -164,6 +338,20 @@ def handle_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
             ]
             rc, payload, err = run_tool_json(args)
             is_err = rc != 0
+        elif name == "inspect_anim":
+            args = ["inspect-anim", "--anim", str(arguments["anim_path"])]
+            if arguments.get("include_bones"):
+                args.append("--bones")
+            rc, payload, err = run_tool_json(args)
+            is_err = rc != 0
+        elif name == "organize_outliner":
+            args = ["organize-outliner", "--project", str(arguments["project_path"])]
+            if arguments.get("level_path"):
+                args.extend(["--level", str(arguments["level_path"])])
+            if arguments.get("clear"):
+                args.append("--clear")
+            rc, payload, err = run_tool_json(args)
+            is_err = rc != 0
         elif name == "validate_project":
             rc, payload, err = run_tool_json(["validate", "--project", str(arguments["project_path"])])
             is_err = False  # Return structured validation report in content cleanly
@@ -185,6 +373,58 @@ def handle_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
             args = ["package", "--project", str(arguments["project_path"])]
             if arguments.get("output_dir"):
                 args.extend(["--out-dir", str(arguments["output_dir"])])
+            rc, payload, err = run_tool_json(args)
+            is_err = rc != 0
+        elif name in ("add_entity", "set_component", "delete_entity", "set_parent", "array_spawn"):
+            cmd_map = {
+                "add_entity": "add-entity",
+                "set_component": "set-component",
+                "delete_entity": "delete-entity",
+                "set_parent": "set-parent",
+                "array_spawn": "array-spawn",
+            }
+            args = [cmd_map[name], "--project", str(arguments["project_path"])]
+            for key, flag in [
+                ("level", "--level"), ("tag", "--tag"), ("entity", "--entity"), ("parent", "--parent"),
+                ("pos", "--pos"), ("rot", "--rot"), ("scale", "--scale"), ("step", "--step"),
+                ("count", "--count"), ("mesh", "--mesh"), ("material", "--material"),
+                ("collider", "--collider"), ("light", "--light"),
+            ]:
+                if key in arguments and arguments[key] is not None:
+                    args.extend([flag, str(arguments[key])])
+            rc, payload, err = run_tool_json(args)
+            is_err = rc != 0
+        elif name == "create_material":
+            args = ["create-material", "--project", str(arguments["project_path"]), "--name", str(arguments["name"])]
+            for key, flag in [
+                ("output_path", "--mat-out"), ("albedo", "--albedo"), ("emissive", "--emissive"),
+                ("metallic", "--metallic"), ("roughness", "--roughness"), ("opacity", "--opacity"),
+                ("blend", "--blend"), ("world_uv", "--world-uv"),
+            ]:
+                if key in arguments and arguments[key] is not None:
+                    args.extend([flag, str(arguments[key])])
+            if arguments.get("two_sided"):
+                args.append("--two-sided")
+            rc, payload, err = run_tool_json(args)
+            is_err = rc != 0
+        elif name == "generate_pbr_texture":
+            args = [
+                "generate-pbr-texture",
+                "--project", str(arguments["project_path"]),
+                "--preset", str(arguments["preset"]),
+                "--name", str(arguments["name"]),
+            ]
+            for key, flag in [
+                ("size", "--size"), ("seed", "--seed"), ("tiles", "--tiles"),
+                ("tint", "--tint"), ("normal_strength", "--normal-strength"),
+                ("roughness_scale", "--roughness-scale"), ("wetness", "--wetness"),
+                ("tex_out", "--tex-out"), ("create_material", "--create-material"),
+                ("mat_out", "--mat-out"), ("world_uv", "--world-uv"),
+            ]:
+                if key in arguments and arguments[key] is not None:
+                    args.extend([flag, str(arguments[key])])
+            if arguments.get("orm"):
+                args.append("--orm")
             rc, payload, err = run_tool_json(args)
             is_err = rc != 0
         else:

@@ -29,6 +29,15 @@ namespace Engivix {
         uint64_t DedicatedVRAMBytes = 0; // Total GPU physical VRAM (e.g. 8GB)
     };
 
+    struct ENGIVIX_API FrameStats {
+        float FrameMs = 16.6f;     // Total wall-clock frame time (single source of truth)
+        float GameMs = 0.0f;       // Phase 2: tick, physics, scripts, animation
+        float RenderUIMs = 0.0f;   // Phase 3-4: UI layout/paint + render submission
+        float PresentMs = 0.0f;    // Phase 5: swapchain present / VSync wait
+        float GPUMs = 0.0f;        // GPU execution time
+        float FPS = 60.0f;
+    };
+
     class ENGIVIX_API GPUProfiler {
     public:
         static GPUProfiler& Get();
@@ -45,6 +54,9 @@ namespace Engivix {
         std::vector<GPUProfilePass> GetPasses() const;
         float GetPassTimeMs(const std::string& name) const;
         float GetTotalGPUTimeMs() const;
+
+        void SetFrameStats(const FrameStats& stats) { m_FrameStats = stats; }
+        FrameStats GetFrameStats() const { return m_FrameStats; }
 
         VRAMBreakdown GetVRAMBreakdown() const;
 
@@ -64,6 +76,7 @@ namespace Engivix {
         std::vector<std::string> m_PassOrder;
         uint32_t m_FrameIndex = 0;
         float m_TotalGPUTimeMs = 0.0f;
+        FrameStats m_FrameStats{};
         bool m_SimulatedFallback = true;
         bool m_Initialized = false;
         bool m_QueryInFlight = false;

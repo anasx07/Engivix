@@ -1,6 +1,8 @@
 #include "EditorApp.h"
 #include "OutlinerPanel.h"
 #include "EntityDragDropOp.h"
+#include "Editor/Panels/DetailsPanel/DetailsPanel.h"
+#include "Engivix/Gameplay/VehicleRigScript.h"
 #include "EngivixUI/Runtime/Core/Declarative/SemanticAPI.h"
 #include "Editor/EditorUI.h"
 #include "Engivix/Application.h"
@@ -30,6 +32,11 @@
 #include "Engivix/Core/GameplayPhysicsAutomations.h"
 #include "Editor/ContentBrowser/SContentBrowser.h"
 #include "Engivix/Navigation/NavMeshManager.h"
+#include "Engivix/Core/VFS.h"
+#include <nlohmann/json.hpp>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <unordered_set>
 
 namespace Engivix {
@@ -42,15 +49,25 @@ namespace Engivix {
         OutlinerPanel::Refresh(editor);
     }
 
+    static std::unordered_map<std::string, bool>& GetOutlinerFolderExpandedState() {
+        static std::unordered_map<std::string, bool> s_State;
+        return s_State;
+    }
+
     void OutlinerPanel::Refresh(EditorUI* editor) {
         auto outliner = editor->GetState().OutlinerTree.lock();
         if (!outliner) return;
 
-        // Preserve expanded state of all nodes across refreshes
+        // Preserve expanded state of all nodes (including Outliner folders!) BEFORE outliner->clear()
         std::unordered_set<std::string> expandedIds;
+        auto& folderExpandedState = GetOutlinerFolderExpandedState();
         outliner->forEachNode([&](Ref<Engivix::UI::FTreeNode> n) {
-            if (n && n->expanded) {
+            if (!n) return;
+            if (n->expanded) {
                 expandedIds.insert(n->id);
+            }
+            if (n->attributes.count("is_folder") && n->attributes.count("folder_path")) {
+                folderExpandedState[n->attributes["folder_path"]] = n->expanded;
             }
         });
 
@@ -84,16 +101,29 @@ namespace Engivix {
                 node->iconColor = glm::vec4(0.80f, 0.80f, 0.85f, 1.0f);
                 node->attributes["type"] = "Actor";
                 
-                // Determine specific type and icon based on components
-                if (entity.HasComponent<MeshRendererComponent>()) {
-                    node->icon = "outliner_ob_mesh";
-                    node->attributes["type"] = "StaticMeshActor";
+                // Determine primary actor type and icon using identity-first priority
+                // (so secondary attached components like AudioSource or PointLight never hijack a Character/Blueprint/VFX icon).
+                if (entity.HasComponent<PlayerStartComponent>()) {
+                    node->icon = "flag";
+                    node->attributes["type"] = "PlayerStart";
+                } else if (entity.HasComponent<VehicleComponent>()) {
+                    node->icon = "truck";
+                    node->attributes["type"] = "Vehicle";
+                } else if (entity.HasComponent<CharacterControllerComponent>()) {
+                    node->icon = "armature_data";
+                    node->attributes["type"] = "Character";
                 } else if (entity.HasComponent<SkeletalMeshComponent>()) {
                     node->icon = "outliner_ob_armature";
                     node->attributes["type"] = "SkeletalMeshActor";
+                } else if (entity.HasComponent<BlueprintComponent>()) {
+                    node->icon = "nodetree";
+                    node->attributes["type"] = "BlueprintActor";
                 } else if (entity.HasComponent<CameraComponent>()) {
                     node->icon = "outliner_ob_camera";
                     node->attributes["type"] = "CameraActor";
+                } else if (entity.HasComponent<ParticleEmitterComponent>()) {
+                    node->icon = "particles";
+                    node->attributes["type"] = "ParticleEmitter";
                 } else if (entity.HasComponent<DirectionalLightComponent>()) {
                     node->icon = "light_sun";
                     node->attributes["type"] = "DirectionalLight";
@@ -112,15 +142,12 @@ namespace Engivix {
                 } else if (entity.HasComponent<ReflectionProbeComponent>()) {
                     node->icon = "lightprobe_cubemap";
                     node->attributes["type"] = "ReflectionProbe";
-                } else if (entity.HasComponent<AudioSourceComponent>()) {
-                    node->icon = "outliner_ob_speaker";
-                    node->attributes["type"] = "AudioSource";
-                } else if (entity.HasComponent<AudioListenerComponent>()) {
-                    node->icon = "speaker";
-                    node->attributes["type"] = "AudioListener";
-                } else if (entity.HasComponent<ParticleEmitterComponent>()) {
-                    node->icon = "particles";
-                    node->attributes["type"] = "ParticleEmitter";
+                } else if (entity.HasComponent<MeshRendererComponent>()) {
+                    node->icon = "outliner_ob_mesh";
+                    node->attributes["type"] = "StaticMeshActor";
+                } else if (entity.HasComponent<InstancedStaticMeshComponent>()) {
+                    node->icon = "outliner_ob_mesh";
+                    node->attributes["type"] = "InstancedMeshActor";
                 } else if (entity.HasComponent<DecalComponent>()) {
                     node->icon = "texture";
                     node->attributes["type"] = "DecalActor";
@@ -130,10 +157,19 @@ namespace Engivix {
                 } else if (entity.HasComponent<UIComponent>()) {
                     node->icon = "layout";
                     node->attributes["type"] = "UIActor";
-                } else if (entity.HasComponent<BlueprintComponent>() || name.find("Blueprint") != std::string::npos) {
+                } else if (entity.HasComponent<AudioSourceComponent>()) {
+                    node->icon = "outliner_ob_speaker";
+                    node->attributes["type"] = "AudioSource";
+                } else if (entity.HasComponent<AudioListenerComponent>()) {
+                    node->icon = "speaker";
+                    node->attributes["type"] = "AudioListener";
+                } else if (entity.HasComponent<SpriteRendererComponent>()) {
+                    node->icon = "image";
+                    node->attributes["type"] = "SpriteActor";
+                } else if (name.find("Blueprint") != std::string::npos) {
                     node->icon = "nodetree";
                     node->attributes["type"] = "BlueprintActor";
-                } else if (entity.HasComponent<CharacterControllerComponent>() || name.find("Character") != std::string::npos) {
+                } else if (name.find("Character") != std::string::npos) {
                     node->icon = "armature_data";
                     node->attributes["type"] = "Character";
                 } else if (name.find("Vehicle") != std::string::npos) {
@@ -145,9 +181,6 @@ namespace Engivix {
                 } else if (name == "PlayerStart" || name == "Player Start") {
                     node->icon = "flag";
                     node->attributes["type"] = "PlayerStart";
-                } else if (entity.HasComponent<SpriteRendererComponent>()) {
-                    node->icon = "image";
-                    node->attributes["type"] = "SpriteActor";
                 }
 
                 // Component type & search filtering
@@ -196,15 +229,146 @@ namespace Engivix {
                 primaryNode = entityToNode[primaryEntity];
             }
 
+            // Track & persist collapsible Outliner folder nodes per project (<ProjectRoot>/Saved/Config/OutlinerState.json)
+            auto& s_FolderExpandedState = GetOutlinerFolderExpandedState();
+            static std::string s_LoadedProjectRoot;
+            static bool s_ExitHookRegistered = false;
+            static WeakRef<Engivix::UI::STreeView> s_LastOutlinerTree;
+            s_LastOutlinerTree = editor->GetState().OutlinerTree;
+
+            auto getStateFilePath = [](const std::string& root) -> std::filesystem::path {
+                if (!root.empty()) return std::filesystem::path(root) / "Saved" / "Config" / "OutlinerState.json";
+                return std::filesystem::path("Saved") / "Config" / "OutlinerState.json";
+            };
+            auto saveFolderStateToDisk = [&]() {
+                if (s_FolderExpandedState.empty()) return;
+                const std::filesystem::path statePath = getStateFilePath(s_LoadedProjectRoot);
+                try {
+                    std::filesystem::create_directories(statePath.parent_path());
+                    nlohmann::json j = nlohmann::json::object();
+                    for (const auto& [k, v] : s_FolderExpandedState) j[k] = v;
+                    std::ofstream out(statePath);
+                    if (out.is_open()) out << j.dump(2);
+                } catch (...) {}
+            };
+
+            const std::string activeRoot = VFS::GetActiveProjectRoot();
+            if (s_LoadedProjectRoot != activeRoot || !s_ExitHookRegistered) {
+                s_LoadedProjectRoot = activeRoot;
+                // Only load from disk on first load / project switch (preserve in-memory captures made before clear())
+                std::unordered_map<std::string, bool> diskState;
+                try {
+                    const std::filesystem::path statePath = getStateFilePath(activeRoot);
+                    if (std::filesystem::exists(statePath)) {
+                        std::ifstream in(statePath);
+                        if (in.is_open()) {
+                            nlohmann::json j;
+                            in >> j;
+                            if (j.is_object()) {
+                                for (auto it = j.begin(); it != j.end(); ++it) {
+                                    if (it.value().is_boolean()) {
+                                        diskState[it.key()] = it.value().get<bool>();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (...) {}
+                if (!diskState.empty()) {
+                    for (const auto& [k, v] : diskState) {
+                        s_FolderExpandedState.try_emplace(k, v);
+                    }
+                }
+
+                if (!s_ExitHookRegistered) {
+                    s_ExitHookRegistered = true;
+                    std::atexit([]() {
+                        auto& stateMap = GetOutlinerFolderExpandedState();
+                        if (auto tree = s_LastOutlinerTree.lock()) {
+                            tree->forEachNode([&](Ref<Engivix::UI::FTreeNode> n) {
+                                if (n && n->attributes.count("is_folder") && n->attributes.count("folder_path")) {
+                                    stateMap[n->attributes["folder_path"]] = n->expanded;
+                                }
+                            });
+                        }
+                        if (stateMap.empty()) return;
+                        try {
+                            std::filesystem::path p = !s_LoadedProjectRoot.empty()
+                                ? (std::filesystem::path(s_LoadedProjectRoot) / "Saved" / "Config" / "OutlinerState.json")
+                                : (std::filesystem::path("Saved") / "Config" / "OutlinerState.json");
+                            std::filesystem::create_directories(p.parent_path());
+                            nlohmann::json j = nlohmann::json::object();
+                            for (const auto& [k, v] : stateMap) j[k] = v;
+                            std::ofstream out(p);
+                            if (out.is_open()) out << j.dump(2);
+                        } catch (...) {}
+                    });
+                }
+            }
+
+            // Persist any captured folder state changes to disk
+            saveFolderStateToDisk();
+            std::unordered_map<std::string, Ref<Engivix::UI::FTreeNode>> folderNodes;
+            auto getOrCreateFolder = [&](const std::string& folderPath) -> Ref<Engivix::UI::FTreeNode> {
+                if (folderPath.empty()) return nullptr;
+                std::string current;
+                Ref<Engivix::UI::FTreeNode> parent = nullptr;
+                size_t start = 0;
+                while (start < folderPath.size()) {
+                    size_t slash = folderPath.find('/', start);
+                    std::string segment = (slash == std::string::npos)
+                        ? folderPath.substr(start)
+                        : folderPath.substr(start, slash - start);
+                    start = (slash == std::string::npos) ? folderPath.size() : (slash + 1);
+                    if (segment.empty()) continue;
+                    current = current.empty() ? segment : (current + "/" + segment);
+
+                    auto it = folderNodes.find(current);
+                    if (it != folderNodes.end()) {
+                        parent = it->second;
+                        continue;
+                    }
+
+                    auto fNode = Engivix::CreateRef<Engivix::UI::FTreeNode>();
+                    fNode->label = segment;
+                    fNode->icon = "folder";
+                    fNode->userData = (void*)(uintptr_t)entt::null;
+                    fNode->attributes["is_folder"] = "true";
+                    fNode->attributes["folder_path"] = current;
+                    fNode->attributes["type"] = "Folder";
+                    fNode->attributes["visibility"] = "visible";
+                    fNode->attributes["locked"] = "false";
+                    auto expIt = s_FolderExpandedState.find(current);
+                    fNode->expanded = (expIt != s_FolderExpandedState.end()) ? expIt->second : true;
+
+                    if (parent) parent->addChild(fNode);
+                    else outliner->addRoot(fNode);
+                    folderNodes[current] = fNode;
+                    parent = fNode;
+                }
+                return parent;
+            };
+
             for (auto entityHandle : view) {
                 if (!entityToNode.count(entityHandle)) continue;
                 auto node = entityToNode[entityHandle];
                 if (!node) continue;
                 if (registry.all_of<RelationshipComponent>(entityHandle)) {
                     auto& rc = registry.get<RelationshipComponent>(entityHandle);
-                    if (rc.Parent != entt::null && entityToNode.count(rc.Parent)) entityToNode[rc.Parent]->addChild(node);
-                    else outliner->addRoot(node);
-                } else outliner->addRoot(node);
+                    if (rc.Parent != entt::null && entityToNode.count(rc.Parent)) {
+                        entityToNode[rc.Parent]->addChild(node);
+                        continue;
+                    }
+                }
+                std::string fPath;
+                if (registry.all_of<TagComponent>(entityHandle)) {
+                    fPath = registry.get<TagComponent>(entityHandle).FolderPath;
+                }
+                if (auto fNode = getOrCreateFolder(fPath)) {
+                    fNode->addChild(node);
+                } else {
+                    outliner->addRoot(node);
+                }
             }
 
             if (primaryNode) {
@@ -232,7 +396,7 @@ namespace Engivix {
         Ref<Engivix::UI::FTreeNode> primaryNode = nullptr;
 
         outliner->forEachNode([&](Ref<Engivix::UI::FTreeNode> node) {
-            if (!node) return;
+            if (!node || node->attributes.count("is_folder")) return;
             uint32_t id = (uint32_t)(uintptr_t)node->userData;
             bool shouldBeSelected = (selSet.count(id) > 0);
             if (node->selected != shouldBeSelected) {
@@ -269,7 +433,7 @@ namespace Engivix {
                 std::vector<entt::entity> entities;
                 entities.reserve(nodes.size());
                 for (const auto& node : nodes) {
-                    if (node) {
+                    if (node && !node->attributes.count("is_folder")) {
                         entities.push_back((entt::entity)(uintptr_t)node->userData);
                     }
                 }
@@ -284,7 +448,7 @@ namespace Engivix {
                     if (!n) return;
                     n->attributes["visibility"] = v ? "visible" : "hidden";
                     entt::entity ent = (entt::entity)(uintptr_t)n->userData;
-                    if (scene->GetRegistry().valid(ent) && scene->GetRegistry().all_of<TagComponent>(ent)) {
+                    if (!n->attributes.count("is_folder") && scene->GetRegistry().valid(ent) && scene->GetRegistry().all_of<TagComponent>(ent)) {
                         scene->GetRegistry().get<TagComponent>(ent).IsVisible = v;
                     }
                     for (auto& child : n->children) {
@@ -579,6 +743,163 @@ namespace Engivix {
                 }, "", "Del");
 
                 if (editor->GetState().Selection && editor->GetState().Selection->GetPrimary() != entt::null) {
+                    menu.Item("Convert to Drivable Vehicle", [editor]() {
+                        auto scene = Application::Get().GetActiveScene();
+                        if (!scene || !editor->GetState().Selection) return;
+                        entt::entity entID = editor->GetState().Selection->GetPrimary();
+                        if (entID == entt::null || !scene->GetRegistry().valid(entID)) return;
+
+                        auto& reg = scene->GetRegistry();
+                        Entity entity{ entID, scene.get() };
+                        const std::string carTag = entity.HasComponent<TagComponent>() ? entity.GetComponent<TagComponent>().Tag : "Vehicle";
+
+                        if (!entity.HasComponent<RigidbodyComponent>()) {
+                            auto& rb = entity.AddComponent<RigidbodyComponent>();
+                            rb.Type = RigidbodyComponent::BodyType::Dynamic;
+                            rb.Mass = 1200.0f;
+                            rb.LinearDamping = 0.05f;
+                            rb.AngularDamping = 0.05f;
+                            rb.UseCCD = true;
+                        }
+                        if (!entity.HasComponent<BoxColliderComponent>()) {
+                            auto& bc = entity.AddComponent<BoxColliderComponent>();
+                            bc.Offset = { 0.0f, 0.55f, 0.0f };
+                            bc.Size = { 0.95f, 0.45f, 2.1f };
+                            bc.Friction = 0.6f;
+                            bc.Restitution = 0.1f;
+                        }
+                        if (!entity.HasComponent<VehicleComponent>()) {
+                            auto& vc = entity.AddComponent<VehicleComponent>();
+                            vc.PhysicsMode = static_cast<int>(VehiclePhysicsMode::Simulation);
+                            vc.ApplyPreset(VehiclePreset::ArcadeRacer);
+                            vc.CenterOfMassHeight = -0.35f;
+                            vc.UseSphereCastWheels = true;
+                            vc.AllowFlipRecovery = true;
+                        }
+
+                        // Auto-detect & link Wheel_FL/FR/RL/RR + WheelDisc_* across descendants
+                        auto& vc = entity.GetComponent<VehicleComponent>();
+                        const glm::mat4 invCarWorld = glm::inverse(scene->GetWorldTransform(entID));
+                        bool hasCameraChild = false;
+                        bool hasHeadlightL = false;
+                        bool hasHeadlightR = false;
+                        auto walk = [&](auto&& selfFn, entt::entity node, int depth) -> void {
+                            if (depth > 6 || node == entt::null || !reg.valid(node) || !reg.all_of<RelationshipComponent>(node)) return;
+                            entt::entity cur = reg.get<RelationshipComponent>(node).FirstChild;
+                            while (cur != entt::null && reg.valid(cur)) {
+                                if (reg.all_of<CameraComponent>(cur)) hasCameraChild = true;
+                                if (reg.all_of<TagComponent>(cur)) {
+                                    const std::string& t = reg.get<TagComponent>(cur).Tag;
+                                    if (t == "Headlight_L") {
+                                        hasHeadlightL = true;
+                                        if (!reg.all_of<SpotLightComponent>(cur)) {
+                                            auto& sl = reg.emplace<SpotLightComponent>(cur);
+                                            sl.Color = { 1.0f, 0.96f, 0.86f }; sl.Intensity = 18.0f; sl.Range = 45.0f;
+                                            sl.Falloff = 2.0f; sl.InnerAngle = 18.0f; sl.OuterAngle = 36.0f; sl.CastShadows = false;
+                                        }
+                                    } else if (t == "Headlight_R") {
+                                        hasHeadlightR = true;
+                                        if (!reg.all_of<SpotLightComponent>(cur)) {
+                                            auto& sl = reg.emplace<SpotLightComponent>(cur);
+                                            sl.Color = { 1.0f, 0.96f, 0.86f }; sl.Intensity = 18.0f; sl.Range = 45.0f;
+                                            sl.Falloff = 2.0f; sl.InnerAngle = 18.0f; sl.OuterAngle = 36.0f; sl.CastShadows = false;
+                                        }
+                                    }
+                                }
+                                if (reg.all_of<TagComponent>(cur) && reg.all_of<MeshRendererComponent>(cur)) {
+                                    std::string tag = reg.get<TagComponent>(cur).Tag;
+                                    std::string low = tag;
+                                    for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                                    const bool excluded = low.find("steering") != std::string::npos ||
+                                                          low.find("spare") != std::string::npos ||
+                                                          low.find("arch") != std::string::npos ||
+                                                          low.find("well") != std::string::npos ||
+                                                          low.find("liner") != std::string::npos ||
+                                                          low.find("mud") != std::string::npos ||
+                                                          low.find("bolt") != std::string::npos;
+                                    const bool isWheel = low.find("wheel") != std::string::npos || low.find("tyre") != std::string::npos || low.find("tire") != std::string::npos || low.find("rim") != std::string::npos;
+                                    const bool isDisc = low.find("disc") != std::string::npos || low.find("rotor") != std::string::npos || low.find("caliper") != std::string::npos;
+                                    if (!excluded && (isWheel || isDisc)) {
+                                        int corner = -1;
+                                        if (low.find("_fl") != std::string::npos || low.find("front_l") != std::string::npos || low.find("av_g") != std::string::npos) corner = 0;
+                                        else if (low.find("_fr") != std::string::npos || low.find("front_r") != std::string::npos || low.find("av_d") != std::string::npos) corner = 1;
+                                        else if (low.find("_rl") != std::string::npos || low.find("_bl") != std::string::npos || low.find("rear_l") != std::string::npos || low.find("back_l") != std::string::npos || low.find("ar_g") != std::string::npos) corner = 2;
+                                        else if (low.find("_rr") != std::string::npos || low.find("_br") != std::string::npos || low.find("rear_r") != std::string::npos || low.find("back_r") != std::string::npos || low.find("ar_d") != std::string::npos) corner = 3;
+                                        else {
+                                            glm::vec3 lp = glm::vec3(invCarWorld * scene->GetWorldTransform(cur)[3]);
+                                            if (lp.z >= 0.0f) corner = (lp.x >= 0.0f) ? 0 : 1;
+                                            else corner = (lp.x >= 0.0f) ? 2 : 3;
+                                        }
+                                        if (isWheel) {
+                                            if (corner == 0 && vc.WheelFL.empty()) vc.WheelFL = tag;
+                                            else if (corner == 1 && vc.WheelFR.empty()) vc.WheelFR = tag;
+                                            else if (corner == 2 && vc.WheelRL.empty()) vc.WheelRL = tag;
+                                            else if (corner == 3 && vc.WheelRR.empty()) vc.WheelRR = tag;
+                                        } else {
+                                            if (corner == 0 && vc.WheelDiscFL.empty()) vc.WheelDiscFL = tag;
+                                            else if (corner == 1 && vc.WheelDiscFR.empty()) vc.WheelDiscFR = tag;
+                                            else if (corner == 2 && vc.WheelDiscRL.empty()) vc.WheelDiscRL = tag;
+                                            else if (corner == 3 && vc.WheelDiscRR.empty()) vc.WheelDiscRR = tag;
+                                        }
+                                    }
+                                }
+                                selfFn(selfFn, cur, depth + 1);
+                                cur = reg.all_of<RelationshipComponent>(cur) ? reg.get<RelationshipComponent>(cur).NextSibling : entt::null;
+                            }
+                        };
+                        walk(walk, entID, 0);
+
+                        if (!entity.HasComponent<CameraSpringArmComponent>()) {
+                            auto& arm = entity.AddComponent<CameraSpringArmComponent>();
+                            arm.TargetArmLength = 6.5f;
+                            arm.SocketOffset = { 0.0f, 2.2f, 0.0f };
+                            arm.EnableCameraLag = true;
+                            arm.CameraLagSpeed = 6.0f;
+                            arm.Pitch = 15.0f;
+                        }
+                        if (!entity.HasComponent<NativeScriptComponent>()) {
+                            auto& nsc = entity.AddComponent<NativeScriptComponent>();
+                            nsc.Bind<VehicleRigScript>();
+                            nsc.ScriptName = "VehicleRigScript";
+                            nsc.Enabled = true;
+                        }
+                        if (!hasCameraChild) {
+                            Entity camEnt = scene->CreateEntity("Vehicle_ChaseCamera");
+                            auto& cc = camEnt.AddComponent<CameraComponent>();
+                            cc.ProjectionType = CameraProjectionType::Perspective;
+                            cc.PerspFOV = glm::radians(60.0f);
+                            cc.Primary = true;
+                            auto& ct = camEnt.GetComponent<TransformComponent>();
+                            ct.Translation = { 0.0f, 2.2f, -6.5f };
+                            scene->ParentEntity(camEnt, entity);
+                        }
+                        auto spawnHeadlight = [&](const char* name, float xOffset) {
+                            Entity hl = scene->CreateEntity(name);
+                            auto& ht = hl.GetComponent<TransformComponent>();
+                            ht.Translation = { xOffset, 0.62f, 2.05f };
+                            ht.Rotation = { -0.10f, glm::pi<float>(), 0.0f };
+                            auto& sl = hl.AddComponent<SpotLightComponent>();
+                            sl.Color = { 1.0f, 0.96f, 0.86f };
+                            sl.Intensity = 18.0f;
+                            sl.Range = 45.0f;
+                            sl.Falloff = 2.0f;
+                            sl.InnerAngle = 18.0f;
+                            sl.OuterAngle = 36.0f;
+                            sl.CastShadows = false;
+                            scene->ParentEntity(hl, entity);
+                        };
+                        if (!hasHeadlightL) spawnHeadlight("Headlight_L", -0.65f);
+                        if (!hasHeadlightR) spawnHeadlight("Headlight_R",  0.65f);
+
+                        const int linked = (!vc.WheelFL.empty() ? 1 : 0) + (!vc.WheelFR.empty() ? 1 : 0) +
+                                           (!vc.WheelRL.empty() ? 1 : 0) + (!vc.WheelRR.empty() ? 1 : 0);
+                        Refresh(editor);
+                        DetailsPanel::Refresh(editor);
+                        editor->ShowNotification(
+                            "Converted '" + carTag + "' to Drivable Vehicle (" + std::to_string(linked) + "/4 wheels linked)! Press Play (W/A/S/D/Space/R).",
+                            1
+                        );
+                    });
                     menu.Item("Save as Prefab", [editor]() {
                         if (auto scene = Application::Get().GetActiveScene()) {
                             entt::entity entID = editor->GetState().Selection->GetPrimary();
@@ -897,10 +1218,82 @@ namespace Engivix {
             OutlinerPanel::Refresh(editor);
         });
 
+        auto folderBtn = SNew(SIconButton).icon("folder-plus").style(headerIconStyle).tooltip("Outliner Folders (Group Selected / Auto-Organize)");
+        folderBtn->onClicked([editor, folderBtn]() {
+            auto scene = Application::Get().GetActiveScene();
+            if (!scene) return;
+            auto menu = SNew(SMenu);
+            auto& sel = editor->GetState().Selection;
+            if (sel && !sel->SelectedEntities.empty()) {
+                menu->addItem("Group Selected into Folder", [editor]() {
+                    auto s = Application::Get().GetActiveScene();
+                    if (!s || !editor->GetState().Selection) return;
+                    std::string baseName = "Group";
+                    auto prim = editor->GetState().Selection->GetPrimary();
+                    if (prim != entt::null && s->GetRegistry().valid(prim) && s->GetRegistry().all_of<TagComponent>(prim)) {
+                        std::string tag = s->GetRegistry().get<TagComponent>(prim).Tag;
+                        size_t us = tag.find('_');
+                        if (us != std::string::npos && us > 1) baseName = tag.substr(0, us);
+                    }
+                    for (auto e : editor->GetState().Selection->SelectedEntities) {
+                        if (s->GetRegistry().valid(e) && s->GetRegistry().all_of<TagComponent>(e)) {
+                            s->GetRegistry().get<TagComponent>(e).FolderPath = baseName;
+                        }
+                    }
+                    Refresh(editor);
+                    editor->ShowNotification("Grouped selected into folder '" + baseName + "'", 1);
+                }, "folder-plus");
+                menu->addItem("Move Selected to Root", [editor]() {
+                    auto s = Application::Get().GetActiveScene();
+                    if (!s || !editor->GetState().Selection) return;
+                    for (auto e : editor->GetState().Selection->SelectedEntities) {
+                        if (s->GetRegistry().valid(e) && s->GetRegistry().all_of<TagComponent>(e)) {
+                            s->GetRegistry().get<TagComponent>(e).FolderPath.clear();
+                        }
+                    }
+                    Refresh(editor);
+                }, "folder");
+            }
+            menu->addItem("Auto-Organize by Prefix", [editor]() {
+                auto s = Application::Get().GetActiveScene();
+                if (!s) return;
+                auto& reg = s->GetRegistry();
+                int count = 0;
+                for (auto e : reg.view<TagComponent>()) {
+                    auto& tc = reg.get<TagComponent>(e);
+                    const std::string& t = tc.Tag;
+                    if (t.find("Wall") != std::string::npos) tc.FolderPath = "Environment/Walls";
+                    else if (t.find("Pillar") != std::string::npos) tc.FolderPath = "Environment/Pillars";
+                    else if (t.find("Torch") != std::string::npos) tc.FolderPath = "Environment/Torches";
+                    else if (t.find("Floor") != std::string::npos || t.find("CenterRing") != std::string::npos) tc.FolderPath = "Environment/Ground";
+                    else if (t.find("Hero") != std::string::npos || t.find("PlayerStart") != std::string::npos) tc.FolderPath = "Characters/Hero";
+                    else if (t.find("Enemy") != std::string::npos) tc.FolderPath = "Characters/Enemies";
+                    else if (t.find("Camera") != std::string::npos) tc.FolderPath = "Cameras";
+                    else if (t.find("PostProcess") != std::string::npos || t.find("NavMesh") != std::string::npos) tc.FolderPath = "Volumes";
+                    else if (size_t us = t.find('_'); us != std::string::npos && us > 1) tc.FolderPath = t.substr(0, us);
+                    else continue;
+                    count++;
+                }
+                Refresh(editor);
+                editor->ShowNotification("Organized " + std::to_string(count) + " entities into Outliner folders", 1);
+            }, "folder");
+            menu->addItem("Clear All Folders", [editor]() {
+                auto s = Application::Get().GetActiveScene();
+                if (!s) return;
+                auto& reg = s->GetRegistry();
+                for (auto e : reg.view<TagComponent>()) {
+                    reg.get<TagComponent>(e).FolderPath.clear();
+                }
+                Refresh(editor);
+                editor->ShowNotification("Cleared all Outliner folders", 1);
+            }, "trash");
+            menu->show(folderBtn);
+        });
+
         auto topBar = SNew(SHorizontalBox)
             + hSlot().autoWidth().vCenter().padding(FMargin{8, 4, 4, 4})[SNew(SIcon).iconName("list-filter").size(16.0f).color(editor::EditorColors::TextSecondary)]
             + hSlot().fill().vCenter().padding(FMargin{4, 4})[searchBox]
-            + hSlot().autoWidth().vCenter().padding(FMargin{4, 4})[SNew(SIconButton).icon("folder-plus").style(headerIconStyle)]
+            + hSlot().autoWidth().vCenter().padding(FMargin{4, 4})[folderBtn]
             + hSlot().autoWidth().vCenter().padding(FMargin{4, 4})[SNew(SIconButton).icon("settings").style(headerIconStyle)];
 
         auto headerRow = SNew(SBorder).backgroundColor(editor::EditorColors::PanelBackground).padding(FMargin{0, 4, 0, 4})

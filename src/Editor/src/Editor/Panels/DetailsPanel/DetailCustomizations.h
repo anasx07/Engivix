@@ -98,6 +98,41 @@ namespace Engivix {
         void CustomizeDetailsMulti(const std::vector<entt::entity>& entities, std::shared_ptr<Scene> scene, EditorUI* editor, Ref<Engivix::UI::SVerticalBox> content) override;
     };
 
+    class ENG_EDITOR_CORE_API SkeletalMeshCustomization : public IDetailCustomization {
+    public:
+        void CustomizeDetails(Entity entity, EditorUI* editor, Ref<Engivix::UI::SVerticalBox> content) override;
+    };
+
+    class ENG_EDITOR_CORE_API AnimatorCustomization : public IDetailCustomization {
+    public:
+        void CustomizeDetails(Entity entity, EditorUI* editor, Ref<Engivix::UI::SVerticalBox> content) override;
+    };
+
+    class ENG_EDITOR_CORE_API SocketAttachmentCustomization : public IDetailCustomization {
+    public:
+        void CustomizeDetails(Entity entity, EditorUI* editor, Ref<Engivix::UI::SVerticalBox> content) override;
+    };
+
+    class ENG_EDITOR_CORE_API VATCrowdCustomization : public IDetailCustomization {
+    public:
+        void CustomizeDetails(Entity entity, EditorUI* editor, Ref<Engivix::UI::SVerticalBox> content) override;
+    };
+
+    class ENG_EDITOR_CORE_API RibbonTrailCustomization : public IDetailCustomization {
+    public:
+        void CustomizeDetails(Entity entity, EditorUI* editor, Ref<Engivix::UI::SVerticalBox> content) override;
+    };
+
+    class ENG_EDITOR_CORE_API VehicleAudioCustomization : public IDetailCustomization {
+    public:
+        void CustomizeDetails(Entity entity, EditorUI* editor, Ref<Engivix::UI::SVerticalBox> content) override;
+    };
+
+    class ENG_EDITOR_CORE_API ParticleEmitterCustomization : public IDetailCustomization {
+    public:
+        void CustomizeDetails(Entity entity, EditorUI* editor, Ref<Engivix::UI::SVerticalBox> content) override;
+    };
+
     class ENG_EDITOR_CORE_API SpriteRendererCustomization : public IDetailCustomization {
     public:
         void CustomizeDetails(Entity entity, EditorUI* editor, Ref<Engivix::UI::SVerticalBox> content) override;
@@ -207,6 +242,33 @@ namespace Engivix {
         static void ShowMenu(Entity entity, EditorUI* editor, Ref<Engivix::UI::SWidget> anchor = nullptr);
     };
 
+    class VehicleCustomization : public IDetailCustomization {
+    public:
+        void CustomizeDetails(Entity entity, EditorUI* editor, Ref<Engivix::UI::SVerticalBox> detailsContent) override;
+    };
+
+    class ENG_EDITOR_CORE_API VehicleAICustomization : public IDetailCustomization {
+    public:
+        void CustomizeDetails(Entity entity, EditorUI* editor, Ref<Engivix::UI::SVerticalBox> detailsContent) override;
+    };
+
+    class ENG_EDITOR_CORE_API PlayerStartCustomization : public IDetailCustomization {
+    public:
+        void CustomizeDetails(Entity entity, EditorUI* editor, Ref<Engivix::UI::SVerticalBox> detailsContent) override;
+    };
+
+    class ENG_EDITOR_CORE_API RoadSplineCustomization : public IDetailCustomization {
+    public:
+        void CustomizeDetails(Entity entity, EditorUI* editor, Ref<Engivix::UI::SVerticalBox> detailsContent) override;
+        static int s_SelectedPointIndex;
+        static entt::entity s_SelectedSplineEntity;
+    };
+
+    class ENG_EDITOR_CORE_API WorldStreamingCustomization : public IDetailCustomization {
+    public:
+        void CustomizeDetails(Entity entity, EditorUI* editor, Ref<Engivix::UI::SVerticalBox> detailsContent) override;
+    };
+
     template<typename Component>
     class GenericReflectionCustomization : public IDetailCustomization {
     public:
@@ -231,6 +293,41 @@ namespace Engivix {
         }
 
     private:
+        inline std::string PrettifyIdentifier(std::string_view raw, bool stripComponentSuffix = false) {
+            std::string_view s = raw;
+            if (stripComponentSuffix && s.size() > 9 && s.ends_with("Component")) {
+                s.remove_suffix(9);
+            }
+            if (s.empty()) return std::string(raw);
+
+            std::string out;
+            out.reserve(s.size() + 6);
+            for (size_t i = 0; i < s.size(); ++i) {
+                const char c = s[i];
+                if (c == '_') {
+                    if (!out.empty() && out.back() != ' ') out.push_back(' ');
+                    continue;
+                }
+                if (i > 0) {
+                    const unsigned char prev = static_cast<unsigned char>(s[i - 1]);
+                    const unsigned char curr = static_cast<unsigned char>(c);
+                    const unsigned char next = (i + 1 < s.size()) ? static_cast<unsigned char>(s[i + 1]) : 0;
+                    const bool prevLowerOrDigit = std::islower(prev) || std::isdigit(prev);
+                    const bool currUpper = std::isupper(curr);
+                    const bool nextLower = next != 0 && std::islower(next);
+                    if ((prevLowerOrDigit && currUpper) || (std::isupper(prev) && currUpper && nextLower)) {
+                        if (!out.empty() && out.back() != ' ') out.push_back(' ');
+                    }
+                }
+                if (out.empty()) {
+                    out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+                } else {
+                    out.push_back(c);
+                }
+            }
+            return out;
+        }
+
         template<typename FieldType>
         static bool AreFieldValuesEqual(const FieldType& a, const FieldType& b) {
             if constexpr (std::is_same_v<FieldType, float> || std::is_same_v<FieldType, double>) {
@@ -262,6 +359,12 @@ namespace Engivix {
 
             const bool isMulti = validEntities.size() > 1;
             const auto& firstComp = reg.get<Component>(validEntities.front());
+            const Component defaultComp{};
+            bool isPrefabOverride = false;
+            if (!isMulti && reg.all_of<PrefabComponent>(validEntities.front())) {
+                const auto& pf = reg.get<PrefabComponent>(validEntities.front());
+                isPrefabOverride = pf.OverriddenComponents.contains(Component::GetTypeName());
+            }
             auto fieldsContainer = SNew(SVerticalBox).spacing(6);
 
             bool isExpert = DetailsPanel::IsExpertMode(Component::GetTypeName());
@@ -285,6 +388,7 @@ namespace Engivix {
 
                 using FieldType = typename std::decay_t<decltype(field)>::ValueType;
                 std::string fieldName = field.Name;
+                std::string prettyFieldName = PrettifyIdentifier(fieldName, false);
 
                 bool isMixed = false;
                 if (isMulti) {
@@ -299,13 +403,19 @@ namespace Engivix {
                 }
 
                 auto fieldRow = SNew(SHorizontalBox);
-                std::string labelStr = isMixed ? (fieldName + " *") : fieldName;
-                glm::vec4 labelColor = isMixed ? glm::vec4(0.95f, 0.75f, 0.25f, 1.0f) : editor::EditorColors::TextSecondary;
+                const bool isFieldModified = isPrefabOverride && !AreFieldValuesEqual(firstComp.*(field.Member), defaultComp.*(field.Member));
+                std::string labelStr = isMixed ? (prettyFieldName + " *") : prettyFieldName;
+                glm::vec4 labelColor = isMixed
+                    ? glm::vec4(0.95f, 0.75f, 0.25f, 1.0f)
+                    : (isFieldModified ? glm::vec4(0.35f, 0.72f, 1.0f, 1.0f) : editor::EditorColors::TextSecondary);
                 auto labelWidget = Text(labelStr).fontSize(11).color(labelColor);
-                if (isMixed) {
-                    labelWidget.widget->tooltip("Multiple values across selected entities");
-                }
-                fieldRow->addSlot(labelWidget).vCenter().basis(120.0f).grow(0.0f);
+                if (isFieldModified) labelWidget.bold();
+                labelWidget.widget->tooltip(isMixed
+                    ? (fieldName + " (multiple values across selected entities)")
+                    : (isFieldModified
+                        ? (std::string(Component::GetTypeName()) + "." + fieldName + " (Prefab override)")
+                        : (std::string(Component::GetTypeName()) + "." + fieldName)));
+                fieldRow->addSlot(labelWidget).vCenter().basis(132.0f).grow(0.0f);
 
                 if (field.IsReadOnly) {
                     if (isMixed) {
@@ -504,17 +614,20 @@ namespace Engivix {
                 *fieldsContainer << vSlot().autoHeight().padding(0, 4)[ toggleBtn ];
             }
 
-            std::string headerTitle = Component::GetTypeName();
+            std::string headerTitle = PrettifyIdentifier(Component::GetTypeName(), true);
             if (isMulti) {
                 headerTitle += " (" + std::to_string(validEntities.size()) + " selected)";
+            } else if (isPrefabOverride) {
+                headerTitle += " [Override]";
             }
+            const glm::vec4 headerColor = isPrefabOverride ? glm::vec4(0.35f, 0.72f, 1.0f, 1.0f) : editor::EditorColors::TextPrimary;
 
             *content << 
                 SNew(SBorder).backgroundColor(editor::EditorColors::PanelBackground).padding(8).cornerRadius(4)
                 [
                     SNew(SVerticalBox).spacing(8)
                     + vSlot().autoHeight().padding(0, 0, 8, 0)[
-                        Text(headerTitle).bold().fontSize(13).color(editor::EditorColors::TextPrimary)
+                        Text(headerTitle).bold().fontSize(13).color(headerColor)
                     ]
                     + vSlot().autoHeight()[ fieldsContainer ]
                 ]

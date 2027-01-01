@@ -27,37 +27,43 @@ namespace GraphSerialization {
         graph->m_nodes.clear();
         graph->m_links.clear();
 
-        if (graphJson.contains("nodes")) {
-            for (auto& nodeJson : graphJson["nodes"]) {
-                std::string nodeType = nodeJson.value("type", "");
-                Ref<Engivix::UI::GraphNode> node = nullptr;
-                if (nodeFactory) {
-                    node = nodeFactory(nodeType);
-                }
-                if (!node) {
-                    node = CreateRef<Engivix::UI::GraphNode>(nodeJson.value("id", ""), nodeJson.value("title", ""));
-                }
-                if (node) {
-                    node->fromJson(nodeJson);
-                    graph->addNode(node);
-                }
-            }
-        }
-
-        if (graphJson.contains("links")) {
-            for (auto& linkJson : graphJson["links"]) {
-                std::string startPinId = linkJson.value("startPin", "");
-                std::string endPinId = linkJson.value("endPin", "");
-                auto* startPin = graph->findPinById(startPinId);
-                auto* endPin = graph->findPinById(endPinId);
-                if (startPin && endPin) {
-                    auto* link = graph->addLink(startPin, endPin);
-                    if (link && linkJson.contains("id")) {
-                        std::string linkId = linkJson.value("id", "");
-                        if (!linkId.empty()) link->id = linkId;
+        try {
+            if (graphJson.contains("nodes") && graphJson["nodes"].is_array()) {
+                for (const auto& nodeJson : graphJson["nodes"]) {
+                    if (!nodeJson.is_object()) continue;
+                    std::string nodeType = nodeJson.value("type", "");
+                    Ref<Engivix::UI::GraphNode> node = nullptr;
+                    if (nodeFactory) {
+                        node = nodeFactory(nodeType);
+                    }
+                    if (!node) {
+                        node = CreateRef<Engivix::UI::GraphNode>(nodeJson.value("id", ""), nodeJson.value("title", ""));
+                    }
+                    if (node) {
+                        node->fromJson(nodeJson);
+                        graph->addNode(node);
                     }
                 }
             }
+
+            if (graphJson.contains("links") && graphJson["links"].is_array()) {
+                for (const auto& linkJson : graphJson["links"]) {
+                    if (!linkJson.is_object()) continue;
+                    std::string startPinId = linkJson.value("startPin", "");
+                    std::string endPinId = linkJson.value("endPin", "");
+                    auto* startPin = graph->findPinById(startPinId);
+                    auto* endPin = graph->findPinById(endPinId);
+                    if (startPin && endPin) {
+                        auto* link = graph->addLink(startPin, endPin);
+                        if (link && linkJson.contains("id") && linkJson["id"].is_string()) {
+                            std::string linkId = linkJson["id"].get<std::string>();
+                            if (!linkId.empty()) link->id = linkId;
+                        }
+                    }
+                }
+            }
+        } catch (const nlohmann::json::exception&) {
+            return false;
         }
 
         return true;

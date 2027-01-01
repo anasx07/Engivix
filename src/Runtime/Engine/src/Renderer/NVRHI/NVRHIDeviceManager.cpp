@@ -12,7 +12,7 @@
 #if defined(ENG_PLATFORM_WINDOWS) || defined(_WIN32)
 #include <windows.h>
 #include <wrl/client.h>
-#include <dxgi1_4.h>
+#include <dxgi1_5.h>
 #include <d3d11.h>
 #include <nvrhi/d3d11.h>
 #include <directx/d3d12.h>
@@ -70,6 +70,8 @@ namespace Engivix {
         Microsoft::WRL::ComPtr<ID3D12Fence> d3d12Fence;
         HANDLE d3d12FenceEvent = nullptr;
         UINT64 d3d12FenceValue = 0;
+        std::vector<UINT64> d3d12FrameFenceValues;
+        bool d3d12TearingSupported = false;
         std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> d3d12BackBuffers;
 #endif
 
@@ -201,6 +203,7 @@ namespace Engivix {
         }
 
         m_CurrentCommandList.Reset();
+        m_CommandLists.clear();
         DestroyBackBuffers();
         m_Device.Reset();
 
@@ -554,6 +557,14 @@ namespace Engivix {
             }
 
             if (m_Impl->dxgiFactory4) {
+                Microsoft::WRL::ComPtr<IDXGIFactory5> factory5;
+                if (SUCCEEDED(m_Impl->dxgiFactory4.As(&factory5)) && factory5) {
+                    BOOL allowTearing = FALSE;
+                    if (SUCCEEDED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowTearing, sizeof(allowTearing)))) {
+                        m_Impl->d3d12TearingSupported = (allowTearing == TRUE);
+                    }
+                }
+
                 DXGI_SWAP_CHAIN_DESC1 scDesc{};
                 scDesc.Width = m_Config.width;
                 scDesc.Height = m_Config.height;
@@ -562,6 +573,9 @@ namespace Engivix {
                 scDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
                 scDesc.BufferCount = m_Config.backBufferCount;
                 scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+                if (m_Impl->d3d12TearingSupported) {
+                    scDesc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+                }
 
                 Microsoft::WRL::ComPtr<IDXGISwapChain1> sc1;
                 hr = m_Impl->dxgiFactory4->CreateSwapChainForHwnd(
@@ -574,7 +588,9 @@ namespace Engivix {
                 );
                 if (SUCCEEDED(hr) && sc1) {
                     sc1.As(&m_Impl->swapChain3);
-                    ENG_CORE_INFO("[NVRHI] D3D12 SwapChain created successfully: {}x{}, swapChain3={}", m_Config.width, m_Config.height, (void*)m_Impl->swapChain3.Get());
+                    m_Impl->d3d12FrameFenceValues.assign(m_Config.backBufferCount, 0);
+                    ENG_CORE_INFO("[NVRHI] D3D12 SwapChain created successfully: {}x{}, swapChain3={}, tearing={}",
+                        m_Config.width, m_Config.height, (void*)m_Impl->swapChain3.Get(), m_Impl->d3d12TearingSupported);
                 } else {
                     ENG_CORE_ERROR("[NVRHI] CreateSwapChainForHwnd failed with HRESULT 0x{:08X}", (uint32_t)hr);
                 }
@@ -1144,6 +1160,16 @@ namespace Engivix {
 #if defined(ENG_PLATFORM_WINDOWS) || defined(_WIN32)
         if (m_ActiveBackend == NVRHIBackend::D3D12 && m_Impl && m_Impl->swapChain3) {
             m_CurrentBufferIndex = m_Impl->swapChain3->GetCurrentBackBufferIndex();
+            // Frame-in-flight fence pacing: wait only for this backbuffer's prior GPU submission
+            if (m_Impl->d3d12Fence && m_Impl->d3d12FenceEvent &&
+                m_CurrentBufferIndex < m_Impl->d3d12FrameFenceValues.size()) {
+                const UINT64 fenceToWait = m_Impl->d3d12FrameFenceValues[m_CurrentBufferIndex];
+                if (fenceToWait != 0 && m_Impl->d3d12Fence->GetCompletedValue() < fenceToWait) {
+                    if (SUCCEEDED(m_Impl->d3d12Fence->SetEventOnCompletion(fenceToWait, m_Impl->d3d12FenceEvent))) {
+                        WaitForSingleObject(m_Impl->d3d12FenceEvent, 2000);
+                    }
+                }
+            }
         } else if (m_ActiveBackend == NVRHIBackend::Vulkan && m_Impl && m_Impl->vkSwapchain != VK_NULL_HANDLE && !m_Impl->vkImageAcquired) {
             auto pfn_vkGetDeviceProcAddr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(GetProcAddress(m_Impl->vulkanLoader, "vkGetDeviceProcAddr"));
             auto pfn_Acquire = pfn_vkGetDeviceProcAddr
@@ -1187,6 +1213,22 @@ namespace Engivix {
             }
         }
 #endif
+        // Per-backbuffer command list ring so CPU can record frame N+1 without stalling on frame N's allocator.
+        const size_t desiredRingSize = std::max<size_t>(m_Framebuffers.size(), 2u);
+        if (m_Device && m_CommandLists.size() != desiredRingSize) {
+            m_CommandLists.clear();
+            m_CommandLists.reserve(desiredRingSize);
+            nvrhi::CommandListParameters cmdParams;
+            cmdParams.enableImmediateExecution = false;
+            for (size_t i = 0; i < desiredRingSize; ++i) {
+                auto cl = m_Device->createCommandList(cmdParams);
+                if (cl) m_CommandLists.push_back(cl);
+            }
+        }
+        if (!m_CommandLists.empty()) {
+            m_CurrentCommandList = m_CommandLists[m_CurrentBufferIndex % m_CommandLists.size()];
+        }
+
         if (m_CurrentCommandList && !m_CommandListIsOpen) {
             m_CurrentCommandList->open();
             m_CommandListIsOpen = true;
@@ -1264,7 +1306,9 @@ namespace Engivix {
                 }
             }
         } else if (m_ActiveBackend == NVRHIBackend::D3D12 && m_Impl && m_Impl->swapChain3) {
-            HRESULT hr = m_Impl->swapChain3->Present(m_Config.vsync ? 1 : 0, 0);
+            const UINT syncInterval = m_Config.vsync ? 1u : 0u;
+            const UINT presentFlags = (!m_Config.vsync && m_Impl->d3d12TearingSupported) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+            HRESULT hr = m_Impl->swapChain3->Present(syncInterval, presentFlags);
             if (FAILED(hr)) {
                 static bool loggedD3D12 = false;
                 if (!loggedD3D12) {
@@ -1274,7 +1318,11 @@ namespace Engivix {
             }
             if (m_Impl->d3d12Fence && m_Impl->d3d12CommandQueue) {
                 m_Impl->d3d12FenceValue++;
-                m_Impl->d3d12CommandQueue->Signal(m_Impl->d3d12Fence.Get(), m_Impl->d3d12FenceValue);
+                if (SUCCEEDED(m_Impl->d3d12CommandQueue->Signal(m_Impl->d3d12Fence.Get(), m_Impl->d3d12FenceValue))) {
+                    if (m_CurrentBufferIndex < m_Impl->d3d12FrameFenceValues.size()) {
+                        m_Impl->d3d12FrameFenceValues[m_CurrentBufferIndex] = m_Impl->d3d12FenceValue;
+                    }
+                }
             }
         }
 #endif
@@ -1317,7 +1365,8 @@ namespace Engivix {
             }
             CreateBackBuffersD3D11();
         } else if (m_ActiveBackend == NVRHIBackend::D3D12 && m_Impl && m_Impl->swapChain3) {
-            HRESULT hr = m_Impl->swapChain3->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0);
+            const UINT resizeFlags = m_Impl->d3d12TearingSupported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
+            HRESULT hr = m_Impl->swapChain3->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, resizeFlags);
             if (FAILED(hr)) {
                 ENG_CORE_ERROR("[NVRHI] D3D12 ResizeBuffers ({}x{}) failed with HRESULT 0x{:08X}", width, height, (uint32_t)hr);
                 if (m_Config.enableValidation && m_Impl->d3d12Device) {
@@ -1330,6 +1379,7 @@ namespace Engivix {
                 ENG_CORE_INFO("[NVRHI] D3D12 ResizeBuffers succeeded: {}x{}", width, height);
             }
             CreateBackBuffersD3D12();
+            m_Impl->d3d12FrameFenceValues.assign(m_Config.backBufferCount, 0);
             m_CurrentBufferIndex = m_Impl->swapChain3->GetCurrentBackBufferIndex();
         } else if (m_ActiveBackend == NVRHIBackend::Vulkan && m_Impl && m_Impl->vkSurface != VK_NULL_HANDLE) {
             CreateSwapChainVulkan();
@@ -1388,6 +1438,22 @@ namespace Engivix {
     }
 
     void NVRHIDeviceManager::EnsureCommandListOpen() {
+        // Per-backbuffer command list ring so CPU can record frame N+1 without stalling on frame N's allocator.
+        const size_t desiredRingSize = std::max<size_t>(m_Framebuffers.size(), 2u);
+        if (m_Device && m_CommandLists.size() != desiredRingSize) {
+            m_CommandLists.clear();
+            m_CommandLists.reserve(desiredRingSize);
+            nvrhi::CommandListParameters cmdParams;
+            cmdParams.enableImmediateExecution = false;
+            for (size_t i = 0; i < desiredRingSize; ++i) {
+                auto cl = m_Device->createCommandList(cmdParams);
+                if (cl) m_CommandLists.push_back(cl);
+            }
+        }
+        if (!m_CommandLists.empty()) {
+            m_CurrentCommandList = m_CommandLists[m_CurrentBufferIndex % m_CommandLists.size()];
+        }
+
         if (m_CurrentCommandList && !m_CommandListIsOpen) {
             m_CurrentCommandList->open();
             m_CommandListIsOpen = true;

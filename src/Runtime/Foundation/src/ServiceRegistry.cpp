@@ -8,40 +8,51 @@
 namespace Engivix {
 
 namespace {
-    std::unordered_map<std::string, int> s_TypeNameToIdMap;
     constexpr size_t kMaxServiceTypes = 4096;
-    std::array<std::atomic<void*>, kMaxServiceTypes> s_Instances{};
-    std::recursive_mutex s_RegistryMutex;
+    struct ServiceRegistryState {
+        std::unordered_map<std::string, int> TypeNameToIdMap;
+        std::array<std::atomic<void*>, kMaxServiceTypes> Instances{};
+        std::recursive_mutex Mutex;
+    };
+
+    ServiceRegistryState& GetRegistryState() {
+        // Intentionally leaked immortal singleton to avoid SIOF / static teardown UAF
+        static auto* s_State = new ServiceRegistryState();
+        return *s_State;
+    }
 }
 
 int ServiceRegistry::RegisterType(const char* typeName)
 {
-    std::lock_guard lock(s_RegistryMutex);
-    auto it = s_TypeNameToIdMap.find(typeName);
-    if (it != s_TypeNameToIdMap.end()) {
+    if (!typeName) return -1;
+    auto& state = GetRegistryState();
+    std::lock_guard lock(state.Mutex);
+    auto it = state.TypeNameToIdMap.find(typeName);
+    if (it != state.TypeNameToIdMap.end()) {
         return it->second;
     }
-    if (s_TypeNameToIdMap.size() >= kMaxServiceTypes) {
+    if (state.TypeNameToIdMap.size() >= kMaxServiceTypes) {
         ENG_CORE_ERROR("ServiceRegistry: service type limit ({}) exceeded", kMaxServiceTypes);
         return -1;
     }
-    int newId = static_cast<int>(s_TypeNameToIdMap.size());
-    s_TypeNameToIdMap[typeName] = newId;
+    int newId = static_cast<int>(state.TypeNameToIdMap.size());
+    state.TypeNameToIdMap[typeName] = newId;
     return newId;
 }
 
 void ServiceRegistry::SetInstance(int typeId, void* instance)
 {
-    std::lock_guard lock(s_RegistryMutex);
-    if (typeId >= 0 && typeId < static_cast<int>(s_Instances.size())) {
-        s_Instances[static_cast<size_t>(typeId)].store(instance, std::memory_order_release);
+    auto& state = GetRegistryState();
+    std::lock_guard lock(state.Mutex);
+    if (typeId >= 0 && typeId < static_cast<int>(state.Instances.size())) {
+        state.Instances[static_cast<size_t>(typeId)].store(instance, std::memory_order_release);
     }
 }
 
 void* ServiceRegistry::GetInstance(int typeId)
 {
     if (typeId >= 0 && typeId < static_cast<int>(kMaxServiceTypes)) {
-        return s_Instances[static_cast<size_t>(typeId)].load(std::memory_order_acquire);
+        return GetRegistryState().Instances[static_cast<size_t>(typeId)].load(std::memory_order_acquire);
     }
     return nullptr;
 }

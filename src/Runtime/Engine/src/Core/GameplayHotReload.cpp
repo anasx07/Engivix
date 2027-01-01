@@ -20,8 +20,9 @@ namespace Engivix {
         if (s_Initialized) return;
         s_Initialized = true;
         
-        if (std::filesystem::exists(s_OriginalPath)) {
-            s_LastWriteTime = std::filesystem::last_write_time(s_OriginalPath);
+        std::error_code ec;
+        if (std::filesystem::exists(s_OriginalPath, ec) && !ec) {
+            s_LastWriteTime = std::filesystem::last_write_time(s_OriginalPath, ec);
             DoReload();
             ENG_CORE_INFO("GameplayHotReload: Initialized and loaded Gameplay.dll.");
         } else {
@@ -55,10 +56,12 @@ namespace Engivix {
         }
         lastCheckTime = currentTime;
 
-        if (!std::filesystem::exists(s_OriginalPath)) return;
+        std::error_code ec;
+        if (!std::filesystem::exists(s_OriginalPath, ec) || ec) return;
 
         // Check if Gameplay.dll write time changed (recompiled)
-        auto currentWriteTime = std::filesystem::last_write_time(s_OriginalPath);
+        auto currentWriteTime = std::filesystem::last_write_time(s_OriginalPath, ec);
+        if (ec) return;
         if (currentWriteTime != s_LastWriteTime) {
             s_LastWriteTime = currentWriteTime;
             
@@ -74,15 +77,27 @@ namespace Engivix {
         std::error_code ec;
         
         // 1. Thread Synchronization Barrier: Pause TaskScheduler & Flush Main Thread Tasks
-        if (Service<TaskScheduler>::IsRegistered()) {
+        const bool schedulerPaused = Service<TaskScheduler>::IsRegistered();
+        if (schedulerPaused) {
             TaskScheduler::Get().Pause();
             TaskScheduler::Get().DispatchMainThread();
         }
+        struct SchedulerResumeGuard {
+            bool active = false;
+            ~SchedulerResumeGuard() {
+                if (active && Service<TaskScheduler>::IsRegistered()) {
+                    TaskScheduler::Get().Resume();
+                }
+            }
+        } resumeGuard{ schedulerPaused };
 
         // 2. Suspend Active Scene & Serialize ECS State
-        auto scene = Application::Get().GetSceneManager().GetActiveScene();
+        std::shared_ptr<Scene> scene = Application::HasInstance()
+            ? Application::Get().GetSceneManager().GetActiveScene()
+            : nullptr;
         bool hasActiveScene = (scene != nullptr);
-        std::string tempFile = (std::filesystem::temp_directory_path() / "temp_hot_reload.exlvl").string();
+        std::filesystem::path tempDir = std::filesystem::temp_directory_path(ec);
+        std::string tempFile = (!ec ? (tempDir / "temp_hot_reload.exlvl").string() : "temp_hot_reload.exlvl");
         
         if (hasActiveScene) {
             ENG_CORE_INFO("GameplayHotReload: Saving active scene state...");
@@ -125,10 +140,7 @@ namespace Engivix {
             std::filesystem::remove(tempFile, ec);
         }
 
-        // 7. Resume TaskScheduler Workers
-        if (Service<TaskScheduler>::IsRegistered()) {
-            TaskScheduler::Get().Resume();
-        }
+        // 7. Resume TaskScheduler Workers (handled automatically by resumeGuard)
     }
 
 }

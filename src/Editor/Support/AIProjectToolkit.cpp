@@ -1,9 +1,12 @@
-#include "Engivix/Core/AIProjectToolkit.h"
-#include "Engivix/Core/SmartBuildStripper.h"
+#include "Engivix/EditorSupport/AIProjectToolkit.h"
+#include "Engivix/EditorSupport/SmartBuildStripper.h"
 #include "Engivix/Core/BlueprintAsset.h"
 #include "Engivix/Core/BlueprintSerializer.h"
+#include "Engivix/Core/DerivedDataCache.h"
 #include "Engivix/Core/VFS.h"
+#include "Engivix/Animation/SkeletalAnimation.h"
 #include "Engivix/Input.h"
+#include "Engivix/Physics/PhysicsWorld.h"
 #include "Engivix/Reflect/Reflect.h"
 #include "Engivix/Scene/ComponentRegistry.h"
 #include "Engivix/Scene/Components.h"
@@ -289,19 +292,33 @@ namespace Engivix {
     nlohmann::json HeadlessPlaytestReport::ToJson() const {
         nlohmann::json entitiesArr = nlohmann::json::array();
         for (const auto& e : Entities) {
-            entitiesArr.push_back({
+            nlohmann::json item = {
                 { "entityID", e.EntityID },
                 { "tag", e.Tag },
                 { "position", { e.Position.x, e.Position.y, e.Position.z } },
+                { "worldPosition", { e.WorldPosition.x, e.WorldPosition.y, e.WorldPosition.z } },
                 { "rotation", { e.Rotation.x, e.Rotation.y, e.Rotation.z } },
                 { "scale", { e.Scale.x, e.Scale.y, e.Scale.z } },
+                { "forward", { e.Forward.x, e.Forward.y, e.Forward.z } },
+                { "up", { e.Up.x, e.Up.y, e.Up.z } },
                 { "hasCamera", e.HasCamera },
                 { "isPrimaryCamera", e.IsPrimaryCamera },
                 { "hasScript", e.HasScript },
                 { "scriptError", e.ScriptError },
                 { "hasPhysicsBody", e.HasPhysicsBody },
                 { "hasMeshRenderer", e.HasMeshRenderer }
-            });
+            };
+            if (e.HasCamera) {
+                item["projectionType"] = e.ProjectionType;
+                item["fovDeg"] = e.FovDeg;
+                item["orthoSize"] = e.OrthoSize;
+                item["nearClip"] = e.NearClip;
+                item["farClip"] = e.FarClip;
+            }
+            if (e.HasPhysicsBody) {
+                item["linearVelocity"] = { e.LinearVelocity.x, e.LinearVelocity.y, e.LinearVelocity.z };
+            }
+            entitiesArr.push_back(std::move(item));
         }
         return {
             { "success", Success },
@@ -313,6 +330,7 @@ namespace Engivix {
             { "entityCountEnd", EntityCountEnd },
             { "hasPrimaryCamera", HasPrimaryCamera },
             { "errors", Errors },
+            { "warnings", Warnings },
             { "screenMessages", ScreenMessages },
             { "entities", entitiesArr }
         };
@@ -780,6 +798,7 @@ namespace Engivix {
             report.ScreenMessages.push_back(msg.Text);
         }
 
+        auto* pw = reg.ctx().find<PhysicsWorld>();
         auto view = reg.view<TransformComponent, TagComponent>();
         for (auto e : view) {
             PlaytestEntitySnapshot snap;
@@ -790,10 +809,34 @@ namespace Engivix {
             snap.Rotation = tc.Rotation;
             snap.Scale = tc.Scale;
 
+            glm::mat4 worldMat = scene->GetWorldTransform(e);
+            snap.WorldPosition = glm::vec3(worldMat[3]);
+            glm::vec3 colZ = glm::vec3(worldMat[2]);
+            glm::vec3 colY = glm::vec3(worldMat[1]);
+            snap.Forward = (glm::dot(colZ, colZ) > 1e-6f) ? -glm::normalize(colZ) : glm::vec3(0.0f, 0.0f, -1.0f);
+            snap.Up = (glm::dot(colY, colY) > 1e-6f) ? glm::normalize(colY) : glm::vec3(0.0f, 1.0f, 0.0f);
+
             if (reg.all_of<CameraComponent>(e)) {
+                const auto& cam = reg.get<CameraComponent>(e);
                 snap.HasCamera = true;
-                snap.IsPrimaryCamera = reg.get<CameraComponent>(e).Primary;
-                if (snap.IsPrimaryCamera) report.HasPrimaryCamera = true;
+                snap.IsPrimaryCamera = cam.Primary;
+                snap.ProjectionType = (cam.ProjectionType == CameraProjectionType::Perspective) ? "Perspective" : "Orthographic";
+                snap.FovDeg = glm::degrees(cam.PerspFOV);
+                snap.OrthoSize = cam.OrthoSize;
+                snap.NearClip = (cam.ProjectionType == CameraProjectionType::Perspective) ? cam.PerspNear : cam.OrthoNear;
+                snap.FarClip = (cam.ProjectionType == CameraProjectionType::Perspective) ? cam.PerspFar : cam.OrthoFar;
+                if (snap.IsPrimaryCamera) {
+                    report.HasPrimaryCamera = true;
+                    if (cam.ProjectionType != CameraProjectionType::Perspective) {
+                        report.Warnings.push_back("Primary camera '" + snap.Tag + "' is Orthographic (ProjectionType=0). Set ProjectionType=1 for 3D Perspective.");
+                    }
+                    if (snap.Up.y < 0.7f) {
+                        report.Warnings.push_back("Primary camera '" + snap.Tag + "' is tilted/rolled or upside down (up.y=" + std::to_string(snap.Up.y) + ").");
+                    }
+                    if (snap.Forward.y < -0.8f) {
+                        report.Warnings.push_back("Primary camera '" + snap.Tag + "' is pitched steeply downward (forward.y=" + std::to_string(snap.Forward.y) + ").");
+                    }
+                }
             }
             if (reg.all_of<NativeScriptComponent>(e)) {
                 snap.HasScript = true;
@@ -806,6 +849,9 @@ namespace Engivix {
                 }
             }
             snap.HasPhysicsBody = reg.any_of<RigidbodyComponent, CharacterControllerComponent>(e);
+            if (snap.HasPhysicsBody && pw && pw->Get3D() != nullptr) {
+                snap.LinearVelocity = pw->GetLinearVelocity(snap.EntityID);
+            }
             snap.HasMeshRenderer = reg.all_of<MeshRendererComponent>(e);
             report.Entities.push_back(std::move(snap));
         }
@@ -1208,6 +1254,43 @@ namespace Engivix {
             }
             if (std::filesystem::copy_file(projFile, outDir / "game.exproj", std::filesystem::copy_options::overwrite_existing, ec)) {
                 report.CopiedFiles++;
+            }
+
+            // Dual-format Animation Cooking: pre-cook all .exanim JSON files into binary ENGANIM1 v1
+            // blobs inside <outDir>/.engivix_ddc/Animations/ so shipped builds load instantly on frame 1
+            // while keeping human/AI-readable .exanim JSON in Development & source control.
+            if (std::filesystem::exists(outDir / "Content", ec)) {
+                const std::string prevDdcDir = DerivedDataCache::GetCacheDirectory();
+                const std::filesystem::path pkgDdcDir = outDir / ".engivix_ddc";
+                std::filesystem::create_directories(pkgDdcDir, ec);
+                DerivedDataCache::SetCacheDirectory(pkgDdcDir.string());
+                AnimationClip::ClearCache();
+
+                uint32_t cookedAnimCount = 0;
+                for (const auto& entry : std::filesystem::recursive_directory_iterator(outDir / "Content", ec)) {
+                    if (ec || !entry.is_regular_file(ec)) continue;
+                    std::string ext = entry.path().extension().string();
+                    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    if (ext == ".exanim") {
+                        if (auto clip = AnimationClip::LoadFromFile(entry.path().string())) {
+                            cookedAnimCount++;
+                            if (isShipping) {
+                                std::vector<uint8_t> cookedBytes;
+                                if (clip->SerializeCookedBinary(cookedBytes) && !cookedBytes.empty()) {
+                                    std::ofstream outBin(entry.path(), std::ios::binary | std::ios::trunc);
+                                    if (outBin.is_open()) {
+                                        outBin.write(reinterpret_cast<const char*>(cookedBytes.data()), static_cast<std::streamsize>(cookedBytes.size()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (cookedAnimCount > 0) {
+                    ENG_CORE_INFO("[Package] Pre-cooked {} .exanim clip(s) into DDC '{}'", cookedAnimCount, pkgDdcDir.generic_string());
+                }
+                AnimationClip::ClearCache();
+                DerivedDataCache::SetCacheDirectory(prevDdcDir);
             }
 
             if (isShipping) {

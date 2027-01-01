@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <cmath>
 #include <algorithm>
+#include <array>
 #include <limits>
 
 namespace Engivix {
@@ -45,8 +46,12 @@ namespace Engivix {
             }
         }
 
-        m_Width = std::max(1, static_cast<int>(std::ceil((m_Settings.Bounds.Max.x - m_Settings.Bounds.Min.x) / m_Settings.CellSize)));
-        m_Depth = std::max(1, static_cast<int>(std::ceil((m_Settings.Bounds.Max.z - m_Settings.Bounds.Min.z) / m_Settings.CellSize)));
+        m_Settings.CellSize = std::isfinite(m_Settings.CellSize) ? std::max(0.1f, m_Settings.CellSize) : 0.5f;
+        constexpr int kMaxGridDim = 2048;
+        const float spanX = std::max(0.0f, m_Settings.Bounds.Max.x - m_Settings.Bounds.Min.x);
+        const float spanZ = std::max(0.0f, m_Settings.Bounds.Max.z - m_Settings.Bounds.Min.z);
+        m_Width = std::clamp(static_cast<int>(std::ceil(spanX / m_Settings.CellSize)), 1, kMaxGridDim);
+        m_Depth = std::clamp(static_cast<int>(std::ceil(spanZ / m_Settings.CellSize)), 1, kMaxGridDim);
 
         size_t totalCells = static_cast<size_t>(m_Width) * static_cast<size_t>(m_Depth);
         m_Nodes.clear();
@@ -61,7 +66,7 @@ namespace Engivix {
             float TopY = 0.0f;
         };
 
-        static const glm::vec3 cornerSigns[8] = {
+        static constexpr std::array<glm::vec3, 8> cornerSigns = {{
             { -1.0f, -1.0f, -1.0f },
             {  1.0f, -1.0f, -1.0f },
             { -1.0f,  1.0f, -1.0f },
@@ -70,7 +75,7 @@ namespace Engivix {
             {  1.0f, -1.0f,  1.0f },
             { -1.0f,  1.0f,  1.0f },
             {  1.0f,  1.0f,  1.0f }
-        };
+        }};
 
         std::vector<GroundPlane> groundPlanes;
         std::vector<ObstacleAABB> obstacles;
@@ -220,8 +225,8 @@ namespace Engivix {
         }
 
         // 4. Build 8-directional graph connectivity
-        static const int dx[8] = { 1, -1, 0,  0,  1, -1,  1, -1 };
-        static const int dz[8] = { 0,  0, 1, -1,  1,  1, -1, -1 };
+        static constexpr std::array<int, 8> dx = { 1, -1, 0,  0,  1, -1,  1, -1 };
+        static constexpr std::array<int, 8> dz = { 0,  0, 1, -1,  1,  1, -1, -1 };
         const float diagCost = std::sqrt(2.0f) * m_Settings.CellSize;
         const float cardCost = m_Settings.CellSize;
 
@@ -314,12 +319,12 @@ namespace Engivix {
     }
 
     bool NavMesh::Raycast(const glm::vec3& start, const glm::vec3& end, glm::vec3* outHit) const {
-        if (m_Nodes.empty()) return false;
+        if (m_Nodes.empty() || m_Settings.CellSize <= 0.0f) return false;
 
         float dist = glm::distance(start, end);
-        if (dist < 0.001f) return false;
+        if (!std::isfinite(dist) || dist < 0.001f) return false;
 
-        int steps = std::max(2, static_cast<int>(std::ceil(dist / (m_Settings.CellSize * 0.4f))));
+        int steps = std::clamp(static_cast<int>(std::ceil(dist / (m_Settings.CellSize * 0.4f))), 2, 10000);
         glm::vec3 dir = (end - start) / static_cast<float>(steps);
 
         for (int i = 0; i <= steps; ++i) {

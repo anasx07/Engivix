@@ -126,7 +126,7 @@ static void UpdateMaterialOutputPins(std::shared_ptr<MaterialEditorPanel::State>
 static Ref<Engivix::UI::SWidget> BuildGlobalPropertiesPanel(std::shared_ptr<MaterialEditorPanel::State> state);
 
 void MaterialEditorPanel::CompileMaterial(std::shared_ptr<State> state) {
-    if (!state->CurrentMaterial) return;
+    if (!state || !state->CurrentMaterial) return;
 
     // Fast-path for Material Instances:
     // When ParentMaterial is assigned, the shader and base properties come from the parent material asset.
@@ -3051,6 +3051,7 @@ void MaterialEditorPanel::CloseAsset(const std::string& filePath) {
             state->Compiler = nullptr;
             state->PropertiesContainer = nullptr;
             state->PreviewWidget = nullptr;
+            state->PreviewToolbarContainer = nullptr;
             state->ActionMenu = nullptr;
         }
         s_ActiveEditors.erase(it);
@@ -3067,6 +3068,7 @@ void MaterialEditorPanel::ClearActiveEditors() {
             state->Compiler = nullptr;
             state->PropertiesContainer = nullptr;
             state->PreviewWidget = nullptr;
+            state->PreviewToolbarContainer = nullptr;
             state->ActionMenu = nullptr;
         }
     }

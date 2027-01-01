@@ -4,6 +4,7 @@
 #include "Engivix/Scene/Entity.h"
 #include "Engivix/Scene/Scene.h"
 #include "Engivix/Scene/Components.h"
+#include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
 
@@ -18,7 +19,39 @@ namespace Engivix {
         static bool CreatePrefabFromEntity(Entity entity, const std::string& filepath);
 
         /**
-         * Instantiates a prefab into a scene with a given transform, attaching PrefabComponent.
+         * Creates a Prefab Variant (.exprefab) that inherits from basePrefabPath and stores
+         * only sparse JSON property overrides (ComponentName -> { FieldName: Value }).
+         */
+        static bool CreatePrefabVariant(
+            const std::string& basePrefabPath,
+            const std::string& variantPath,
+            const nlohmann::json& overrides
+        );
+
+        /**
+         * Follows "parentPrefab" inheritance chains recursively (with cycle detection)
+         * and deep-merges "overrides" from base -> derived variant into outMergedJson.
+         */
+        static bool ResolvePrefabChain(const std::string& prefabPath, nlohmann::json& outMergedJson);
+
+        /**
+         * Sets or removes a per-instance property override stored in PrefabComponent::PropertyOverridesJson.
+         */
+        static bool SetPropertyOverride(
+            Entity instance,
+            const std::string& componentName,
+            const std::string& fieldName,
+            const nlohmann::json& value
+        );
+        static bool ClearPropertyOverride(
+            Entity instance,
+            const std::string& componentName,
+            const std::string& fieldName
+        );
+
+        /**
+         * Instantiates a prefab (or derived Prefab Variant) into a scene with a given transform,
+         * attaching PrefabComponent.
          */
         static Entity InstantiatePrefab(
             Scene* scene,
@@ -29,14 +62,14 @@ namespace Engivix {
         );
 
         /**
-         * Synchronizes a single prefab instance with its source .exprefab file on disk,
-         * updating components and hierarchy while respecting instance overrides.
+         * Synchronizes a single prefab instance with its resolved .exprefab inheritance chain on disk,
+         * updating components and hierarchy while preserving instance overrides.
          */
         static bool SyncPrefabInstance(Entity instance);
 
         /**
-         * Scans all entities in the scene and updates any instance matching the given prefab path.
-         * Returns the number of updated instances.
+         * Scans all entities in the scene and updates any instance matching the given prefab path
+         * (including instances of derived Prefab Variants inheriting from it).
          */
         static uint32_t PropagatePrefabChanges(Scene* scene, const std::string& filepath);
 
@@ -46,7 +79,7 @@ namespace Engivix {
         static uint32_t SyncAllInScene(Scene* scene);
 
         /**
-         * Reverts an instance to match its source prefab on disk, discarding any overrides.
+         * Reverts an instance to match its source prefab on disk, discarding all overrides.
          */
         static bool RevertToPrefab(Entity instance);
 

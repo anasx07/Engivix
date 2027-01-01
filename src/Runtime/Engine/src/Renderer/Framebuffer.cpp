@@ -1,6 +1,8 @@
 #include "Engivix/Renderer/Framebuffer.h"
 #include "Engivix/Renderer/GraphicsAPI.h"
 #include "Engivix/Core/Log.h"
+#include <algorithm>
+#include <array>
 
 namespace Engivix {
 
@@ -106,10 +108,15 @@ namespace Engivix {
 
         if (m_RendererID) {
             GraphicsAPI::DeleteFramebuffers(1, &m_RendererID);
-            GraphicsAPI::DeleteTextures((GLsizei)m_ColorAttachments.size(), m_ColorAttachments.data());
-            GraphicsAPI::DeleteTextures(1, &m_DepthAttachment);
-            m_ColorAttachments.clear();
-            m_DepthAttachment = 0;
+            m_RendererID = 0;
+            if (!m_ColorAttachments.empty()) {
+                GraphicsAPI::DeleteTextures(static_cast<GLsizei>(m_ColorAttachments.size()), m_ColorAttachments.data());
+                m_ColorAttachments.clear();
+            }
+            if (m_DepthAttachment) {
+                GraphicsAPI::DeleteTextures(1, &m_DepthAttachment);
+                m_DepthAttachment = 0;
+            }
         }
 
         GraphicsAPI::CreateFramebuffers(1, &m_RendererID);
@@ -173,11 +180,13 @@ namespace Engivix {
         }
 
         if (m_ColorAttachments.size() > 1) {
-            GLenum buffers[8] = {
+            static constexpr std::array<GLenum, 8> buffers = {
                 GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3,
                 GL_COLOR_ATTACHMENT4, GL_COLOR_ATTACHMENT5, GL_COLOR_ATTACHMENT6, GL_COLOR_ATTACHMENT7
             };
-            GraphicsAPI::DrawBuffers((GLsizei)m_ColorAttachments.size(), buffers);
+            ENG_CHECK(m_ColorAttachments.size() <= buffers.size(), "Framebuffer exceeds 8 color attachments");
+            const GLsizei drawCount = static_cast<GLsizei>(std::min(m_ColorAttachments.size(), buffers.size()));
+            GraphicsAPI::DrawBuffers(drawCount, buffers.data());
         } else if (m_ColorAttachments.size() == 1) {
             GraphicsAPI::DrawBuffer(GL_COLOR_ATTACHMENT0);
         } else if (m_ColorAttachments.empty()) {
@@ -244,6 +253,7 @@ namespace Engivix {
     }
 
     int Framebuffer::ReadPixel(uint32_t attachmentIndex, int x, int y) {
+        if (attachmentIndex >= m_ColorAttachments.size()) return -1;
         Bind();
         GraphicsAPI::BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
         GraphicsAPI::ReadBuffer(GL_COLOR_ATTACHMENT0 + attachmentIndex);

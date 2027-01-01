@@ -26,7 +26,7 @@ namespace Engivix {
         const char* debugName
     ) {
         auto dev = GetDevice();
-        if (!dev) return nullptr;
+        if (!dev || width == 0 || height == 0) return nullptr;
 
         nvrhi::TextureDesc desc;
         desc.width = width;
@@ -46,7 +46,7 @@ namespace Engivix {
         uint32_t maxVersions
     ) {
         auto dev = GetDevice();
-        if (!dev) return nullptr;
+        if (!dev || byteSize == 0) return nullptr;
 
         return dev->createBuffer(
             nvrhi::BufferDesc()
@@ -66,7 +66,7 @@ namespace Engivix {
         const char* debugName
     ) {
         auto dev = GetDevice();
-        if (!dev) return nullptr;
+        if (!dev || byteSize == 0) return nullptr;
 
         auto desc = nvrhi::BufferDesc()
             .setByteSize(byteSize)
@@ -92,7 +92,7 @@ namespace Engivix {
         const char* debugName
     ) {
         auto dev = GetDevice();
-        if (!dev) return nullptr;
+        if (!dev || byteSize == 0) return nullptr;
 
         auto desc = nvrhi::BufferDesc()
             .setByteSize(byteSize)

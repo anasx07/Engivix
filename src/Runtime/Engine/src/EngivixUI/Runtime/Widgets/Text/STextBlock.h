@@ -12,6 +12,9 @@
 #include "Text/TextLayoutTypes.h"
 #include "EngivixUI/Runtime/Managers/FontManager.h"
 #include <string>
+#include <string_view>
+#include <cstdarg>
+#include <cstdio>
 #include <cmath>
 #include <memory>
 #include "EngivixUI/Runtime/Data/Reactive.h"
@@ -64,6 +67,19 @@ public:
     STextBlock& ColorAndOpacity(const TAttribute<glm::vec4>& c) { return color(c); }
 
     STextBlock& text(const TAttribute<std::string>& t) {
+        const bool wasBound = m_text.IsBound();
+        const bool isBound = t.IsBound();
+        if (!wasBound && !isBound) {
+            const std::string& nextVal = t.Get();
+            if (nextVal == m_lastTextValue && m_shapedTextCache) {
+                return *this;
+            }
+            const bool lenChanged = (nextVal.length() != m_lastTextValue.length());
+            m_text = t;
+            m_lastTextValue = nextVal;
+            invalidateCache(lenChanged);
+            return *this;
+        }
         m_text = t;
         m_lastTextValue = m_text.Get();
         invalidateCache();
@@ -88,10 +104,39 @@ public:
         return *this;
     }
     
+    // Zero-allocation update helpers for high-frequency HUD / Profiler / Details labels.
+    STextBlock& setTextView(std::string_view nextVal) {
+        if (!m_text.IsBound() && nextVal == m_lastTextValue && m_shapedTextCache) {
+            return *this;
+        }
+        const bool lenChanged = (nextVal.size() != m_lastTextValue.size());
+        m_lastTextValue.assign(nextVal.data(), nextVal.size());
+        m_text = m_lastTextValue;
+        invalidateCache(lenChanged);
+        return *this;
+    }
+
+    STextBlock& setFormattedText(const char* fmt, ...) {
+        if (!fmt) return *this;
+        char stackBuf[256];
+        va_list args;
+        va_start(args, fmt);
+        const int written = std::vsnprintf(stackBuf, sizeof(stackBuf), fmt, args);
+        va_end(args);
+        if (written <= 0) return setTextView("");
+        const size_t len = (static_cast<size_t>(written) < sizeof(stackBuf))
+            ? static_cast<size_t>(written)
+            : (sizeof(stackBuf) - 1);
+        return setTextView(std::string_view(stackBuf, len));
+    }
+
     const std::string& getText() const { return m_lastTextValue; }
     glm::vec4 getColor() const { return m_colorAttr.Get(); }
     
     STextBlock& color(const TAttribute<glm::vec4>& c) {
+        if (!m_colorAttr.IsBound() && !c.IsBound() && c.Get() == m_colorAttr.Get()) {
+            return *this;
+        }
         m_colorAttr = c;
         m_colorAnim.setTarget(m_colorAttr.Get());
         invalidate(EInvalidateReason::Paint);
@@ -131,9 +176,9 @@ public:
     void invalidateCache(bool triggerLayout = true) {
         m_shapedTextCache.reset();
         if (triggerLayout) {
-            invalidate(EInvalidateReason::Layout);
+            invalidate(EInvalidateReason::Layout, true);
         } else {
-            invalidate(EInvalidateReason::Paint);
+            invalidate(EInvalidateReason::Paint, false);
         }
     }
 
@@ -202,22 +247,25 @@ public:
             m_colorAnim.setTarget(*textColor);
         }
 
+        const bool wasAnimating = m_colorAnim.isAnimating();
         m_colorAnim.lerpTick(4.0f, deltaTime);
+        if (wasAnimating || m_colorAnim.isAnimating()) {
+            invalidate(EInvalidateReason::Paint, false);
+        }
 
         // Reactive Polling with intelligent dirty checking
         if (m_colorAttr.CheckAndResetDirty()) {
             m_colorAnim.setTarget(m_colorAttr.Get());
-            invalidate(EInvalidateReason::Paint);
+            invalidate(EInvalidateReason::Paint, false);
         }
 
         if (m_text.CheckAndResetDirty()) {
             std::string newText = m_text.Get();
             if (newText != m_lastTextValue) {
                 size_t oldLen = m_lastTextValue.length();
-                m_lastTextValue = newText;
-                // Industry standard: profiling HUD strings (like FPS / GPU ms) update every frame with same length.
-                // Do not thrash the entire widget hierarchy with Layout invalidation unless string length actually changed!
-                bool lenChanged = (newText.length() != oldLen);
+                m_lastTextValue = std::move(newText);
+                // Do not thrash the widget hierarchy with Layout invalidation unless string length actually changed.
+                const bool lenChanged = (m_lastTextValue.length() != oldLen);
                 invalidateCache(lenChanged);
             }
         }
@@ -251,8 +299,12 @@ public:
     enum class ECasing { None, Uppercase, Lowercase };
 
     virtual void onPaint(const PaintContext& context) const override {
-        std::string currentText = m_text.Get();
-        if (currentText.empty()) return;
+        // Use cached m_lastTextValue instead of re-polling m_text.Get() every paint pass.
+        if (m_lastTextValue.empty()) {
+            if (!m_text.IsBound()) return;
+            const_cast<STextBlock*>(this)->m_lastTextValue = m_text.Get();
+            if (m_lastTextValue.empty()) return;
+        }
 
         // Ensure cache is valid
         updateShapedText();
@@ -270,6 +322,14 @@ public:
 
         std::shared_ptr<IFontRenderer> fr = getActiveFontRenderer();
         float fontSizeScale = m_fontSize / (fr ? fr->getFontSize() : 14.0f);
+
+        // Auto-fit single-line text vertically so explicit boxes slightly smaller than FontSize*1.25 never clip silently
+        if (!m_autoWrap && m_geometry.isRenderValid() && m_geometry.render.size.y > 4.0f) {
+            const float naturalLineH = (fr ? fr->getLineHeight() : 18.0f) * fontSizeScale;
+            if (naturalLineH > m_geometry.render.size.y) {
+                fontSizeScale *= (m_geometry.render.size.y / naturalLineH) * 0.96f;
+            }
+        }
 
         if (m_autoWrap) {
             float width = m_wrapWidth > 0 ? m_wrapWidth : context.parentGeometry.size().x;
@@ -350,8 +410,19 @@ private:
 
     void updateShapedText() const {
         if (!m_shapedTextCache) {
-            // Apply casing transformation
-            std::string processedText = m_text.Get();
+            // Read cached string directly (avoids invoking bound TAttribute lambda + heap copy inside onPaint)
+            if (m_casing == ECasing::None) {
+                std::shared_ptr<IFontRenderer> fr = getActiveFontRenderer();
+                if (!m_fontCascade && fr) {
+                    m_fontCascade = std::make_unique<FontCascade>(fr);
+                }
+                m_shapedTextCache = std::make_shared<FShapedText>(
+                    TextLayoutEngine::get().ShapeText(m_lastTextValue, m_fontCascade.get())
+                );
+                return;
+            }
+            // Apply casing transformation only when requested
+            std::string processedText = m_lastTextValue;
             if (m_casing == ECasing::Uppercase) {
                 for (auto& c : processedText) c = (char)std::toupper((unsigned char)c);
             } else if (m_casing == ECasing::Lowercase) {

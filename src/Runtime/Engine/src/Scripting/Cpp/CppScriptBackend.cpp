@@ -10,10 +10,10 @@ namespace Engivix {
 
 	bool CppScriptBackend::Supports(const std::string& scriptName)
 	{
-		if (scriptName.size() > 4 && scriptName.substr(scriptName.size() - 4) == ".lua")
+		if (scriptName.ends_with(".lua"))
 			return false;
 
-		if (scriptName.size() > 4 && scriptName.substr(scriptName.size() - 4) == ".dll")
+		if (scriptName.ends_with(".dll"))
 			return true;
 
 		auto scripts = ScriptEngine::GetAvailableScripts();
@@ -40,6 +40,7 @@ namespace Engivix {
 
 	bool CppScriptBackend::LoadBinary(const std::string& path)
 	{
+		if (path.empty()) return false;
 		for (auto& bin : m_Binaries)
 		{
 			if (bin && bin->GetPath() == path)

@@ -52,7 +52,10 @@ namespace Engivix {
         const float logRange = std::max(0.0001f, logMax - logMin);
 
         // 1. Bin all samples into the 64-bin histogram
+        size_t finiteSamples = 0;
         for (size_t i = 0; i < sampleCount; ++i) {
+            if (!std::isfinite(luminanceSamples[i])) continue;
+            ++finiteSamples;
             float lum = std::max(luminanceSamples[i], 0.00001f);
             float logLum = std::log2(lum);
             float normPos = (logLum - logMin) / logRange;
@@ -61,8 +64,12 @@ namespace Engivix {
             m_Histogram[bin]++;
         }
 
+        if (finiteSamples == 0) {
+            return m_LastAverageLuminance;
+        }
+
         // 2. Percentile outlier filtering (discards shadows and blinding speculars)
-        float totalSamples = static_cast<float>(sampleCount);
+        float totalSamples = static_cast<float>(finiteSamples);
         float minFractionSum = totalSamples * std::clamp(settings.LowPercentile, 0.0f, 1.0f);
         float maxFractionSum = totalSamples * std::clamp(settings.HighPercentile, 0.0f, 1.0f);
 
@@ -103,12 +110,19 @@ namespace Engivix {
         }
 
         float logSum = 0.0f;
+        size_t finiteSamples = 0;
         for (size_t i = 0; i < sampleCount; ++i) {
+            if (!std::isfinite(luminanceSamples[i])) continue;
             float lum = std::max(luminanceSamples[i], 0.00001f);
             logSum += std::log2(lum);
+            ++finiteSamples;
         }
 
-        float avgLogLum = logSum / static_cast<float>(sampleCount);
+        if (finiteSamples == 0) {
+            return m_LastAverageLuminance;
+        }
+
+        float avgLogLum = logSum / static_cast<float>(finiteSamples);
         return std::exp2(avgLogLum);
     }
 
@@ -136,7 +150,7 @@ namespace Engivix {
         }
 
         // Automatic modes (Histogram or Basic)
-        if (measuredLuminance > 0.0f) {
+        if (std::isfinite(measuredLuminance) && measuredLuminance > 0.0f) {
             m_LastAverageLuminance = measuredLuminance;
         }
 
@@ -160,7 +174,7 @@ namespace Engivix {
         // SpeedDown when scene becomes darker (rods take time to adjust)
         float adaptSpeed = (diffEV > 0.0f) ? settings.SpeedUp : settings.SpeedDown;
 
-        float frameTime = std::max(0.0f, deltaTime);
+        float frameTime = std::isfinite(deltaTime) ? std::max(0.0f, deltaTime) : 0.0f;
         float factor = 1.0f - std::exp2(-frameTime * adaptSpeed);
         factor = std::clamp(factor, 0.0f, 1.0f);
 

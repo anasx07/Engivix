@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "Engivix/Scene/Scene.h"
+#include "Engivix/Scene/WorldStreamingSystem.h"
 #include "Engivix/GAS/GAS.h"
 #include "Engivix/AI/BehaviorTree.h"
 #include "Engivix/Core/BlueprintFiber.h"
@@ -1522,7 +1523,7 @@ namespace Engivix {
             Entity emitter = scene->CreateEntity();
             emitter.GetComponent<TransformComponent>().Translation = { 0.0f, 0.0f, 10.0f };
             auto& sComp = emitter.AddComponent<AudioSourceComponent>();
-            sComp.SoundPath = "Assets/Audio/Explosion.wav";
+            sComp.SoundPath = "EngineContent/Sounds/Coin_Pickup.wav";
             sComp.IsPlaying = true;
             sComp.Is3D = true;
             sComp.Volume = 1.0f;
@@ -1567,7 +1568,7 @@ namespace Engivix {
             Entity emitter = scene->CreateEntity();
             emitter.GetComponent<TransformComponent>().Translation = { 0.0f, 0.0f, 10.0f };
             auto& sComp = emitter.AddComponent<AudioSourceComponent>();
-            sComp.SoundPath = "Assets/Audio/Explosion.wav";
+            sComp.SoundPath = "EngineContent/Sounds/Coin_Pickup.wav";
             sComp.IsPlaying = true;
             sComp.Is3D = true;
             sComp.Volume = 1.0f;
@@ -1588,6 +1589,54 @@ namespace Engivix {
         }
 
         PhysicsWorld3D::Shutdown();
+    }
+
+    TEST(SceneTests, AudioMixerPoolAndAsyncSoundCache) {
+        auto scene = std::make_shared<Scene>();
+        auto& mixer = AudioMixer::Get();
+        mixer.ResetDefaults();
+        mixer.ClearSoundCache();
+        EXPECT_EQ(mixer.GetCachedSoundCount(), 0u);
+
+        // 1. Background async preload populates the sound cache without blocking I/O on repeat plays
+        const std::string soundPath = "EngineContent/Sounds/Coin_Pickup.wav";
+        auto fut = mixer.PreloadSoundAsync(soundPath);
+        ASSERT_TRUE(fut.get());
+        EXPECT_EQ(mixer.GetCachedSoundCount(), 1u);
+
+        // 2. Pooled 2D (loop) and 3D voices allocate ZERO ECS AudioSourceComponent entities
+        const uint32_t h2d = mixer.PlayPooled2D(scene.get(), soundPath, 0.8f, true, AudioBus::SFX);
+        const uint32_t h3d = mixer.PlayPooled3D(scene.get(), soundPath, 4.0f, 1.0f, 2.0f, 0.7f, 1.0f, 25.0f, true, AudioBus::SFX);
+        ASSERT_NE(h2d & AudioMixer::kPooledVoiceHandleBit, 0u);
+        ASSERT_NE(h3d & AudioMixer::kPooledVoiceHandleBit, 0u);
+        EXPECT_EQ(scene->GetRegistry().view<AudioSourceComponent>().size(), 0u);
+        EXPECT_EQ(mixer.GetCachedSoundCount(), 1u); // Same buffer reused!
+        EXPECT_GE(mixer.GetActivePooledVoiceCount(), 2u);
+
+        // 3. Per-voice controls work identically on pooled handles
+        EXPECT_TRUE(mixer.IsSourcePlaying(scene.get(), h2d));
+        EXPECT_FALSE(mixer.IsSourcePaused(scene.get(), h2d));
+        EXPECT_TRUE(mixer.PauseSource(scene.get(), h2d));
+        EXPECT_TRUE(mixer.IsSourcePaused(scene.get(), h2d));
+        EXPECT_FALSE(mixer.IsSourcePlaying(scene.get(), h2d));
+        EXPECT_TRUE(mixer.ResumeSource(scene.get(), h2d));
+        EXPECT_TRUE(mixer.IsSourcePlaying(scene.get(), h2d));
+
+        // 4. Scene pause/resume applies to pooled voices
+        mixer.SetScenePaused(scene.get(), true);
+        EXPECT_TRUE(mixer.IsSourcePaused(scene.get(), h2d));
+        EXPECT_TRUE(mixer.IsSourcePaused(scene.get(), h3d));
+        mixer.SetScenePaused(scene.get(), false);
+        EXPECT_TRUE(mixer.IsSourcePlaying(scene.get(), h2d));
+        EXPECT_TRUE(mixer.IsSourcePlaying(scene.get(), h3d));
+
+        // 5. StopSource releases slots cleanly
+        EXPECT_TRUE(mixer.StopSource(scene.get(), h2d));
+        EXPECT_TRUE(mixer.StopSource(scene.get(), h3d));
+        EXPECT_FALSE(mixer.IsSourcePlaying(scene.get(), h2d));
+        EXPECT_FALSE(mixer.IsSourcePlaying(scene.get(), h3d));
+        mixer.ClearSceneFades(scene.get());
+        mixer.ResetDefaults();
     }
 
     TEST(SceneTests, GodotStyleNodePathCachingAndUniqueNodes) {
@@ -3080,6 +3129,72 @@ namespace Engivix {
         EXPECT_TRUE(loadedBlankScene->GetRegistry().view<DirectionalLightComponent>().empty());
 
         std::filesystem::remove(testBlankPath);
+    }
+
+    TEST(SceneTests, WorldStreaming_CellLoadHLODTransitionAndUnload) {
+        auto scene = std::make_shared<Scene>();
+
+        Entity volEnt = scene->CreateEntity("WorldStreaming");
+        auto& vol = volEnt.AddComponent<WorldStreamingVolumeComponent>();
+        vol.Enabled = true;
+        vol.CellSize = 100.0f;
+        vol.LoadRadius = 150.0f;
+        vol.HLODRadius = 350.0f;
+        vol.UnloadRadius = 450.0f;
+
+        // Cell (0, 0) near origin (center at 50, 50)
+        Entity nearA = scene->CreateEntity("NearPropA");
+        nearA.GetComponent<TransformComponent>().Translation = { 20.0f, 0.0f, 20.0f };
+        nearA.AddComponent<MeshRendererComponent>();
+        Entity nearB = scene->CreateEntity("NearPropB");
+        nearB.GetComponent<TransformComponent>().Translation = { 40.0f, 0.0f, 40.0f };
+        nearB.AddComponent<MeshRendererComponent>();
+
+        // Cell (2, 0) mid-distance (center at 250, 50 -> dist ~255m -> HLOD ring!)
+        Entity midA = scene->CreateEntity("MidPropA");
+        midA.GetComponent<TransformComponent>().Translation = { 230.0f, 0.0f, 20.0f };
+        midA.AddComponent<MeshRendererComponent>();
+        Entity midB = scene->CreateEntity("MidPropB");
+        midB.GetComponent<TransformComponent>().Translation = { 260.0f, 0.0f, 40.0f };
+        midB.AddComponent<MeshRendererComponent>();
+
+        // Cell (6, 0) far away (center at 650, 50 -> dist > UnloadRadius -> culled!)
+        Entity farA = scene->CreateEntity("FarPropA");
+        farA.GetComponent<TransformComponent>().Translation = { 620.0f, 0.0f, 20.0f };
+        farA.AddComponent<MeshRendererComponent>();
+        Entity farB = scene->CreateEntity("FarPropB");
+        farB.GetComponent<TransformComponent>().Translation = { 660.0f, 0.0f, 40.0f };
+        farB.AddComponent<MeshRendererComponent>();
+
+        // 1. Build HLOD proxies (should create 3 cell proxies: (0,0), (2,0), (6,0))
+        const int built = WorldStreamingSystem::BuildHLODs(scene.get(), 100.0f, 2);
+        EXPECT_EQ(built, 3);
+
+        // 2. Stream around camera at (0, 0, 0)
+        WorldStreamingSystem::Update(scene.get(), glm::vec3(0.0f, 0.0f, 0.0f));
+        EXPECT_TRUE(nearA.GetComponent<TagComponent>().IsVisible);
+        EXPECT_FALSE(midA.GetComponent<TagComponent>().IsVisible);
+        EXPECT_FALSE(farA.GetComponent<TagComponent>().IsVisible);
+        EXPECT_EQ(vol.ActiveCells, 1);
+        EXPECT_EQ(vol.HLODCells, 1);
+        EXPECT_EQ(vol.StreamedOutEntities, 4);
+
+        // Verify HLOD proxy visibility: (0,0) hidden (detail active), (2,0) visible (HLOD ring), (6,0) hidden (beyond unload)
+        auto hlodView = scene->GetRegistry().view<TagComponent, HLODProxyComponent>();
+        for (auto e : hlodView) {
+            const auto& hp = hlodView.get<HLODProxyComponent>(e);
+            const bool vis = hlodView.get<TagComponent>(e).IsVisible;
+            if (hp.CellX == 0) EXPECT_FALSE(vis);
+            if (hp.CellX == 2) EXPECT_TRUE(vis);
+            if (hp.CellX == 6) EXPECT_FALSE(vis);
+        }
+
+        // 3. Move camera to (250, 0, 50) -> cell (2,0) streams IN full detail, (0,0) swaps to HLOD!
+        WorldStreamingSystem::Update(scene.get(), glm::vec3(250.0f, 0.0f, 50.0f));
+        EXPECT_TRUE(midA.GetComponent<TagComponent>().IsVisible);
+        EXPECT_FALSE(nearA.GetComponent<TagComponent>().IsVisible);
+        EXPECT_EQ(vol.ActiveCells, 1);
+        EXPECT_EQ(vol.HLODCells, 1);
     }
 }
 

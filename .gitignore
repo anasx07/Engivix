@@ -1,5 +1,14 @@
 /build
+/build-ninja/
+/build-ninja-debug/
 /cache
+.engivix_ddc/
+*.ddc
+*.exanim.cooked
+gh-pages/.next/
+gh-pages/node_modules/
+ThirdParty/miniaudio/examples/build/
+ThirdParty/miniaudio/tests/_build/
 /CopyFrom
 /engivix_projects.json
 /GameProjects for Test in Dev
@@ -32,4 +41,8 @@ __pycache__/
 # Windows OS
 Thumbs.db
 Desktop.ini
+
+*.meta
+
+GEMINI.md
 

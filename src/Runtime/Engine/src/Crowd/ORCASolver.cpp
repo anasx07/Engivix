@@ -189,11 +189,12 @@ namespace Engivix {
         glm::vec2& result
     ) {
         float distance = 0.0f;
+        thread_local std::vector<ORCALine> projLines;
 
         for (size_t i = beginLine; i < lines.size(); ++i) {
             if (Det(lines[i].direction, lines[i].point - result) > distance) {
                 // Result violates line i -> relax all non-obstacle lines
-                std::vector<ORCALine> projLines(lines.begin(), lines.begin() + static_cast<ptrdiff_t>(numObstLines));
+                projLines.assign(lines.begin(), lines.begin() + static_cast<ptrdiff_t>(numObstLines));
 
                 for (size_t j = numObstLines; j < i; ++j) {
                     ORCALine line;
@@ -240,8 +241,11 @@ namespace Engivix {
         const CrowdNeighbor* neighbors,
         uint32_t neighborCount
     ) {
-        std::vector<ORCALine> orcaLines;
-        orcaLines.reserve(neighborCount);
+        thread_local std::vector<ORCALine> orcaLines;
+        orcaLines.clear();
+        if (orcaLines.capacity() < neighborCount) {
+            orcaLines.reserve(neighborCount);
+        }
 
         for (uint32_t k = 0; k < neighborCount; ++k) {
             ORCALine line;

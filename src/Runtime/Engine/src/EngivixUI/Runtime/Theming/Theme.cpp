@@ -421,12 +421,13 @@ void ThemeManager::rebuildStandardStyles() {
     // ScrollBox (Restored)
     {
         FScrollBoxStyle style;
-        style.TrackBrush = FBrush::Color({0,0,0,0}); 
-        style.ThumbBrush = FBrush::Color(palette.SurfaceVariant * 0.8f).cornerRadius(2.0f);
-        style.ThumbHoveredBrush = FBrush::Color(palette.Primary * 0.6f).cornerRadius(2.0f);
-        style.ThumbDraggingBrush = FBrush::Color(palette.Primary).cornerRadius(2.0f);
-        style.Thickness = 8.0f;
-        style.ThumbMinSize = 24.0f;
+        style.TrackBrush = FBrush::Color({0.0f, 0.0f, 0.0f, 0.18f});
+        style.ThumbBrush = FBrush::Color({0.55f, 0.58f, 0.65f, 0.48f}).cornerRadius(3.5f);
+        style.ThumbHoveredBrush = FBrush::Color({0.72f, 0.76f, 0.84f, 0.78f}).cornerRadius(3.5f);
+        style.ThumbDraggingBrush = FBrush::Color(palette.Primary).cornerRadius(3.5f);
+        style.Thickness = 7.0f;
+        style.ThumbMinSize = 28.0f;
+        style.ThumbRoundness = 3.5f;
         theme.setStyle("ScrollBox", style);
     }
 

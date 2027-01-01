@@ -1,6 +1,7 @@
 #include "Engivix/GAS/AbilityTask.h"
 #include "Engivix/Input.h"
 #include "Engivix/Scene/Components.h"
+#include <cmath>
 
 namespace Engivix {
 
@@ -27,7 +28,7 @@ namespace Engivix {
     }
 
     void AbilityTask_WaitDelay::Tick(float deltaTime) {
-        if (!m_IsActive || m_IsFinished) return;
+        if (!m_IsActive || m_IsFinished || !std::isfinite(deltaTime) || deltaTime < 0.0f) return;
 
         m_ElapsedTime += deltaTime;
         if (m_ElapsedTime >= m_Duration) {
@@ -54,7 +55,7 @@ namespace Engivix {
     }
 
     void AbilityTask_WaitInputRelease::Tick(float deltaTime) {
-        if (!m_IsActive || m_IsFinished) return;
+        if (!m_IsActive || m_IsFinished || !std::isfinite(deltaTime) || deltaTime < 0.0f) return;
 
         m_HeldTime += deltaTime;
         if (m_Key != KeyCode::Unknown) {
@@ -83,7 +84,7 @@ namespace Engivix {
     }
 
     void AbilityTask_WaitOverlap::Tick(float deltaTime) {
-        if (!m_IsActive || m_IsFinished) return;
+        if (!m_IsActive || m_IsFinished || !std::isfinite(deltaTime) || deltaTime < 0.0f) return;
 
         m_ElapsedTime += deltaTime;
         if (m_Timeout > 0.0f && m_ElapsedTime >= m_Timeout) {
@@ -122,7 +123,7 @@ namespace Engivix {
         m_ElapsedTime = 0.0f;
 
         // If actor has an AnimatorComponent, trigger animation if available
-        if (m_OwnerActor && m_OwnerActor.HasComponent<AnimatorComponent>()) {
+        if (m_OwnerActor.IsValid() && m_OwnerActor.HasComponent<AnimatorComponent>()) {
             // Animator setup or trigger
         }
 
@@ -133,7 +134,7 @@ namespace Engivix {
     }
 
     void AbilityTask_PlayMontageAndWait::Tick(float deltaTime) {
-        if (!m_IsActive || m_IsFinished) return;
+        if (!m_IsActive || m_IsFinished || !std::isfinite(deltaTime) || deltaTime < 0.0f) return;
 
         m_ElapsedTime += deltaTime * std::max(0.01f, m_PlayRate);
         if (m_ElapsedTime >= m_Duration) {

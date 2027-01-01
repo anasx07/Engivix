@@ -244,6 +244,11 @@ MaterialInputs ComputeMaterial(PSInput input)
     float4 distortionParams = g_DistortionParams;
     float4 hitFlashParams = g_HitFlashParams;
     float4 alphaParams = g_AlphaParams;
+    uint albedoTexID = 0;
+    uint normalTexID = 1;
+    uint roughnessTexID = 0;
+    uint metallicTexID = 0;
+    uint emissionTexID = 3;
 
     if (g_UseGPUInstancing != 0)
     {
@@ -265,15 +270,37 @@ MaterialInputs ComputeMaterial(PSInput input)
         distortionParams = gpuMat.DistortionParams;
         hitFlashParams = gpuMat.HitFlashParams;
         alphaParams = gpuMat.AlphaParams;
+        albedoTexID = gpuMat.AlbedoTexID;
+        normalTexID = gpuMat.NormalTexID;
+        roughnessTexID = gpuMat.RoughnessTexID;
+        metallicTexID = gpuMat.MetallicTexID;
+        emissionTexID = gpuMat.EmissionTexID;
     }
 
-    float2 sampleUV = EvaluateAnimatedUV(input.uv, effectParams, animParams, distortionParams, g_Time);
+#ifdef ENGIVIX_BINDLESS_GBUFFER
+    #define ENG_SAMPLE_MAT_TEX(texObj, texId, uv) g_BindlessTextures[NonUniformResourceIndex(texId)].Sample(g_Sampler, uv)
+#else
+    #define ENG_SAMPLE_MAT_TEX(texObj, texId, uv) texObj.Sample(g_Sampler, uv)
+#endif
+
+    float2 baseUV = input.uv;
+    if (alphaParams.w > 0.001f)
+    {
+        float3 absN = abs(normalize(input.normal));
+        if (absN.y >= absN.x && absN.y >= absN.z)
+            baseUV = input.worldPos.xz * alphaParams.w;
+        else if (absN.x >= absN.z)
+            baseUV = input.worldPos.zy * alphaParams.w;
+        else
+            baseUV = input.worldPos.xy * alphaParams.w;
+    }
+    float2 sampleUV = EvaluateAnimatedUV(baseUV, effectParams, animParams, distortionParams, g_Time);
 
     // 1. Normal Mapping & TBN Perturbation
     float3 N = normalize(input.normal);
     if (useNormalMap > 0.5f)
     {
-        float3 rawNormal = g_NormalTexture.Sample(g_Sampler, sampleUV).xyz;
+        float3 rawNormal = ENG_SAMPLE_MAT_TEX(g_NormalTexture, normalTexID, sampleUV).xyz;
         float2 nXY = rawNormal.xy * 2.0f - 1.0f;
         // Support both 3-channel RGB normal maps and 2-channel BC5_UNORM (R, G, 0) normal maps
         float nZ = (rawNormal.z < 0.05f) ? sqrt(saturate(1.0f - dot(nXY, nXY))) : (rawNormal.z * 2.0f - 1.0f);
@@ -297,7 +324,7 @@ MaterialInputs ComputeMaterial(PSInput input)
     // 2. Base Color & Opacity
     if (useAlbedoMap > 0.5f)
     {
-        baseColor *= g_AlbedoTexture.Sample(g_Sampler, sampleUV);
+        baseColor *= ENG_SAMPLE_MAT_TEX(g_AlbedoTexture, albedoTexID, sampleUV);
     }
     mat.BaseColor = baseColor.rgb;
     mat.Opacity   = saturate(baseColor.a * animParams.w);
@@ -309,7 +336,7 @@ MaterialInputs ComputeMaterial(PSInput input)
     // 3. Metallic
     if (useMetallicMap > 0.5f)
     {
-        metallic = g_MetallicTexture.Sample(g_Sampler, sampleUV).r;
+        metallic = ENG_SAMPLE_MAT_TEX(g_MetallicTexture, metallicTexID, sampleUV).r;
     }
     mat.Metallic = saturate(metallic);
 
@@ -319,15 +346,16 @@ MaterialInputs ComputeMaterial(PSInput input)
     // 5. Roughness
     if (useRoughnessMap > 0.5f)
     {
-        roughness = g_RoughnessTexture.Sample(g_Sampler, sampleUV).r;
+        roughness = ENG_SAMPLE_MAT_TEX(g_RoughnessTexture, roughnessTexID, sampleUV).r;
     }
     mat.Roughness = clamp(roughness, 0.04f, 1.0f);
 
     // 6. Emissive + Animated Pulse / Energy Wave / Fresnel Edge Glow
     if (useEmissionMap > 0.5f)
     {
-        emissive *= g_EmissionTexture.Sample(g_Sampler, sampleUV).rgb;
+        emissive *= ENG_SAMPLE_MAT_TEX(g_EmissionTexture, emissionTexID, sampleUV).rgb;
     }
+#undef ENG_SAMPLE_MAT_TEX
     float pulseSpeed = animParams.x;
     if (abs(pulseSpeed) > 0.0001f)
     {

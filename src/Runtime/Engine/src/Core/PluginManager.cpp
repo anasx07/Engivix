@@ -5,13 +5,9 @@
 
 namespace Engivix {
 
-    static std::unique_ptr<PluginManager> s_PluginManagerInstance;
-
     PluginManager& PluginManager::Get() {
-        if (!s_PluginManagerInstance) {
-            s_PluginManagerInstance.reset(new PluginManager());
-        }
-        return *s_PluginManagerInstance;
+        static PluginManager s_Instance;
+        return s_Instance;
     }
 
     bool PluginManager::RegisterBuiltin(std::unique_ptr<IPlugin> plugin) {
@@ -30,18 +26,20 @@ namespace Engivix {
         }
 
         PluginEntry entry;
-        entry.Plugin = std::shared_ptr<IPlugin>(plugin.release());
+        entry.Plugin = std::shared_ptr<IPlugin>(std::move(plugin));
         m_Registry[name] = std::move(entry);
         m_LoadOrder.push_back(name);
         return true;
     }
 
     size_t PluginManager::LoadPluginsFrom(const std::string& directoryPath) {
-        if (!std::filesystem::exists(directoryPath)) return 0;
+        std::error_code ec;
+        if (!std::filesystem::exists(directoryPath, ec) || ec) return 0;
 
         size_t loaded = 0;
-        for (const auto& dirEntry : std::filesystem::directory_iterator(directoryPath)) {
-            if (!dirEntry.is_regular_file()) continue;
+        for (const auto& dirEntry : std::filesystem::directory_iterator(directoryPath, std::filesystem::directory_options::skip_permission_denied, ec)) {
+            if (ec) break;
+            if (!dirEntry.is_regular_file(ec) || ec) { ec.clear(); continue; }
             auto ext = dirEntry.path().extension().string();
 #ifdef ENG_PLATFORM_WINDOWS
             if (ext != ".dll") continue;
@@ -107,10 +105,11 @@ namespace Engivix {
             }
 
             PluginEntry entry;
-            entry.Plugin = std::shared_ptr<IPlugin>(plugin, [destroyFn](IPlugin* p) {
-                destroyFn(p);
+            // Capture `lib` by value so the DLL stays loaded until after destroyFn(p) finishes
+            entry.Plugin = std::shared_ptr<IPlugin>(plugin, [destroyFn, lib](IPlugin* p) {
+                if (p) destroyFn(p);
             });
-            entry.Library = lib;
+            entry.Library = std::move(lib);
             m_Registry[name] = std::move(entry);
             m_LoadOrder.push_back(name);
  

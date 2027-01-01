@@ -15,6 +15,7 @@
 #include "Engivix/Core/BlueprintSerializer.h"
 #include "Engivix/Core/TaskScheduler.h"
 #include <stb_image.h>
+#include <deque>
 #include <exception>
 #include <memory>
 #include <system_error>
@@ -84,6 +85,7 @@ namespace Engivix {
                 if (TextureCompression::IsDDSBytes(bytes.data(), bytes.size())) {
                     if (stbi_uc* ddsBuf = tryDecodeDDSBytes(bytes)) return ddsBuf;
                 }
+                if (bytes.size() > static_cast<size_t>((std::numeric_limits<int>::max)())) return nullptr;
                 return stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, &channels, 0);
             }
             return nullptr;
@@ -240,6 +242,9 @@ namespace Engivix {
     }
 
     std::unordered_set<AssetHandle> AssetManager::s_LockedAssets;
+    // Negative cache for handles whose synchronous disk load failed; prevents per-frame I/O + log storms.
+    // Cleared on ReloadAsset(), RemoveAsset(), and Clear().
+    static std::unordered_set<AssetHandle> s_FailedAssets;
     std::vector<AssetManager::FOnAssetReleased> AssetManager::s_OnAssetReleasedCallbacks;
 
     std::list<AssetHandle> AssetManager::s_LruList;
@@ -250,7 +255,7 @@ namespace Engivix {
 
     // ────── Async Load Queue (Thread-Safe Vector) ──────
 
-    static std::vector<AssetHandle> s_Queue;
+    static std::deque<AssetHandle> s_Queue;
     static std::atomic<bool> s_IsProcessingQueue{ false };
     static TaskCounter s_AssetWorkerTasks{ 0 };
 
@@ -270,7 +275,7 @@ namespace Engivix {
         std::lock_guard<std::recursive_mutex> lock(AssetManager::GetMutex());
         if (s_Queue.empty()) return false;
         outHandle = s_Queue.front();
-        s_Queue.erase(s_Queue.begin());
+        s_Queue.pop_front();
         return true;
     }
 
@@ -284,6 +289,10 @@ namespace Engivix {
         if (cacheIt != s_Assets.end()) {
             RecordAccess(handle);
             return cacheIt->second;
+        }
+        // Negative cache hit (avoid retrying missing/corrupt files every frame)
+        if (s_FailedAssets.contains(handle)) {
+            return nullptr;
         }
 
         // Check registry (unlocks s_Mutex around AssetRegistry fallback)
@@ -368,16 +377,20 @@ namespace Engivix {
             case AssetType::Material: {
                 auto mat = CreateRef<MaterialAsset>();
                 mat->Handle = handle;
-                if (!MaterialSerializer::Deserialize(physicalPath, mat))
+                if (!MaterialSerializer::Deserialize(physicalPath, mat)) {
+                    s_FailedAssets.insert(handle);
                     return nullptr;
+                }
                 asset = mat;
                 break;
             }
             case AssetType::Blueprint: {
                 auto bp = CreateRef<BlueprintAsset>();
                 bp->Handle = handle;
-                if (!BlueprintSerializer::Deserialize(physicalPath, bp))
+                if (!BlueprintSerializer::Deserialize(physicalPath, bp)) {
+                    s_FailedAssets.insert(handle);
                     return nullptr;
+                }
                 asset = bp;
                 break;
             }
@@ -386,20 +399,28 @@ namespace Engivix {
                 sa->Handle = handle;
 
                 std::ifstream stream(physicalPath);
-                if (stream.is_open()) {
-                    nlohmann::json data;
-                    stream >> data;
-                    sa->SetData(std::move(data));
-                } else if (VFS::Exists(virtualPath)) {
-                    auto bytes = VFS::ReadFile(virtualPath);
-                    if (!bytes.empty()) {
-                        nlohmann::json data = nlohmann::json::parse(bytes.begin(), bytes.end());
+                try {
+                    if (stream.is_open()) {
+                        nlohmann::json data;
+                        stream >> data;
                         sa->SetData(std::move(data));
+                    } else if (VFS::Exists(virtualPath)) {
+                        auto bytes = VFS::ReadFile(virtualPath);
+                        if (!bytes.empty()) {
+                            nlohmann::json data = nlohmann::json::parse(bytes.begin(), bytes.end());
+                            sa->SetData(std::move(data));
+                        } else {
+                            s_FailedAssets.insert(handle);
+                            return nullptr;
+                        }
                     } else {
+                        ENG_CORE_ERROR("AssetManager: Failed to open ScriptableAsset file {}", physicalPath);
+                        s_FailedAssets.insert(handle);
                         return nullptr;
                     }
-                } else {
-                    ENG_CORE_ERROR("AssetManager: Failed to open ScriptableAsset file {}", physicalPath);
+                } catch (const nlohmann::json::exception& e) {
+                    ENG_CORE_ERROR("AssetManager: Failed to parse ScriptableAsset '{}': {}", physicalPath, e.what());
+                    s_FailedAssets.insert(handle);
                     return nullptr;
                 }
                 asset = sa;
@@ -411,6 +432,7 @@ namespace Engivix {
 
         if (!asset) return nullptr;
 
+        s_FailedAssets.erase(handle);
         asset->Handle = handle;
         CacheAsset(handle, asset);
         s_AssetRevision++;
@@ -544,6 +566,7 @@ namespace Engivix {
         s_Registry.erase(handle);
         s_LastWriteTimes.erase(handle);
         s_LockedAssets.erase(handle);
+        s_FailedAssets.erase(handle);
         auto mapIt = s_LruMap.find(handle);
         if (mapIt != s_LruMap.end()) {
             s_LruList.erase(mapIt->second);
@@ -1050,6 +1073,7 @@ namespace Engivix {
     void AssetManager::UnlockAsset(AssetHandle handle) {
         std::lock_guard<std::recursive_mutex> lock(s_Mutex);
         s_LockedAssets.erase(handle);
+        s_FailedAssets.erase(handle);
     }
 
     bool AssetManager::IsAssetLocked(AssetHandle handle) {
@@ -1727,6 +1751,7 @@ namespace Engivix {
         s_LruList.clear();
         s_LruMap.clear();
         s_LockedAssets.clear();
+        s_FailedAssets.clear();
         s_OnAssetReleasedCallbacks.clear();
         s_MemoryBudget = 512ULL * 1024ULL * 1024ULL;
         s_CacheCapacity = std::numeric_limits<size_t>::max();
@@ -1861,6 +1886,13 @@ namespace Engivix {
         return (it != s_HandleRevisions.end()) ? it->second : 0;
     }
 
+    void AssetManager::MarkHandleDirty(AssetHandle handle) {
+        if (handle == 0) return;
+        std::lock_guard<std::mutex> lock(s_HandleRevisionMutex);
+        s_HandleRevisions[handle]++;
+        s_AssetRevision++;
+    }
+
     void AssetManager::RegisterOnAssetReloaded(FOnAssetReloaded callback) {
         std::lock_guard<std::mutex> lock(s_HandleRevisionMutex);
         if (callback) s_OnAssetReloadedCallbacks.push_back(std::move(callback));
@@ -1875,6 +1907,7 @@ namespace Engivix {
 
             auto evictHandle = [&](AssetHandle h) {
                 EraseCachedAsset(h);
+                s_FailedAssets.erase(h);
                 s_LoadingAssets.erase(h);
                 s_LoadingProgress.erase(h);
                 auto mapIt = s_LruMap.find(h);

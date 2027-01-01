@@ -116,9 +116,11 @@ namespace Engivix {
             return nullptr;
         }
 
-        // Destruction notification callbacks for external observers (e.g. NVRHISceneRenderer active viewport tracking)
+        // Destruction & resize notification callbacks for external observers (e.g. NVRHISceneRenderer)
         void AddDestroyCallback(void* ownerKey, std::function<void()> cb);
         void RemoveDestroyCallback(void* ownerKey);
+        void AddResizeCallback(void* ownerKey, std::function<void(uint32_t, uint32_t)> cb);
+        void RemoveResizeCallback(void* ownerKey);
 
     private:
         void CreateRenderTargets();
@@ -136,6 +138,7 @@ namespace Engivix {
 
         ViewportTemporalContext m_TemporalContext;
         std::vector<std::pair<void*, std::function<void()>>> m_DestroyCallbacks;
+        std::vector<std::pair<void*, std::function<void(uint32_t, uint32_t)>>> m_ResizeCallbacks;
     };
 
 }

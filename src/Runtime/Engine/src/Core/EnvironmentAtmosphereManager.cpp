@@ -175,11 +175,12 @@ namespace Engivix {
     }
 
     void EnvironmentAtmosphereManager::SetSunAngles(std::shared_ptr<Scene> scene, float pitchDegrees, float yawDegrees) {
-        if (!scene) return;
+        if (!scene || !std::isfinite(pitchDegrees) || !std::isfinite(yawDegrees)) return;
         entt::entity sun = FindPrimarySun(scene);
-        if (sun == entt::null || !scene->GetRegistry().valid(sun)) return;
+        auto& reg = scene->GetRegistry();
+        if (sun == entt::null || !reg.valid(sun) || !reg.all_of<TransformComponent>(sun)) return;
 
-        auto& tr = scene->GetRegistry().get<TransformComponent>(sun);
+        auto& tr = reg.get<TransformComponent>(sun);
         glm::vec3 euler(glm::radians(pitchDegrees), glm::radians(yawDegrees), 0.0f);
         tr.SetRotation(euler);
 

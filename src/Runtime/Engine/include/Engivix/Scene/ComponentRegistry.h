@@ -16,17 +16,18 @@ namespace Engivix {
 
     using AllComponents = ComponentList<
         IDComponent, TagComponent, TransformComponent, RelationshipComponent,
-        CameraComponent, SpriteRendererComponent, MeshRendererComponent,
-        DirectionalLightComponent, PointLightComponent,
+        CameraComponent, SpriteRendererComponent, MeshRendererComponent, InstancedStaticMeshComponent,
+        DirectionalLightComponent, PointLightComponent, SpotLightComponent,
         NativeScriptComponent, Rigidbody2DComponent, BoxCollider2DComponent,
         RigidbodyComponent, BoxColliderComponent, SphereColliderComponent, CapsuleColliderComponent, MeshColliderComponent, CharacterControllerComponent, CharacterMovementComponent,
-        SkySphereComponent, PostProcessVolumeComponent, UIComponent, BlueprintComponent, BlueprintChildComponent, PrefabComponent, PrefabChildComponent, ReflectionProbeComponent,
+        SkySphereComponent, PostProcessVolumeComponent, PlanarReflectionComponent, UIComponent, BlueprintComponent, BlueprintChildComponent, PrefabComponent, PrefabChildComponent, ReflectionProbeComponent,
         GameplayTagComponent, AttributeSetComponent, AbilitySystemComponent, NodePathCacheComponent, SignalConnectionComponent,
-        BlackboardComponent, BehaviorTreeComponent, AudioSourceComponent, AudioListenerComponent,
-        CameraSpringArmComponent, PhysicsImpactSoundComponent, PhysicalMaterialComponent, NavMeshBoundsComponent, FloatingHealthBarComponent,
-        SkeletalMeshComponent, AnimatorComponent, FootIKComponent,
+        BlackboardComponent, BehaviorTreeComponent, AudioSourceComponent, AudioListenerComponent, AudioReverbZoneComponent, VehicleAudioComponent,
+        WorldStreamingVolumeComponent, HLODProxyComponent,
+        CameraSpringArmComponent, VehicleComponent, VehicleAIControllerComponent, RoadSplineComponent, PlayerStartComponent, PhysicsImpactSoundComponent, PhysicalMaterialComponent, NavMeshBoundsComponent, FloatingHealthBarComponent, ParticleEmitterComponent, RibbonTrailComponent,
+        SkeletalMeshComponent, AnimatorComponent, SocketAttachmentComponent, FootIKComponent,
         HurtboxComponent, MeleeWeaponTracerComponent, CombatComponent,
-        VelocityComponent, CrowdAgentComponent
+        VelocityComponent, CrowdAgentComponent, VATCrowdComponent
     >;
 
     template<typename Func, typename... Cs>

@@ -1,8 +1,9 @@
 #include "Engivix/Core/PerformanceDiagnosticsManager.h"
 #include "Engivix/Core/AssetManager.h"
+#include "Engivix/Core/VFS.h"
 #include "Engivix/Core/SceneManager.h"
 #include "Engivix/Core/BlueprintAsset.h"
-#include "Engivix/Core/SmartAssetPipeline.h"
+#include "Engivix/Renderer/MeshLODAutomation.h"
 #include "Engivix/Renderer/Texture.h"
 #include "Engivix/Renderer/Mesh.h"
 #include "Engivix/Scene/Scene.h"
@@ -39,7 +40,7 @@ namespace Engivix {
     }
 
     void PerformanceDiagnosticsManager::Update(float deltaTime, SceneManager& sceneManager) {
-        if (!m_Enabled) return;
+        if (!m_Enabled || !std::isfinite(deltaTime) || deltaTime < 0.0f) return;
 
         m_Timer += deltaTime;
         if (m_Timer >= m_CheckInterval) {
@@ -49,7 +50,8 @@ namespace Engivix {
     }
 
     void PerformanceDiagnosticsManager::RunDiagnostics(SceneManager& sceneManager) {
-        Scene* scene = sceneManager.GetActiveScene().get();
+        auto activeScene = sceneManager.GetActiveScene();
+        Scene* scene = activeScene.get();
 
         std::vector<PerformanceAlert> newAlerts;
 
@@ -90,6 +92,10 @@ namespace Engivix {
         AssetManager::ForEachLoadedAsset([&](AssetHandle handle, const Ref<Asset>& asset) {
             auto tex = dynamic_pointer_cast<Texture2D>(asset);
             if (!tex) return;
+
+            // Skip internal in-memory/procedural textures (e.g. DynamicUIAtlas, icon atlases, LUTs)
+            // that have no source asset path on disk and must never be flagged or downscaled.
+            if (tex->GetPath().empty()) return;
 
             uint32_t width = tex->GetWidth();
             uint32_t height = tex->GetHeight();
@@ -170,8 +176,27 @@ namespace Engivix {
 
             uint32_t vertexCount = mesh->GetVertexCount();
 
-            // Trigger if vertices >= threshold (default 50,000) and no LODs configured
-            if (vertexCount >= m_MeshHighPolyThreshold && mrc.LODMeshes.empty()) {
+            // Trigger if vertices >= threshold (default 50,000) and no LODs configured (nor sibling _LOD1.exmesh on disk/VFS)
+            bool hasLODs = !mrc.LODMeshes.empty();
+            if (!hasLODs && !mesh->GetPath().empty()) {
+                std::filesystem::path p(mesh->GetPath());
+                const std::string stem = p.stem().string();
+                const std::filesystem::path parent = p.parent_path();
+                const std::string candidates[] = {
+                    (parent / (stem + "_LOD1.exmesh")).generic_string(),
+                    (parent / (stem + "_lod1.exmesh")).generic_string(),
+                    (parent / (stem + "_LOD1.glb")).generic_string(),
+                    (parent / (stem + "_LOD1.fbx")).generic_string()
+                };
+                std::error_code ec;
+                for (const std::string& cand : candidates) {
+                    if (std::filesystem::exists(cand, ec) || VFS::Exists(cand)) {
+                        hasLODs = true;
+                        break;
+                    }
+                }
+            }
+            if (vertexCount >= m_MeshHighPolyThreshold && !hasLODs) {
                 std::string meshName;
                 if (!mesh->GetPath().empty()) {
                     meshName = std::filesystem::path(mesh->GetPath()).stem().string();
@@ -323,11 +348,12 @@ namespace Engivix {
         if (smallMeshCount >= m_DenseMeshClusterThreshold) {
             PerformanceAlert alert;
             alert.Id = "mesh_dense_cluster";
-            alert.Severity = (smallMeshCount >= 20) ? DiagnosticSeverity::Critical : DiagnosticSeverity::Warning;
+            // GPU-Driven Instancing batches repeated meshes automatically; only escalate to Critical at 200+ loose entities
+            alert.Severity = (smallMeshCount >= 200) ? DiagnosticSeverity::Critical : DiagnosticSeverity::Warning;
             alert.Category = DiagnosticCategory::Mesh;
             alert.Title = "Dense Static Mesh Cluster";
-            alert.Message = "Found " + std::to_string(smallMeshCount) + " small static meshes in scene causing high draw call overhead.";
-            alert.SuggestedFix = "Merge static meshes into a single combined actor using StaticMeshMerger to eliminate draw calls.";
+            alert.Message = "Found " + std::to_string(smallMeshCount) + " small static meshes in scene causing draw call / scene-graph overhead.";
+            alert.SuggestedFix = "Merge static meshes into a single combined actor using StaticMeshMerger or InstancedStaticMeshComponent.";
             alert.HasFixAction = true;
             alert.FixActionLabel = "Merge Meshes";
 
@@ -397,7 +423,23 @@ namespace Engivix {
                                       (alertId.find("tex_") != std::string::npos && alertId.find("tex_oversized") == std::string::npos));
 
                     if (isCompress) {
-                        if (!tex->ResizeToMaxDimension(1024)) return;
+                        if (GraphicsAPI::GetImpl() && tex->GetRendererID() != 0) {
+                            if (!tex->ResizeToMaxDimension(1024)) return;
+                        } else {
+                            // Headless / non-GPU-resident texture: update logical dimensions & .meta settings
+                            const uint32_t w = tex->GetWidth();
+                            const uint32_t h = tex->GetHeight();
+                            const uint32_t maxDim = std::max(w, h);
+                            if (maxDim > 1024) {
+                                const double scale = 1024.0 / static_cast<double>(maxDim);
+                                const uint32_t newW = std::max(1u, static_cast<uint32_t>(std::round(w * scale)));
+                                const uint32_t newH = std::max(1u, static_cast<uint32_t>(std::round(h * scale)));
+                                tex->SetDimensions(newW, newH);
+                                const uint32_t newMax = std::max(newW, newH);
+                                const uint32_t levels = static_cast<uint32_t>(std::floor(std::log2(static_cast<double>(newMax)))) + 1u;
+                                tex->SetMipLevels(std::max(1u, levels));
+                            }
+                        }
 
                         if (!tex->GetPath().empty()) {
                             std::string metaPath = tex->GetPath() + ".meta";
@@ -430,7 +472,8 @@ namespace Engivix {
                     }
 
                     if (isMipmaps) {
-                        uint32_t levels = static_cast<uint32_t>(std::floor(std::log2(std::max(tex->GetWidth(), tex->GetHeight())))) + 1;
+                        const uint32_t maxDim = std::max(tex->GetWidth(), tex->GetHeight());
+                        uint32_t levels = (maxDim > 0) ? (static_cast<uint32_t>(std::floor(std::log2(static_cast<double>(maxDim)))) + 1u) : 4u;
                         if (levels <= 1) levels = 4;
                         tex->SetMipLevels(levels);
 
@@ -483,7 +526,7 @@ namespace Engivix {
                 for (auto entityID : scene->GetRegistry().view<IDComponent, MeshRendererComponent>()) {
                     if (scene->GetRegistry().get<IDComponent>(entityID).ID == targetAlert.EntityID) {
                         Entity entity = { entityID, scene.get() };
-                        SmartAssetPipeline::AutoGenerateMeshLODs(entity, targetAlert.AssetPath);
+                        MeshLODAutomation::GenerateAndAssign(entity, targetAlert.AssetPath);
                         break;
                     }
                 }
@@ -499,7 +542,8 @@ namespace Engivix {
             for (auto entityID : pointView) {
                 const auto& plc = pointView.get<PointLightComponent>(entityID);
                 if (plc.CastShadows) {
-                    lightsByIntensity.emplace_back(plc.Intensity * plc.Radius, entityID);
+                    const float score = plc.Intensity * plc.Radius;
+                    lightsByIntensity.emplace_back(std::isfinite(score) ? score : 0.0f, entityID);
                 }
             }
 

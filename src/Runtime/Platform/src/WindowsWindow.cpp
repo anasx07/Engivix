@@ -6,6 +6,9 @@
 
 #include "Engivix/Core/Log.h"
 #include "Engivix/Core/KeyCodes.h"
+#include <algorithm>
+#include <array>
+#include <string_view>
 #include <vector>
 
 #include <filesystem>
@@ -13,11 +16,11 @@
 
 namespace Engivix {
 
-    static GLFWcursor* s_Cursors[9] = { nullptr };
+    static std::array<GLFWcursor*, 9> s_Cursors{};
 
     static void SetWindowIcon(GLFWwindow* window)
     {
-        std::vector<std::string> paths = {
+        static constexpr std::array<std::string_view, 7> paths = {
             "assets/Textures/logo-512x512.png",
             "assets/Textures/logo-256x256.png",
             "assets/Textures/logo.png",
@@ -28,13 +31,15 @@ namespace Engivix {
         };
 
         std::string foundPath;
-        for (const auto& path : paths)
+        std::error_code ec;
+        for (const std::string_view path : paths)
         {
-            if (std::filesystem::exists(path))
+            if (std::filesystem::exists(path, ec) && !ec)
             {
-                foundPath = path;
+                foundPath = std::string(path);
                 break;
             }
+            ec.clear();
         }
 
         if (foundPath.empty())
@@ -118,7 +123,7 @@ namespace Engivix {
 
         glfwWindowHint(GLFW_VISIBLE, props.Visible ? GLFW_TRUE : GLFW_FALSE);
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-        m_Window = glfwCreateWindow((int)props.Width, (int)props.Height, m_Data.Title.c_str(), nullptr, s_MainWindowHandle);
+        m_Window = glfwCreateWindow(static_cast<int>(props.Width), static_cast<int>(props.Height), m_Data.Title.c_str(), nullptr, s_MainWindowHandle);
         if (!m_Window) {
             ENG_CORE_ERROR("Failed to create GLFW window!");
         } else {
@@ -144,23 +149,27 @@ namespace Engivix {
             // Track framebuffer resize (handles window resize, fullscreen, DPI changes)
             glfwSetFramebufferSizeCallback(m_Window, [](GLFWwindow* window, int width, int height)
             {
-                WindowData& data = *(WindowData*)glfwGetWindowUserPointer(window);
-                data.Width = width;
-                data.Height = height;
+                auto* data = static_cast<WindowData*>(glfwGetWindowUserPointer(window));
+                if (!data) return;
+                const uint32_t safeW = static_cast<uint32_t>(width > 0 ? width : 0);
+                const uint32_t safeH = static_cast<uint32_t>(height > 0 ? height : 0);
+                data->Width = safeW;
+                data->Height = safeH;
 
-                if (data.EventCallback) {
-                    Engivix::WindowResizeEvent event{ (uint32_t)width, (uint32_t)height };
+                if (data->EventCallback) {
+                    Engivix::WindowResizeEvent event{ safeW, safeH };
                     event.Timestamp = glfwGetTime();
-                    event.Window = data.Window;
-                    data.EventCallback(event);
+                    event.Window = data->Window;
+                    data->EventCallback(event);
                 }
             });
 
             // Track content scale changes (DPI changes)
-            glfwSetWindowContentScaleCallback(m_Window, [](GLFWwindow* window, float xscale, float yscale)
+            glfwSetWindowContentScaleCallback(m_Window, [](GLFWwindow* window, float xscale, float /*yscale*/)
             {
-                WindowData& data = *(WindowData*)glfwGetWindowUserPointer(window);
-                data.Window->OnDPIScaleChanged(xscale);
+                auto* data = static_cast<WindowData*>(glfwGetWindowUserPointer(window));
+                if (!data || !data->Window) return;
+                data->Window->OnDPIScaleChanged(xscale);
             });
 
             // Setup GLFW callbacks
@@ -169,20 +178,20 @@ namespace Engivix {
                 // Prevent immediate close so application / editor can prompt to save unsaved content
                 glfwSetWindowShouldClose(window, GLFW_FALSE);
 
-                WindowData& data = *(WindowData*)glfwGetWindowUserPointer(window);
+                auto* data = static_cast<WindowData*>(glfwGetWindowUserPointer(window));
+                if (!data) return;
                 Engivix::WindowCloseEvent event;
                 event.Timestamp = glfwGetTime();
-                event.Window = data.Window;
-                if (data.EventCallback) data.EventCallback(event);
+                event.Window = data->Window;
+                if (data->EventCallback) data->EventCallback(event);
             });
 
-            glfwSetKeyCallback(m_Window, [](GLFWwindow* window, int key, int scancode, int action, int mods)
+            glfwSetKeyCallback(m_Window, [](GLFWwindow* window, int key, int /*scancode*/, int action, int mods)
             {
-                WindowData& data = *(WindowData*)glfwGetWindowUserPointer(window);
+                auto* data = static_cast<WindowData*>(glfwGetWindowUserPointer(window));
+                if (!data || !data->EventCallback) return;
                 KeyCode code = static_cast<KeyCode>(key);
                 InputMod inputMods = GetInputMod(mods);
-
-                if (!data.EventCallback) return;
 
                 switch (action)
                 {
@@ -190,24 +199,24 @@ namespace Engivix {
                     {
                         Engivix::KeyPressedEvent event{ code, inputMods };
                         event.Timestamp = glfwGetTime();
-                        event.Window = data.Window;
-                        data.EventCallback(event);
+                        event.Window = data->Window;
+                        data->EventCallback(event);
                         break;
                     }
                     case GLFW_RELEASE:
                     {
                         Engivix::KeyReleasedEvent event{ code, inputMods };
                         event.Timestamp = glfwGetTime();
-                        event.Window = data.Window;
-                        data.EventCallback(event);
+                        event.Window = data->Window;
+                        data->EventCallback(event);
                         break;
                     }
                     case GLFW_REPEAT:
                     {
                         Engivix::KeyPressedEvent event{ code, inputMods };
                         event.Timestamp = glfwGetTime();
-                        event.Window = data.Window;
-                        data.EventCallback(event);
+                        event.Window = data->Window;
+                        data->EventCallback(event);
                         break;
                     }
                 }
@@ -215,67 +224,71 @@ namespace Engivix {
 
             glfwSetMouseButtonCallback(m_Window, [](GLFWwindow* window, int button, int action, int mods)
             {
-                WindowData& data = *(WindowData*)glfwGetWindowUserPointer(window);
+                auto* data = static_cast<WindowData*>(glfwGetWindowUserPointer(window));
+                if (!data || !data->EventCallback) return;
                 KeyCode code = static_cast<KeyCode>(button);
                 InputMod inputMods = GetInputMod(mods);
-
-                if (!data.EventCallback) return;
 
                 if (action == GLFW_PRESS)
                 {
                     Engivix::MouseButtonPressedEvent event{ code, inputMods };
                     event.Timestamp = glfwGetTime();
-                    event.Window = data.Window;
-                    data.EventCallback(event);
+                    event.Window = data->Window;
+                    data->EventCallback(event);
                 }
                 else if (action == GLFW_RELEASE)
                 {
                     Engivix::MouseButtonReleasedEvent event{ code, inputMods };
                     event.Timestamp = glfwGetTime();
-                    event.Window = data.Window;
-                    data.EventCallback(event);
+                    event.Window = data->Window;
+                    data->EventCallback(event);
                 }
             });
 
             glfwSetCursorPosCallback(m_Window, [](GLFWwindow* window, double xpos, double ypos)
             {
-                WindowData& data = *(WindowData*)glfwGetWindowUserPointer(window);
-                Engivix::MouseMovedEvent event{ (float)xpos, (float)ypos };
+                auto* data = static_cast<WindowData*>(glfwGetWindowUserPointer(window));
+                if (!data || !data->EventCallback) return;
+                Engivix::MouseMovedEvent event{ static_cast<float>(xpos), static_cast<float>(ypos) };
                 event.Timestamp = glfwGetTime();
-                event.Window = data.Window;
-                if (data.EventCallback) data.EventCallback(event);
+                event.Window = data->Window;
+                data->EventCallback(event);
             });
 
             glfwSetScrollCallback(m_Window, [](GLFWwindow* window, double xoffset, double yoffset)
             {
-                WindowData& data = *(WindowData*)glfwGetWindowUserPointer(window);
-                Engivix::MouseScrolledEvent event{ (float)xoffset, (float)yoffset };
+                auto* data = static_cast<WindowData*>(glfwGetWindowUserPointer(window));
+                if (!data || !data->EventCallback) return;
+                Engivix::MouseScrolledEvent event{ static_cast<float>(xoffset), static_cast<float>(yoffset) };
                 event.Timestamp = glfwGetTime();
-                event.Window = data.Window;
-                if (data.EventCallback) data.EventCallback(event);
+                event.Window = data->Window;
+                data->EventCallback(event);
             });
 
             glfwSetCharCallback(m_Window, [](GLFWwindow* window, unsigned int character)
             {
-                WindowData& data = *(WindowData*)glfwGetWindowUserPointer(window);
+                auto* data = static_cast<WindowData*>(glfwGetWindowUserPointer(window));
+                if (!data || !data->EventCallback) return;
                 Engivix::KeyTypedEvent event{ character };
                 event.Timestamp = glfwGetTime();
-                event.Window = data.Window;
-                if (data.EventCallback) data.EventCallback(event);
+                event.Window = data->Window;
+                data->EventCallback(event);
             });
 
             glfwSetDropCallback(m_Window, [](GLFWwindow* window, int count, const char** paths)
             {
-                WindowData& data = *(WindowData*)glfwGetWindowUserPointer(window);
+                auto* data = static_cast<WindowData*>(glfwGetWindowUserPointer(window));
+                if (!data || !data->EventCallback || count <= 0 || !paths) return;
                 std::vector<std::string> pathList;
-                pathList.reserve(count);
-                for (int i = 0; i < count; i++)
-                    pathList.emplace_back(paths[i]);
+                pathList.reserve(static_cast<size_t>(count));
+                for (int i = 0; i < count; i++) {
+                    if (paths[i]) pathList.emplace_back(paths[i]);
+                }
 
                 Engivix::WindowDropEvent event{ pathList };
                 event.Timestamp = glfwGetTime();
-                event.Window = data.Window;
-                if (data.EventCallback) data.EventCallback(event);
+                event.Window = data->Window;
+                data->EventCallback(event);
             });
         } else {
             ENG_CORE_ERROR("m_Window is null, skipping callback setup to avoid crash");
@@ -284,12 +297,17 @@ namespace Engivix {
 
     void WindowsWindow::Shutdown()
     {
+        m_Data.EventCallback = nullptr;
+        m_DPIScaleCallback = nullptr;
+
         if (m_Window) {
+            glfwSetWindowUserPointer(m_Window, nullptr);
             if (m_Window == s_MainWindowHandle) {
                 s_MainWindowHandle = nullptr;
             }
             glfwDestroyWindow(m_Window);
             m_Window = nullptr;
+            m_HWND = nullptr;
             if (s_ActiveWindowCount > 0) {
                 --s_ActiveWindowCount;
             }
@@ -297,10 +315,10 @@ namespace Engivix {
 
         // Destroy cached cursors and terminate GLFW only when ALL windows are closed
         if (s_ActiveWindowCount == 0 && s_GLFWInitialized) {
-            for (int i = 0; i < 10; ++i) {
-                if (s_Cursors[i]) {
-                    glfwDestroyCursor(s_Cursors[i]);
-                    s_Cursors[i] = nullptr;
+            for (auto& cursor : s_Cursors) {
+                if (cursor) {
+                    glfwDestroyCursor(cursor);
+                    cursor = nullptr;
                 }
             }
             glfwTerminate();
@@ -324,6 +342,11 @@ namespace Engivix {
     void WindowsWindow::SetCursor(int cursorType)
     {
         if (!m_Window) return;
+        // Never overwrite GLFW_CURSOR_DISABLED (locked viewport / FPS camera look) with a visible cursor.
+        if (glfwGetInputMode(m_Window, GLFW_CURSOR) == GLFW_CURSOR_DISABLED) {
+            m_SystemCursor = nullptr;
+            return;
+        }
         CursorType type = static_cast<CursorType>(cursorType);
         if (type == CursorType::None) {
             glfwSetInputMode(m_Window, GLFW_CURSOR, GLFW_CURSOR_HIDDEN);

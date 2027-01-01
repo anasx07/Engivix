@@ -1,5 +1,33 @@
 # Engivix Workspace Rules
 
+## Core Design Philosophy: Progressive Complexity (Starter → Indie → AAA Studio + AI-First)
+
+Engivix is built for **everyone** — from a complete beginner creating their first game with AI, to indie developers, to large AAA studios shipping complex titles (Forza Horizon, FC26, open-world action):
+
+1. **Basic vs. Advanced (`Show Expert Settings`) Everywhere**:
+   - Every core system and component must ship with **clean, safe defaults + 1-click Presets** in **Basic** mode (zero clutter for beginners), while exposing **full physically-based / studio-grade tuning** under **Advanced (`Show Expert Settings`)** (never lock out power users!).
+2. **Data-Driven, Never Hardcoded**:
+   - Never hardcode gameplay, physics, vehicle, camera, or rendering tuning constants inside C++ scripts when they should live on a **reflected `ENG_COMPONENT`** (visible & editable in Edit Mode and serialized in `.exlvl`) or a **reusable Data Asset** (e.g., per-car configs, character profiles, weapon/material presets).
+3. **AI-First Closed Loop**:
+   - Every major subsystem should be inspectable, configurable, and testable via `EngivixProjectTool` / `EngivixMCP` and Lua/Blueprint APIs so even someone who has never built a game can build, iterate, and ship games with AI assistance.
+4. **Engine-First, Real-User-First (We Build an Engine, Not Just One Game)**:
+   - Never treat a game project workaround (manual Python scripts, hand-edited JSON, hidden naming conventions like `Wheel_FL`, or one-off `.exmesh` hacks) as "done."
+   - Always ask: **"Can a real user do this easily inside the Editor (1-click button, dropdown/picker, smart import, clear status badge/error) without knowing engine internals?"**
+   - Every time you fix or configure something inside a vertical slice game, **also** build the reusable Editor/Engine feature (smart default, Details Panel UI, `SmartAssetPipeline` automation, or `EngivixProjectTool` command) so every future user and game gets it automatically.
+5. **Zero Tar9i3 — Root-Cause, Industry-Standard Fixes Only (MANDATORY)**:
+   - **Never stop at a game-file / JSON / `.exmat` / `.exlvl` patch ("tar9i3")** when the bug originates in the Engine, Renderer, Shader, Serializer, Editor UI, or `SmartAssetPipeline`.
+   - **Never solve architectural limits by bumping hardcoded caps** (e.g., changing `MAX_SHADOW_POINT_LIGHTS` from `4 → 8` or `maxVersions` from `16 → 64`) when the real fix is a scalable, industry-standard system (e.g., Dynamic 2D Shadow Atlas, Virtual Shadow Maps, per-slot GPU resource pool, ring-buffered CBs) matching **UE5 / Unity HDRP / Frostbite / Doom Eternal**.
+   - **Proactive Pushback (Challenge Non-Standard Requests)**: Whenever the user asks for an approach that is fragile, non-scalable, not robust, or below industry standard, **explicitly flag it before implementing** and propose the better, production-grade alternative(s) with concise trade-offs (performance, VRAM, complexity). Only implement a temporary workaround if the user explicitly confirms they want it.
+   - Fix the **Engine root cause first** (matching UE5 / Unity / Frostbite standards), rebuild the affected target, and verify it — only repair existing game project files **after** (or alongside) the real Engine fix.
+   - If you ever have to apply a temporary data repair, **never report the task as fixed/done** until the permanent Engine-level fix is implemented and verified.
+   - Always verify that edits to `.exlvl` / `.exmat` / `.exmesh` preserve valid `IDComponent`, `RelationshipComponent` doubly-linked lists, and material blend modes (never hand-hack JSON without checking invariants).
+6. **Zero Unhooked / Dead Code — End-to-End Wiring Required (MANDATORY)**:
+   - **Never stop at creating standalone classes/modules** that are only compiled and unit-tested without being **wired into the actual runtime, Editor, or API** (e.g., `Scene`, `AnimatorComponent`, `Renderer`, `CombatSystem`, `DetailsPanel`, Lua/Blueprint bindings, or `EngivixProjectTool`).
+   - A feature is **NOT done** until a real user or running game actually executes it end-to-end (runtime call site + serialization/component if applicable + Lua/Editor exposure where relevant + verification test).
+   - If scope or dependencies truly prevent full wiring in one turn, **explicitly label it as "Core only — NOT wired yet"** and immediately list the exact remaining hookup steps. Never imply it is active in-game when it is not.
+7. **Always Suggest Next Steps (MANDATORY)**:
+   - At the end of every completed task or fix, always propose **2–4 concrete, prioritized Next Steps** (fixes needed, unhooked gaps, polish opportunities, or next roadmap items) so the user can immediately choose what to tackle next.
+
 ## Build & Testing Efficiency
 
 When verifying changes, scope builds and tests strictly to the module or area you modified so iteration stays fast:
@@ -15,10 +43,33 @@ When verifying changes, scope builds and tests strictly to the module or area yo
      - **Lua API / Audio / UI Bindings**: `*LuaGameplayAPI*`
      - **Input / Windowing**: `*InputMapping*:*WindowManager*`
      - **Rendering / Shaders / Materials**: `*NVRHI*:*MaterialSystem*:*RenderGraph*:*PostProcess*:*ShadowSystem*`
-     - **Physics / Gameplay / RollingCube**: `*GameplayPhysicsAutomations*:*CombatTests*:*ECS*`
+     - **Physics / Gameplay / RollingSphere**: `*GameplayPhysicsAutomations*:*CombatTests*:*ECS*`
      - **Scene / Assets / Serialization / Packaging**: `*SceneTests*:*AssetManager*:*Prefab*:*Phase4Package*`
    - Only broaden the filter (or run the full suite) when modifying core foundation/engine headers shared across many subsystems, or when explicitly requested.
    - Combine `--gtest_filter` patterns with `:` when a change touches two specific areas (e.g. `--gtest_filter="*LuaGameplayAPI*:*EngivixUITests*"`).
 
 3. **Packaging Safety**:
-   - Before running `EngivixProjectTool.exe package`, verify that the target runtime executable (e.g., `RollingCubeGame.exe`) is not currently running so file copy/locking checks do not fail late.
+   - Before running `EngivixProjectTool.exe package`, verify that the target runtime executable (e.g., `RollingSphereGame.exe`) is not currently running so file copy/locking checks do not fail late.
+We have Pix CLI for Debug
+
+## Vertical Slice Stress-Test Methodology
+
+Engivix is validated and improved using **Vertical Slice Stress-Test** games — small, focused playable slices built specifically to exercise real engine/editor workflows and expose bugs, performance bottlenecks, and DX/UX gaps before scaling to larger titles:
+
+- **`RollingSphereGame`** (completed baseline): Physics, portals, HUD/UI, audio, bloom/TAA, asset paths, and standalone packaging.
+- **`Car Game` — Arcade Night Street Racer** (active current slice): Vehicle physics, night lighting, Temporal Froxel fog, SSR, and instancing.
+- **Planned slices** (tracked in `VERTICAL_SLICES.md`):
+  - **Mini Third-Person Action Arena**: Skeletal animation, IK, NavMesh, Behavior Trees, Gameplay Ability System (GAS), and VFX.
+  - **Mini 5v5 Street Football / Stadium**: Crowd rendering, parallel animation, stadium floodlights, and team AI.
+
+When issues or limitations surface while building a vertical slice, prioritize fixing the root cause in the engine/editor rather than working around it in the game project.
+
+## Built-in AI & Project Tooling (`EngivixProjectTool` & `EngivixMCP`)
+
+Engivix ships with closed-loop CLI/MCP tooling for game projects and built-in AI skills:
+
+- **`EngivixProjectTool`** (`src/Programs/EngivixProjectTool/`): Headless CLI for project scaffolding (`create_project`), validation (`validate_project` — `.exproj`, `.lua`, `.exbp`, `.exlvl`), 60Hz headless playtesting (`run_playtest` with scripted inputs), schema/asset inspection, and standalone packaging (`package_game`).
+  - Ninja binaries live under `build-ninja/bin/EngivixProjectTool.exe` (Release) and `build-ninja-debug/bin/EngivixProjectTool.exe` (Debug).
+- **`EngivixMCP`** (`Tools/EngivixMCP/server.py`): Zero-dependency Python stdio MCP server wrapping `EngivixProjectTool` for Antigravity, Claude Code, Cursor, and other MCP hosts.
+- **Built-in AI Skills** (`Resources/AISkills/`): `engivix-level-ecs`, `engivix-lua-gameplay`, `engivix-material-shaders`, `engivix-blueprint-graph`, `engivix-cpp-gameplay`, `engivix-project-workflow`, `engivix-ui-hud`.
+

@@ -229,46 +229,39 @@ namespace Engivix {
         if (!outBuffer || bufferSize == 0) return;
         std::memset(outBuffer, 0, bufferSize);
 
-        for (const auto& u : ParameterLayout.Uniforms) {
-            if (u.Offset + u.Size > bufferSize) continue;
+        auto writeTyped = [&](uint32_t offset, const auto& val) {
+            using T = std::remove_cvref_t<decltype(val)>;
+            const size_t off = static_cast<size_t>(offset);
+            if (off > bufferSize || sizeof(T) > bufferSize - off) return;
+            std::memcpy(outBuffer + off, &val, sizeof(T));
+        };
 
-            std::string paramName = u.Name;
-            if (paramName.rfind("u_", 0) == 0) {
-                paramName = paramName.substr(2);
+        for (const auto& u : ParameterLayout.Uniforms) {
+            const size_t off = static_cast<size_t>(u.Offset);
+            if (off > bufferSize || static_cast<size_t>(u.Size) > bufferSize - off) continue;
+
+            const std::string paramName = u.Name.starts_with("u_") ? u.Name.substr(2) : u.Name;
+            auto it = Data.Parameters.find(paramName);
+            if (it == Data.Parameters.end() && paramName != u.Name) {
+                it = Data.Parameters.find(u.Name);
             }
 
             if (u.Type == "float") {
                 float val = u.DefaultValue.x;
-                if (Data.HasParameter(paramName)) {
-                    val = Data.GetScalar(paramName, val);
-                } else if (Data.HasParameter(u.Name)) {
-                    val = Data.GetScalar(u.Name, val);
-                }
-                std::memcpy(outBuffer + u.Offset, &val, sizeof(float));
+                if (it != Data.Parameters.end()) val = it->second.Scalar;
+                writeTyped(u.Offset, val);
             } else if (u.Type == "float4") {
                 glm::vec4 val = u.DefaultValue;
-                if (Data.HasParameter(paramName)) {
-                    val = Data.GetVector4(paramName, val);
-                } else if (Data.HasParameter(u.Name)) {
-                    val = Data.GetVector4(u.Name, val);
-                }
-                std::memcpy(outBuffer + u.Offset, &val, sizeof(glm::vec4));
+                if (it != Data.Parameters.end()) val = it->second.Vector;
+                writeTyped(u.Offset, val);
             } else if (u.Type == "float2") {
                 glm::vec2 val(u.DefaultValue.x, u.DefaultValue.y);
-                if (Data.HasParameter(paramName)) {
-                    val = Data.GetVector2(paramName, val);
-                } else if (Data.HasParameter(u.Name)) {
-                    val = Data.GetVector2(u.Name, val);
-                }
-                std::memcpy(outBuffer + u.Offset, &val, sizeof(glm::vec2));
+                if (it != Data.Parameters.end()) val = glm::vec2(it->second.Vector.x, it->second.Vector.y);
+                writeTyped(u.Offset, val);
             } else if (u.Type == "float3") {
                 glm::vec3 val(u.DefaultValue.x, u.DefaultValue.y, u.DefaultValue.z);
-                if (Data.HasParameter(paramName)) {
-                    val = Data.GetVector3(paramName, val);
-                } else if (Data.HasParameter(u.Name)) {
-                    val = Data.GetVector3(u.Name, val);
-                }
-                std::memcpy(outBuffer + u.Offset, &val, sizeof(glm::vec3));
+                if (it != Data.Parameters.end()) val = glm::vec3(it->second.Vector.x, it->second.Vector.y, it->second.Vector.z);
+                writeTyped(u.Offset, val);
             }
         }
     }

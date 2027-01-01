@@ -49,6 +49,7 @@ namespace Engivix {
 
     struct TagComponent {
         std::string Tag;
+        std::string FolderPath; // Optional Outliner folder path (e.g. "Arena/Walls") — UE5 standard
         bool IsVisible = true;
         bool IsLocked = false;
         TagComponent() = default;
@@ -56,6 +57,7 @@ namespace Engivix {
         TagComponent(const std::string& tag) : Tag(tag) {}
         ENG_COMPONENT(TagComponent, 1,
             Reflect::MakeField("Tag", &TagComponent::Tag),
+            Reflect::MakeField("FolderPath", &TagComponent::FolderPath),
             Reflect::MakeField("IsVisible", &TagComponent::IsVisible),
             Reflect::MakeField("IsLocked", &TagComponent::IsLocked)
         )
@@ -121,6 +123,23 @@ namespace Engivix {
         return glm::angleAxis(rot.y, glm::vec3(0.0f, 1.0f, 0.0f))
              * glm::angleAxis(rot.x, glm::vec3(1.0f, 0.0f, 0.0f))
              * glm::angleAxis(rot.z, glm::vec3(0.0f, 0.0f, 1.0f));
+    }
+
+    // Exact inverse of EulerToQuat (intrinsic Y-X-Z order: Ry * Rx * Rz).
+    inline glm::vec3 QuatToEulerYXZ(const glm::quat& q) {
+        const glm::mat3 m = glm::mat3_cast(glm::normalize(q));
+        const float sinX = glm::clamp(-m[2][1], -1.0f, 1.0f);
+        const float x = std::asin(sinX);
+        float y = 0.0f;
+        float z = 0.0f;
+        if (std::abs(m[2][1]) < 0.9999f) {
+            y = std::atan2(m[2][0], m[2][2]);
+            z = std::atan2(m[0][1], m[1][1]);
+        } else {
+            y = std::atan2(-m[0][2], m[0][0]);
+            z = 0.0f;
+        }
+        return glm::vec3(x, y, z);
     }
 
     inline void DecomposeTransform(const glm::mat4& transform, glm::vec3& outTranslation, glm::quat& outRotation, glm::vec3& outScale) {
@@ -254,7 +273,7 @@ namespace Engivix {
 
         void SetRotation(const glm::quat& quat) {
             Orientation = glm::normalize(quat);
-            Rotation = glm::eulerAngles(Orientation);
+            Rotation = QuatToEulerYXZ(Orientation);
             LastOrientationEuler = Rotation;
             LastCheckedRotation = Rotation;
             m_HasOrientation = true;
@@ -433,10 +452,38 @@ namespace Engivix {
     struct ENGIVIX_API SkeletalMeshComponent {
         AssetHandle MeshData = 0;
         AssetHandle Material = 0;
+        std::vector<AssetHandle> Materials;
         std::string MeshPath;
         std::string MaterialPath;
+        std::vector<std::string> MaterialPaths;
         bool CastShadows = true;
         bool ReceiveShadows = true;
+
+        AssetHandle GetMaterial(size_t submeshIndex = 0) const {
+            if (submeshIndex < Materials.size() && Materials[submeshIndex] != 0) {
+                return Materials[submeshIndex];
+            }
+            return Material;
+        }
+
+        void SetMaterial(size_t submeshIndex, AssetHandle handle, const std::string& path = "") {
+            if (Materials.size() <= submeshIndex) {
+                Materials.resize(submeshIndex + 1, 0);
+            }
+            Materials[submeshIndex] = handle;
+            if (!path.empty()) {
+                if (MaterialPaths.size() <= submeshIndex) {
+                    MaterialPaths.resize(submeshIndex + 1);
+                }
+                MaterialPaths[submeshIndex] = path;
+            }
+            if (submeshIndex == 0) {
+                Material = handle;
+                if (!path.empty()) {
+                    MaterialPath = path;
+                }
+            }
+        }
 
         mutable Ref<Mesh> MeshCached;
         mutable Ref<MaterialAsset> MaterialCached;
@@ -447,6 +494,11 @@ namespace Engivix {
         mutable uint32_t CachedMaterialRevision = 0;
         mutable bool MeshCachedLoaded = false;
         mutable bool MaterialCachedLoaded = false;
+        // Runtime hit-flash state (not serialized) — applied across all submeshes during rendering
+        float HitFlashTimer = 0.0f;
+        float HitFlashDuration = 0.0f;
+        float HitFlashPeakAmount = 0.0f;
+        glm::vec3 HitFlashColor = { 1.0f, 1.0f, 1.0f };
 
         SkeletalMeshComponent();
         ~SkeletalMeshComponent();
@@ -459,6 +511,7 @@ namespace Engivix {
             Reflect::MakeField("Material", &SkeletalMeshComponent::Material),
             Reflect::MakeField("MeshPath", &SkeletalMeshComponent::MeshPath),
             Reflect::MakeField("MaterialPath", &SkeletalMeshComponent::MaterialPath),
+            Reflect::MakeField("MaterialPaths", &SkeletalMeshComponent::MaterialPaths),
             Reflect::MakeField("CastShadows", &SkeletalMeshComponent::CastShadows),
             Reflect::MakeField("ReceiveShadows", &SkeletalMeshComponent::ReceiveShadows)
         )
@@ -536,6 +589,32 @@ namespace Engivix {
         void GetAllBoneNames(std::vector<std::string>& outNames) const;
     };
 
+    // Attaches any entity (weapons, shields, helmets, torches, VFX) directly to a bone/socket
+    // on a SkeletalMesh/Animator entity — zero Lua required!
+    ENG_CLASS()
+    struct SocketAttachmentComponent {
+        bool Enabled = true;
+        uint64_t TargetEntityUUID = 0;                // Target skeletal character UUID (0 = Parent entity fallback)
+        std::string BoneName = "mixamorig:RightHand"; // Bone / socket name on target skeleton
+        glm::vec3 LocationOffset = { 0.0f, 0.0f, 0.0f };
+        glm::vec3 RotationOffset = { 0.0f, 0.0f, 0.0f }; // Euler degrees (artist-friendly)
+        glm::vec3 ScaleOffset = { 1.0f, 1.0f, 1.0f };
+        bool InheritScale = false;                    // false keeps weapon true meter scale
+
+        SocketAttachmentComponent() = default;
+        SocketAttachmentComponent(const SocketAttachmentComponent&) = default;
+
+        ENG_COMPONENT(SocketAttachmentComponent, 1,
+            Reflect::MakeField("Enabled", &SocketAttachmentComponent::Enabled),
+            Reflect::MakeField("TargetEntityUUID", &SocketAttachmentComponent::TargetEntityUUID),
+            Reflect::MakeField("BoneName", &SocketAttachmentComponent::BoneName),
+            Reflect::MakeField("LocationOffset", &SocketAttachmentComponent::LocationOffset),
+            Reflect::MakeField("RotationOffset", &SocketAttachmentComponent::RotationOffset),
+            Reflect::MakeField("ScaleOffset", &SocketAttachmentComponent::ScaleOffset),
+            Reflect::MakeField("InheritScale", &SocketAttachmentComponent::InheritScale).Advanced()
+        )
+    };
+
     struct ENGIVIX_API FootIKComponent {
         bool Enabled = true;
         float Weight = 1.0f;
@@ -558,6 +637,11 @@ namespace Engivix {
         float MaxFootDropOffset = -0.55f;     // Max downwards foot adjustment
         bool AlignFootToGround = true;        // Rotate foot to match ground surface normal
         float MaxSurfaceAngleDegrees = 50.0f; // Maximum walkable ground slope angle
+        float MaxFootPitchDegrees = 25.0f;    // Clamp foot alignment angle so toes never over-bend on stairs/slopes
+        bool EnableSpeedWeightFade = true;    // Fade FootIK weight while running/sprinting (UE5/Unity standard)
+        float SpeedFadeStart = 2.5f;          // Horizontal speed (m/s) where fade starts
+        float SpeedFadeEnd = 7.5f;            // Horizontal speed (m/s) where weight reaches MinRunWeight
+        float MinRunWeight = 0.25f;           // Minimum FootIK weight at sprint speed
 
         // Smoothing & Interpolation
         float FootInterpSpeed = 18.0f;        // Smoothing rate for foot height and orientation
@@ -596,7 +680,12 @@ namespace Engivix {
             Reflect::MakeField("MaxSurfaceAngleDegrees", &FootIKComponent::MaxSurfaceAngleDegrees),
             Reflect::MakeField("FootInterpSpeed", &FootIKComponent::FootInterpSpeed),
             Reflect::MakeField("PelvisInterpSpeed", &FootIKComponent::PelvisInterpSpeed),
-            Reflect::MakeField("DisableInAir", &FootIKComponent::DisableInAir)
+            Reflect::MakeField("DisableInAir", &FootIKComponent::DisableInAir),
+            Reflect::MakeField("MaxFootPitchDegrees", &FootIKComponent::MaxFootPitchDegrees).Advanced(),
+            Reflect::MakeField("EnableSpeedWeightFade", &FootIKComponent::EnableSpeedWeightFade).Advanced(),
+            Reflect::MakeField("SpeedFadeStart", &FootIKComponent::SpeedFadeStart).Advanced(),
+            Reflect::MakeField("SpeedFadeEnd", &FootIKComponent::SpeedFadeEnd).Advanced(),
+            Reflect::MakeField("MinRunWeight", &FootIKComponent::MinRunWeight).Advanced()
         )
     };
 
@@ -739,6 +828,7 @@ namespace Engivix {
         float Mass = 1.0f, LinearDamping = 0.05f, AngularDamping = 0.05f;
         bool FixedRotation = false, GravityEnabled = true;
         bool UseCCD = false;
+        glm::vec3 CenterOfMassOffset = { 0.0f, 0.0f, 0.0f };
         uint32_t RuntimeBodyID = 0xffffffff;
         RigidbodyComponent() = default;
         RigidbodyComponent(const RigidbodyComponent&) = default;
@@ -749,7 +839,8 @@ namespace Engivix {
             Reflect::MakeField("AngularDamping", &RigidbodyComponent::AngularDamping),
             Reflect::MakeField("FixedRotation", &RigidbodyComponent::FixedRotation),
             Reflect::MakeField("GravityEnabled", &RigidbodyComponent::GravityEnabled),
-            Reflect::MakeField("UseCCD", &RigidbodyComponent::UseCCD)
+            Reflect::MakeField("UseCCD", &RigidbodyComponent::UseCCD),
+            Reflect::MakeField("CenterOfMassOffset", &RigidbodyComponent::CenterOfMassOffset).Advanced()
         )
     };
 
@@ -1122,15 +1213,18 @@ namespace Engivix {
         uint64_t PrefabVersion = 1;
         std::vector<entt::entity> InstanceChildren;
         std::unordered_set<std::string> OverriddenComponents;
+        // JSON object mapping ComponentName -> { FieldName: OverriddenValue } (Git & AI friendly).
+        std::string PropertyOverridesJson;
 
         PrefabComponent() = default;
         PrefabComponent(const PrefabComponent&) = default;
-        ENG_COMPONENT(PrefabComponent, 1,
+        ENG_COMPONENT(PrefabComponent, 2,
             Reflect::MakeField("PrefabAsset", &PrefabComponent::PrefabAsset),
             Reflect::MakeField("PrefabPath", &PrefabComponent::PrefabPath),
             Reflect::MakeField("PrefabName", &PrefabComponent::PrefabName),
             Reflect::MakeField("IsSynchronized", &PrefabComponent::IsSynchronized),
-            Reflect::MakeField("PrefabVersion", &PrefabComponent::PrefabVersion)
+            Reflect::MakeField("PrefabVersion", &PrefabComponent::PrefabVersion),
+            Reflect::MakeField("PropertyOverridesJson", &PrefabComponent::PropertyOverridesJson)
         )
     };
 
@@ -1292,6 +1386,99 @@ namespace Engivix {
         )
     };
 
+    // Physically-based Planar Reflection & Animated Water Surface (UE5 / Unity HDRP standard).
+    // Place on any horizontal plane (lakes, canals, wet plazas, mirrors) for crisp off-screen
+    // reflections with animated ripples, Schlick Fresnel, depth-tinted absorption & GGX sun spec.
+    ENG_CLASS()
+    struct PlanarReflectionComponent {
+        bool Enabled = true;
+        bool IsWater = true;                      // true = animated rippling water, false = clean mirror
+        float Reflectivity = 0.92f;               // 0..1 overall reflection multiplier
+        float Roughness = 0.06f;                  // Surface roughness (0 = crisp mirror, >0.2 = rough)
+        glm::vec3 WaterTint = glm::vec3(0.05f, 0.22f, 0.28f); // Deep water absorption color
+        float WaveStrength = 0.35f;               // Procedural ripple normal strength
+        float WaveSpeed = 1.0f;                   // Animation speed multiplier
+        float WaveScale = 1.0f;                   // Spatial frequency of ripples
+        glm::vec2 PlaneSize = glm::vec2(40.0f, 40.0f); // Local XZ dimensions
+        float NormalDistortion = 0.035f;          // UV distortion of planar reflection from ripples
+        float FresnelPower = 5.0f;                // Schlick Fresnel exponent
+        float Opacity = 0.92f;                    // Base water opacity
+        float ResolutionScale = 0.5f;             // Reflection RT scale relative to viewport (0.25..1.0)
+        bool UseRealPlanarCapture = true;         // true = mirrored scene pass, false = IBL sky fallback only
+        float FoamWidth = 0.65f;                  // World-space depth range for animated shoreline foam
+        float FoamIntensity = 0.90f;              // Shoreline foam brightness/opacity multiplier (0..1)
+        glm::vec3 FoamColor = glm::vec3(0.92f, 0.97f, 1.0f); // Shoreline foam tint
+        bool EnableUnderwaterTint = true;         // Fullscreen underwater tint & Beer-Lambert fog when submerged
+        glm::vec3 UnderwaterColor = glm::vec3(0.04f, 0.24f, 0.34f); // Underwater absorption/fog color
+        float UnderwaterFogDensity = 0.045f;      // Underwater exponential fog density
+
+        PlanarReflectionComponent() = default;
+        PlanarReflectionComponent(const PlanarReflectionComponent&) = default;
+
+        ENG_COMPONENT(PlanarReflectionComponent, 1,
+            Reflect::MakeField("Enabled", &PlanarReflectionComponent::Enabled),
+            Reflect::MakeField("IsWater", &PlanarReflectionComponent::IsWater),
+            Reflect::MakeField("Reflectivity", &PlanarReflectionComponent::Reflectivity),
+            Reflect::MakeField("Roughness", &PlanarReflectionComponent::Roughness),
+            Reflect::MakeField("WaterTint", &PlanarReflectionComponent::WaterTint),
+            Reflect::MakeField("WaveStrength", &PlanarReflectionComponent::WaveStrength),
+            Reflect::MakeField("WaveSpeed", &PlanarReflectionComponent::WaveSpeed),
+            Reflect::MakeField("WaveScale", &PlanarReflectionComponent::WaveScale).Advanced(),
+            Reflect::MakeField("PlaneSize", &PlanarReflectionComponent::PlaneSize),
+            Reflect::MakeField("NormalDistortion", &PlanarReflectionComponent::NormalDistortion).Advanced(),
+            Reflect::MakeField("FresnelPower", &PlanarReflectionComponent::FresnelPower).Advanced(),
+            Reflect::MakeField("Opacity", &PlanarReflectionComponent::Opacity),
+            Reflect::MakeField("ResolutionScale", &PlanarReflectionComponent::ResolutionScale).Advanced(),
+            Reflect::MakeField("UseRealPlanarCapture", &PlanarReflectionComponent::UseRealPlanarCapture).Advanced(),
+            Reflect::MakeField("FoamWidth", &PlanarReflectionComponent::FoamWidth).Advanced(),
+            Reflect::MakeField("FoamIntensity", &PlanarReflectionComponent::FoamIntensity).Advanced(),
+            Reflect::MakeField("FoamColor", &PlanarReflectionComponent::FoamColor).Advanced(),
+            Reflect::MakeField("EnableUnderwaterTint", &PlanarReflectionComponent::EnableUnderwaterTint).Advanced(),
+            Reflect::MakeField("UnderwaterColor", &PlanarReflectionComponent::UnderwaterColor).Advanced(),
+            Reflect::MakeField("UnderwaterFogDensity", &PlanarReflectionComponent::UnderwaterFogDensity).Advanced()
+        )
+    };
+
+    // Vertex Animation Texture (VAT) Instanced Crowd (Frostbite FC26 / UE5 MassEntity standard).
+    // Renders thousands of cheering stadium spectators in a SINGLE instanced GPU draw call
+    // with zero per-agent CPU skinning or AnimatorComponent overhead.
+    ENG_CLASS()
+    struct VATCrowdComponent {
+        bool Enabled = true;
+        int InstanceCount = 2000;          // 1..20000 spectators in 1 draw call
+        float InnerRadius = 24.0f;         // Distance from actor origin to first seating row
+        int Rows = 12;                     // Number of tiered seating rows
+        AssetHandle FanMesh = 0;           // Optional rigged/static .exmesh (0 = procedural silhouette)
+        std::string VATAssetPath;          // Optional baked .exvat animation texture
+        std::string SourceAnimPath;        // Optional .exanim source used by Editor "Bake .exvat" button
+        int BakeFrameCount = 30;           // Frames baked into .exvat (Advanced)
+        float RowSpacing = 1.25f;          // Horizontal spacing between rows (meters)
+        float RowHeightStep = 0.65f;       // Vertical step per tier (meters)
+        float ClipDuration = 1.2f;         // Cheering loop duration (seconds)
+        float CheerAmplitude = 0.35f;      // Procedural bounce/arm-wave height (meters)
+        int Seed = 1337;                   // Deterministic seating & jersey tint seed
+        bool UseSceneCrowdAgents = false;  // true = drive instances from CrowdAgentComponent entities
+
+        VATCrowdComponent() = default;
+        VATCrowdComponent(const VATCrowdComponent&) = default;
+        ENG_COMPONENT(VATCrowdComponent, 2,
+            Reflect::MakeField("Enabled", &VATCrowdComponent::Enabled),
+            Reflect::MakeField("InstanceCount", &VATCrowdComponent::InstanceCount),
+            Reflect::MakeField("InnerRadius", &VATCrowdComponent::InnerRadius),
+            Reflect::MakeField("Rows", &VATCrowdComponent::Rows),
+            Reflect::MakeField("FanMesh", &VATCrowdComponent::FanMesh),
+            Reflect::MakeField("VATAssetPath", &VATCrowdComponent::VATAssetPath),
+            Reflect::MakeField("SourceAnimPath", &VATCrowdComponent::SourceAnimPath).Advanced(),
+            Reflect::MakeField("BakeFrameCount", &VATCrowdComponent::BakeFrameCount).Advanced(),
+            Reflect::MakeField("RowSpacing", &VATCrowdComponent::RowSpacing).Advanced(),
+            Reflect::MakeField("RowHeightStep", &VATCrowdComponent::RowHeightStep).Advanced(),
+            Reflect::MakeField("ClipDuration", &VATCrowdComponent::ClipDuration).Advanced(),
+            Reflect::MakeField("CheerAmplitude", &VATCrowdComponent::CheerAmplitude).Advanced(),
+            Reflect::MakeField("Seed", &VATCrowdComponent::Seed).Advanced(),
+            Reflect::MakeField("UseSceneCrowdAgents", &VATCrowdComponent::UseSceneCrowdAgents).Advanced()
+        )
+    };
+
     ENG_CLASS()
     struct PlayerControllerComponent {
         ENG_PROPERTY(Min=0.0f, Max=100.0f)
@@ -1350,6 +1537,223 @@ namespace Engivix {
             Reflect::MakeField("MinPitch", &CameraSpringArmComponent::MinPitch),
             Reflect::MakeField("MaxPitch", &CameraSpringArmComponent::MaxPitch),
             Reflect::MakeField("MouseSensitivity", &CameraSpringArmComponent::MouseSensitivity)
+        )
+    };
+
+    enum class VehiclePreset : int {
+        Custom = 0,
+        ArcadeRacer = 1,
+        DriftCar = 2,
+        SportsCoupe = 3,
+        OffRoadSUV = 4,
+        Hypercar = 5
+    };
+
+    enum class VehicleDriveType : int {
+        RWD = 0,
+        FWD = 1,
+        AWD = 2
+    };
+
+    enum class VehiclePhysicsMode : int {
+        Arcade = 0,
+        Simulation = 1
+    };
+
+    struct VehicleComponent {
+        // ── Basic (Starter / 1-Click Presets) ────────────────────────────────
+        int PhysicsMode = static_cast<int>(VehiclePhysicsMode::Simulation);
+        int Preset = static_cast<int>(VehiclePreset::ArcadeRacer);
+        int DriveType = static_cast<int>(VehicleDriveType::AWD);
+        float MaxSpeed = 46.0f;           // m/s (~165 km/h)
+        float Acceleration = 15.0f;
+        float BrakeForce = 24.0f;
+        float ReverseSpeed = 12.0f;
+        float LateralGrip = 9.5f;
+        float DriftLateralGrip = 2.1f;
+        bool UseExternalInput = false;    // True for AI opponents / Lua / Blueprint control
+
+        // ── Advanced (Show Expert Settings — Studio / Forza-grade tuning) ────
+        float WheelRadius = 0.35f;
+        float SuspensionRestLength = 0.55f;
+        float SuspensionStiffness = 38.0f;
+        float SuspensionDamper = 5.5f;
+        float MaxSteerAngle = 32.0f;
+        float SteerSpeed = 9.0f;
+        float HighSpeedSteerScale = 0.42f;
+        float AerodynamicDrag = 0.08f;
+        float AirGravity = 22.0f;
+        float Downforce = 0.0f;
+        float MaxRampLaunchSpeed = 6.2f;
+        float RollingResistance = 3.2f;
+        int NumGears = 5;
+        float IdleRPM = 850.0f;
+        float RedlineRPM = 6500.0f;
+        float FinalDriveRatio = 3.73f;
+        float DifferentialBias = 0.5f;
+        float DriftYawBoost = 1.48f;
+        float MaxBodyRollDeg = 3.0f;
+        float SquatDiveScale = 0.0028f;
+        float AntiRollStiffness = 18.0f;  // Anti-roll bar force multiplier (Simulation mode)
+        float WheelInertia = 1.6f;        // Per-wheel rotational inertia (kg*m^2)
+        float CenterOfMassHeight = -0.35f;// Local Y Center of Mass offset (low = planted sports car, high = SUV)
+        bool UseSphereCastWheels = true;  // True 3D SphereCast wheels (curb/side contact) vs 0-thickness Raycast
+        bool AllowFlipRecovery = true;    // Press R to flip car back upright when rolled over
+        float AutoFlipDelay = 0.0f;       // 0 = manual R only; >0 = auto-flip after N seconds upside down
+
+        // Forza / GT Drivetrain, Combined-Slip Pacejka & 3D Audio
+        bool EnableCombinedSlipEllipse = true; // Clamp longitudinal + lateral tire force to friction ellipse
+        float TorqueCurvePeakRPMRatio = 0.62f; // Normalized RPM (0..1) where engine torque peaks
+        float ShiftDuration = 0.16f;           // Gearbox shift power-cut duration (seconds)
+        float ClutchKickBoost = 1.22f;         // Brief torque surge when clutch re-engages after upshift
+        bool EnableDopplerAudio = true;        // 3D relative-velocity Doppler pitch shift vs active listener
+        float DopplerStrength = 0.85f;         // Doppler effect scale (0 = off, 1 = physically accurate)
+
+        // Drift VFX & Continuous Ribbon Skidmarks (0 entity spam)
+        bool EnableSkidmarks = true;
+        std::string SkidmarkTexturePath = "content/textures/t_skidmark.png";
+        int MaxSkidmarkDecals = 48;
+        bool EnableDriftSmoke = true;
+        float SkidmarkSlipThreshold = 0.35f;
+        std::string ConfigAssetPath;      // Optional reusable .exveh data asset
+
+        // ── Explicit Wheel Entity Slots (empty = auto-detect by name/quadrant) ─
+        std::string WheelFL;
+        std::string WheelFR;
+        std::string WheelRL;
+        std::string WheelRR;
+        std::string WheelDiscFL;
+        std::string WheelDiscFR;
+        std::string WheelDiscRL;
+        std::string WheelDiscRR;
+
+        // ── Runtime Read-Only Telemetry (updated by VehicleRigScript) ────────
+        float CurrentSpeed = 0.0f;
+        float EngineRPM = 850.0f;
+        int CurrentGear = 1;
+        int GroundedWheels = 0;
+        float Wheelbase = 2.60f;
+        float TrackWidth = 1.96f;
+        bool IsDrifting = false;
+        int LastAppliedPreset = -1;
+
+        void ApplyPreset(VehiclePreset preset) {
+            Preset = static_cast<int>(preset);
+            LastAppliedPreset = Preset;
+            switch (preset) {
+                case VehiclePreset::ArcadeRacer:
+                    DriveType = static_cast<int>(VehicleDriveType::AWD);
+                    MaxSpeed = 46.0f; Acceleration = 15.0f; BrakeForce = 24.0f; ReverseSpeed = 12.0f;
+                    LateralGrip = 9.5f; DriftLateralGrip = 2.1f; SuspensionRestLength = 0.55f;
+                    SuspensionStiffness = 38.0f; SuspensionDamper = 5.5f; MaxSteerAngle = 32.0f;
+                    HighSpeedSteerScale = 0.42f; AerodynamicDrag = 0.08f; AirGravity = 22.0f;
+                    Downforce = 0.0f; NumGears = 5; RedlineRPM = 6500.0f; DriftYawBoost = 1.48f;
+                    MaxBodyRollDeg = 3.0f;
+                    break;
+                case VehiclePreset::DriftCar:
+                    DriveType = static_cast<int>(VehicleDriveType::RWD);
+                    MaxSpeed = 44.0f; Acceleration = 17.0f; BrakeForce = 22.0f; ReverseSpeed = 11.0f;
+                    LateralGrip = 6.2f; DriftLateralGrip = 1.35f; SuspensionRestLength = 0.48f;
+                    SuspensionStiffness = 46.0f; SuspensionDamper = 6.5f; MaxSteerAngle = 42.0f;
+                    HighSpeedSteerScale = 0.55f; AerodynamicDrag = 0.08f; AirGravity = 22.0f;
+                    Downforce = 0.0f; NumGears = 6; RedlineRPM = 7500.0f; DriftYawBoost = 1.75f;
+                    MaxBodyRollDeg = 4.2f;
+                    break;
+                case VehiclePreset::SportsCoupe:
+                    DriveType = static_cast<int>(VehicleDriveType::RWD);
+                    MaxSpeed = 58.0f; Acceleration = 18.0f; BrakeForce = 30.0f; ReverseSpeed = 13.0f;
+                    LateralGrip = 11.5f; DriftLateralGrip = 2.5f; SuspensionRestLength = 0.45f;
+                    SuspensionStiffness = 48.0f; SuspensionDamper = 7.0f; MaxSteerAngle = 30.0f;
+                    HighSpeedSteerScale = 0.38f; AerodynamicDrag = 0.07f; AirGravity = 24.0f;
+                    Downforce = 1.2f; NumGears = 6; RedlineRPM = 8000.0f; DriftYawBoost = 1.35f;
+                    MaxBodyRollDeg = 2.2f;
+                    break;
+                case VehiclePreset::OffRoadSUV:
+                    DriveType = static_cast<int>(VehicleDriveType::AWD);
+                    MaxSpeed = 36.0f; Acceleration = 12.0f; BrakeForce = 20.0f; ReverseSpeed = 10.0f;
+                    LateralGrip = 7.8f; DriftLateralGrip = 2.6f; SuspensionRestLength = 0.80f;
+                    SuspensionStiffness = 28.0f; SuspensionDamper = 4.2f; MaxSteerAngle = 34.0f;
+                    HighSpeedSteerScale = 0.50f; AerodynamicDrag = 0.12f; AirGravity = 20.0f;
+                    Downforce = 0.0f; NumGears = 5; RedlineRPM = 5800.0f; DriftYawBoost = 1.25f;
+                    MaxBodyRollDeg = 5.5f;
+                    break;
+                case VehiclePreset::Hypercar:
+                    DriveType = static_cast<int>(VehicleDriveType::AWD);
+                    MaxSpeed = 76.0f; Acceleration = 24.0f; BrakeForce = 40.0f; ReverseSpeed = 14.0f;
+                    LateralGrip = 14.5f; DriftLateralGrip = 3.2f; SuspensionRestLength = 0.38f;
+                    SuspensionStiffness = 62.0f; SuspensionDamper = 9.0f; MaxSteerAngle = 26.0f;
+                    HighSpeedSteerScale = 0.32f; AerodynamicDrag = 0.055f; AirGravity = 26.0f;
+                    Downforce = 3.5f; NumGears = 7; RedlineRPM = 9000.0f; DriftYawBoost = 1.20f;
+                    MaxBodyRollDeg = 1.4f;
+                    break;
+                case VehiclePreset::Custom:
+                default:
+                    break;
+            }
+        }
+
+        ENGIVIX_API bool SaveToAsset(const std::string& path) const;
+        ENGIVIX_API bool LoadFromAsset(const std::string& path);
+
+        VehicleComponent() = default;
+        VehicleComponent(const VehicleComponent&) = default;
+        ENG_COMPONENT(VehicleComponent, 1,
+            Reflect::MakeField("PhysicsMode", &VehicleComponent::PhysicsMode),
+            Reflect::MakeField("Preset", &VehicleComponent::Preset),
+            Reflect::MakeField("DriveType", &VehicleComponent::DriveType),
+            Reflect::MakeField("MaxSpeed", &VehicleComponent::MaxSpeed),
+            Reflect::MakeField("Acceleration", &VehicleComponent::Acceleration),
+            Reflect::MakeField("BrakeForce", &VehicleComponent::BrakeForce),
+            Reflect::MakeField("ReverseSpeed", &VehicleComponent::ReverseSpeed),
+            Reflect::MakeField("LateralGrip", &VehicleComponent::LateralGrip),
+            Reflect::MakeField("DriftLateralGrip", &VehicleComponent::DriftLateralGrip),
+            Reflect::MakeField("UseExternalInput", &VehicleComponent::UseExternalInput),
+            Reflect::MakeField("WheelRadius", &VehicleComponent::WheelRadius).Advanced(),
+            Reflect::MakeField("SuspensionRestLength", &VehicleComponent::SuspensionRestLength).Advanced(),
+            Reflect::MakeField("SuspensionStiffness", &VehicleComponent::SuspensionStiffness).Advanced(),
+            Reflect::MakeField("SuspensionDamper", &VehicleComponent::SuspensionDamper).Advanced(),
+            Reflect::MakeField("MaxSteerAngle", &VehicleComponent::MaxSteerAngle).Advanced(),
+            Reflect::MakeField("SteerSpeed", &VehicleComponent::SteerSpeed).Advanced(),
+            Reflect::MakeField("HighSpeedSteerScale", &VehicleComponent::HighSpeedSteerScale).Advanced(),
+            Reflect::MakeField("AerodynamicDrag", &VehicleComponent::AerodynamicDrag).Advanced(),
+            Reflect::MakeField("AirGravity", &VehicleComponent::AirGravity).Advanced(),
+            Reflect::MakeField("Downforce", &VehicleComponent::Downforce).Advanced(),
+            Reflect::MakeField("MaxRampLaunchSpeed", &VehicleComponent::MaxRampLaunchSpeed).Advanced(),
+            Reflect::MakeField("RollingResistance", &VehicleComponent::RollingResistance).Advanced(),
+            Reflect::MakeField("NumGears", &VehicleComponent::NumGears).Advanced(),
+            Reflect::MakeField("IdleRPM", &VehicleComponent::IdleRPM).Advanced(),
+            Reflect::MakeField("RedlineRPM", &VehicleComponent::RedlineRPM).Advanced(),
+            Reflect::MakeField("FinalDriveRatio", &VehicleComponent::FinalDriveRatio).Advanced(),
+            Reflect::MakeField("DifferentialBias", &VehicleComponent::DifferentialBias).Advanced(),
+            Reflect::MakeField("DriftYawBoost", &VehicleComponent::DriftYawBoost).Advanced(),
+            Reflect::MakeField("MaxBodyRollDeg", &VehicleComponent::MaxBodyRollDeg).Advanced(),
+            Reflect::MakeField("SquatDiveScale", &VehicleComponent::SquatDiveScale).Advanced(),
+            Reflect::MakeField("AntiRollStiffness", &VehicleComponent::AntiRollStiffness).Advanced(),
+            Reflect::MakeField("WheelInertia", &VehicleComponent::WheelInertia).Advanced(),
+            Reflect::MakeField("CenterOfMassHeight", &VehicleComponent::CenterOfMassHeight).Advanced(),
+            Reflect::MakeField("UseSphereCastWheels", &VehicleComponent::UseSphereCastWheels).Advanced(),
+            Reflect::MakeField("AllowFlipRecovery", &VehicleComponent::AllowFlipRecovery),
+            Reflect::MakeField("AutoFlipDelay", &VehicleComponent::AutoFlipDelay).Advanced(),
+            Reflect::MakeField("EnableCombinedSlipEllipse", &VehicleComponent::EnableCombinedSlipEllipse).Advanced(),
+            Reflect::MakeField("TorqueCurvePeakRPMRatio", &VehicleComponent::TorqueCurvePeakRPMRatio).Advanced(),
+            Reflect::MakeField("ShiftDuration", &VehicleComponent::ShiftDuration).Advanced(),
+            Reflect::MakeField("ClutchKickBoost", &VehicleComponent::ClutchKickBoost).Advanced(),
+            Reflect::MakeField("EnableDopplerAudio", &VehicleComponent::EnableDopplerAudio).Advanced(),
+            Reflect::MakeField("DopplerStrength", &VehicleComponent::DopplerStrength).Advanced(),
+            Reflect::MakeField("EnableSkidmarks", &VehicleComponent::EnableSkidmarks),
+            Reflect::MakeField("SkidmarkTexturePath", &VehicleComponent::SkidmarkTexturePath).Advanced(),
+            Reflect::MakeField("MaxSkidmarkDecals", &VehicleComponent::MaxSkidmarkDecals).Advanced(),
+            Reflect::MakeField("EnableDriftSmoke", &VehicleComponent::EnableDriftSmoke),
+            Reflect::MakeField("SkidmarkSlipThreshold", &VehicleComponent::SkidmarkSlipThreshold).Advanced(),
+            Reflect::MakeField("ConfigAssetPath", &VehicleComponent::ConfigAssetPath).Advanced(),
+            Reflect::MakeField("WheelFL", &VehicleComponent::WheelFL).Advanced(),
+            Reflect::MakeField("WheelFR", &VehicleComponent::WheelFR).Advanced(),
+            Reflect::MakeField("WheelRL", &VehicleComponent::WheelRL).Advanced(),
+            Reflect::MakeField("WheelRR", &VehicleComponent::WheelRR).Advanced(),
+            Reflect::MakeField("WheelDiscFL", &VehicleComponent::WheelDiscFL).Advanced(),
+            Reflect::MakeField("WheelDiscFR", &VehicleComponent::WheelDiscFR).Advanced(),
+            Reflect::MakeField("WheelDiscRL", &VehicleComponent::WheelDiscRL).Advanced(),
+            Reflect::MakeField("WheelDiscRR", &VehicleComponent::WheelDiscRR).Advanced()
         )
     };
 
@@ -1466,6 +1870,10 @@ namespace Engivix {
         bool Active = true;
         glm::vec4 ColorStart = { 1.0f, 0.8f, 0.3f, 1.0f };
         glm::vec4 ColorEnd = { 1.0f, 0.2f, 0.05f, 0.0f };
+        std::string TexturePath;          // Optional sprite or flipbook sheet (empty = procedural shape)
+        uint32_t FlipbookCols = 1;        // Horizontal frame count in flipbook sheet
+        uint32_t FlipbookRows = 1;        // Vertical frame count in flipbook sheet
+        bool BlendFlipbookFrames = true;  // Smoothly cross-fade between adjacent flipbook frames
 
         ParticleEmitterComponent() = default;
         ParticleEmitterComponent(const ParticleEmitterComponent&) = default;
@@ -1484,7 +1892,11 @@ namespace Engivix {
             Reflect::MakeField("EnableDepthCollision", &ParticleEmitterComponent::EnableDepthCollision),
             Reflect::MakeField("Active", &ParticleEmitterComponent::Active),
             Reflect::MakeField("ColorStart", &ParticleEmitterComponent::ColorStart),
-            Reflect::MakeField("ColorEnd", &ParticleEmitterComponent::ColorEnd)
+            Reflect::MakeField("ColorEnd", &ParticleEmitterComponent::ColorEnd),
+            Reflect::MakeField("TexturePath", &ParticleEmitterComponent::TexturePath),
+            Reflect::MakeField("FlipbookCols", &ParticleEmitterComponent::FlipbookCols),
+            Reflect::MakeField("FlipbookRows", &ParticleEmitterComponent::FlipbookRows),
+            Reflect::MakeField("BlendFlipbookFrames", &ParticleEmitterComponent::BlendFlipbookFrames)
         )
     };
 
@@ -1499,12 +1911,321 @@ namespace Engivix {
         )
     };
 
+    // =========================================================================
+    // Generic Arc-Interpolated Ribbon Trail VFX (Rigmatik / UE5 Niagara Ribbon)
+    // Reusable for sword slashes, car taillight ribbons, ball trails, & spells.
+    // =========================================================================
+    struct RibbonTrailComponent {
+        // Basic
+        bool Enabled = true;
+        bool Emitting = true;
+        int Preset = 0;                        // 0=SwordSlash, 1=Fire, 2=Frost, 3=Neon, 4=Arcane, 5=Blood
+        float Lifetime = 0.30f;                // seconds
+        glm::vec3 TipOffset = { 0.0f, 1.2f, 0.0f }; // local tip offset from entity origin (+Y along blade)
+        std::string SocketBoneName;            // Optional bone to track (e.g. "mixamorig:RightHand")
+        bool PreviewSwing = false;             // Edit Mode auto-swing preview arc
+
+        // Advanced (Show Expert Settings)
+        bool ShowExpert = false;
+        glm::vec3 BaseColor = { 0.667f, 0.753f, 0.831f };
+        glm::vec3 MidColor  = { 0.894f, 0.925f, 0.957f };
+        glm::vec3 TipColor  = { 1.000f, 1.000f, 1.000f };
+        int Layers = 2;                        // 1..3 layered passes
+        float Reach = 1.30f;                   // outer reach multiplier from root
+        float Width = 0.95f;                   // inner width from tip toward root
+        float Streak = 1.00f;
+        float RimGlow = 0.30f;
+        float NoiseScale = 0.60f;
+        float FlowSpeed = 2.60f;
+        float Erosion = 0.75f;
+        float Intensity = 1.10f;
+        float GroundClipY = -100000.0f;
+        std::string RigmatikJsonPath;          // Optional Rigmatik animforge.effect.export .json override
+
+        int LastAppliedPreset = -1;
+        std::string LastAppliedJsonPath;
+
+        RibbonTrailComponent() = default;
+        RibbonTrailComponent(const RibbonTrailComponent&) = default;
+        ENG_COMPONENT(RibbonTrailComponent, 1,
+            Reflect::MakeField("Enabled", &RibbonTrailComponent::Enabled),
+            Reflect::MakeField("Emitting", &RibbonTrailComponent::Emitting),
+            Reflect::MakeField("Preset", &RibbonTrailComponent::Preset),
+            Reflect::MakeField("Lifetime", &RibbonTrailComponent::Lifetime),
+            Reflect::MakeField("TipOffset", &RibbonTrailComponent::TipOffset),
+            Reflect::MakeField("SocketBoneName", &RibbonTrailComponent::SocketBoneName),
+            Reflect::MakeField("ShowExpert", &RibbonTrailComponent::ShowExpert),
+            Reflect::MakeField("BaseColor", &RibbonTrailComponent::BaseColor),
+            Reflect::MakeField("MidColor", &RibbonTrailComponent::MidColor),
+            Reflect::MakeField("TipColor", &RibbonTrailComponent::TipColor),
+            Reflect::MakeField("Layers", &RibbonTrailComponent::Layers),
+            Reflect::MakeField("Reach", &RibbonTrailComponent::Reach),
+            Reflect::MakeField("Width", &RibbonTrailComponent::Width),
+            Reflect::MakeField("Streak", &RibbonTrailComponent::Streak),
+            Reflect::MakeField("RimGlow", &RibbonTrailComponent::RimGlow),
+            Reflect::MakeField("NoiseScale", &RibbonTrailComponent::NoiseScale),
+            Reflect::MakeField("FlowSpeed", &RibbonTrailComponent::FlowSpeed),
+            Reflect::MakeField("Erosion", &RibbonTrailComponent::Erosion),
+            Reflect::MakeField("Intensity", &RibbonTrailComponent::Intensity),
+            Reflect::MakeField("GroundClipY", &RibbonTrailComponent::GroundClipY),
+            Reflect::MakeField("RigmatikJsonPath", &RibbonTrailComponent::RigmatikJsonPath)
+        )
+    };
+
     enum class DecalBlendMode : uint32_t {
         Translucent = 0, // Albedo, Normal, Roughness, Metallic blended with surface
         Stain       = 1, // Multiplies Albedo (dirt, blood, mud, scorched markings)
         NormalOnly  = 2, // Perturbs normal map & roughness (wetness, footprints, puddles, cracks)
         Emissive    = 3, // Additive glowing decals (sci-fi runes, glowing signs, neon embers)
         AlbedoOnly  = 4  // Color overlay without altering normals
+    };
+
+    struct ENGIVIX_API InstancedStaticMeshComponent {
+        AssetHandle MeshData = 0;
+        AssetHandle Material = 0;
+        bool CastShadows = true;
+        bool EnableFrustumCulling = true;
+        std::vector<glm::vec3> Positions;
+        std::vector<glm::vec3> Rotations; // Euler radians (Y-X-Z)
+        std::vector<glm::vec3> Scales;
+
+        void AddInstance(const glm::vec3& pos, const glm::vec3& rot = glm::vec3(0.0f), const glm::vec3& scale = glm::vec3(1.0f)) {
+            Positions.push_back(pos);
+            Rotations.push_back(rot);
+            Scales.push_back(scale);
+        }
+        void ClearInstances() {
+            Positions.clear();
+            Rotations.clear();
+            Scales.clear();
+        }
+        size_t GetInstanceCount() const { return Positions.size(); }
+
+        InstancedStaticMeshComponent() = default;
+        InstancedStaticMeshComponent(const InstancedStaticMeshComponent&) = default;
+        ENG_COMPONENT(InstancedStaticMeshComponent, 1,
+            Reflect::MakeField("CastShadows", &InstancedStaticMeshComponent::CastShadows),
+            Reflect::MakeField("EnableFrustumCulling", &InstancedStaticMeshComponent::EnableFrustumCulling)
+        )
+    };
+
+    // UE5-style PlayerStart marker: defines where the player (vehicle, character, or custom pawn)
+    // spawns on Play Mode / game launch and respawns on reset.
+    struct ENGIVIX_API PlayerStartComponent {
+        bool Enabled = true;
+        int PlayerIndex = 0;                 // 0 = Player 1 / Grid Slot 1, 1 = Slot 2, etc.
+        std::string StartTag = "Default";    // Tag for multi-spawn / checkpoint / grid lookup
+        bool SpawnOnPlay = true;             // Automatically position the player pawn here on Play start
+        bool AutoSnapToGround = true;        // Downward raycast to place pawn flush on surface
+        bool InheritRotation = true;         // Align pawn orientation to PlayerStart forward (+Z)
+        glm::vec3 SpawnOffset = { 0.0f, 0.55f, 0.0f }; // Vertical/local clearance above ground or marker
+        std::string TargetEntityTag = "";    // Optional explicit entity tag (empty = auto-detect player pawn)
+        float SpawnRadius = 0.75f;           // Editor visualizer ring radius & clearance hint
+
+        PlayerStartComponent() = default;
+        PlayerStartComponent(const PlayerStartComponent&) = default;
+        ENG_COMPONENT(PlayerStartComponent, 1,
+            Reflect::MakeField("Enabled", &PlayerStartComponent::Enabled),
+            Reflect::MakeField("PlayerIndex", &PlayerStartComponent::PlayerIndex),
+            Reflect::MakeField("StartTag", &PlayerStartComponent::StartTag),
+            Reflect::MakeField("SpawnOnPlay", &PlayerStartComponent::SpawnOnPlay),
+            Reflect::MakeField("AutoSnapToGround", &PlayerStartComponent::AutoSnapToGround),
+            Reflect::MakeField("InheritRotation", &PlayerStartComponent::InheritRotation),
+            Reflect::MakeField("SpawnOffset", &PlayerStartComponent::SpawnOffset),
+            Reflect::MakeField("TargetEntityTag", &PlayerStartComponent::TargetEntityTag),
+            Reflect::MakeField("SpawnRadius", &PlayerStartComponent::SpawnRadius)
+        )
+    };
+
+    // AAA Racing / Traffic Road Spline: stores Catmull-Rom centerline control points
+    // for VehicleAIControllerComponent racing lines, minimaps, and editor visualization.
+    struct ENGIVIX_API RoadSplineComponent {
+        bool Enabled = true;
+        bool ClosedLoop = true;
+        float RoadWidth = 20.0f;
+        std::vector<glm::vec3> ControlPoints;
+
+        RoadSplineComponent() = default;
+        RoadSplineComponent(const RoadSplineComponent&) = default;
+        ENG_COMPONENT(RoadSplineComponent, 1,
+            Reflect::MakeField("Enabled", &RoadSplineComponent::Enabled),
+            Reflect::MakeField("ClosedLoop", &RoadSplineComponent::ClosedLoop),
+            Reflect::MakeField("RoadWidth", &RoadSplineComponent::RoadWidth)
+        )
+    };
+
+    enum class VehicleAISkillPreset : int {
+        Rookie = 0,
+        Pro    = 1,
+        Alien  = 2,
+        Custom = 3
+    };
+
+    // AAA Vehicle AI Controller (Forza / Gran Turismo / UE5 Chaos style):
+    // Pure-Pursuit spline following, curvature-based braking solver, 5-ray Jolt whisker
+    // obstacle/barrier avoidance, multi-car overtaking separation, and 3-stage stuck recovery.
+    struct ENGIVIX_API VehicleAIControllerComponent {
+        // Basic (Starter / 1-click)
+        bool Enabled = true;
+        int SkillPreset = static_cast<int>(VehicleAISkillPreset::Pro); // 0=Rookie, 1=Pro, 2=Alien, 3=Custom
+        int LastAppliedPreset = -1;
+        std::string TargetSplineTag = "";      // Empty = auto-find first RoadSplineComponent in scene
+        float PreferredLaneOffset = 0.0f;      // Meters right(+)/left(-) of centerline (-3.5..+3.5)
+
+        // Advanced (AAA Studio Tuning)
+        float MaxCruiseSpeed = 34.0f;          // Target straight-line speed (m/s)
+        float CorneringGripG = 11.5f;          // Lateral acceleration budget (m/s^2) for curvature speed solver
+        float LookaheadBase = 9.0f;            // Minimum pure-pursuit lookahead distance (m)
+        float LookaheadSpeedGain = 0.42f;      // Additional lookahead per m/s of speed
+        float SensorRange = 18.0f;             // Forward 5-ray Jolt whisker sensor range (m)
+        float AvoidanceStrength = 1.15f;       // Obstacle/barrier & car avoidance steer gain
+        float BrakeGain = 0.14f;               // Braking aggressiveness when exceeding corner target speed
+        float StuckTimeThreshold = 1.25f;      // Seconds below 1.5 m/s before triggering reverse recovery
+        float ReverseDuration = 1.0f;          // Reverse maneuver duration (s)
+        bool ResetToSplineIfHighCentered = true; // Auto-recover cleanly onto spline if stuck on barrier/flipped
+
+        // Runtime telemetry (non-serialized / live inspectable)
+        float CurrentTargetSpeed = 0.0f;
+        float CurrentSplineT = 0.0f;
+        int RecoveryState = 0;                 // 0=Driving, 1=Reversing, 2=SplineReset
+
+        void ApplyPreset(VehicleAISkillPreset preset) {
+            LastAppliedPreset = static_cast<int>(preset);
+            switch (preset) {
+                case VehicleAISkillPreset::Rookie:
+                    MaxCruiseSpeed = 24.0f; CorneringGripG = 8.5f; LookaheadBase = 10.0f; LookaheadSpeedGain = 0.48f; AvoidanceStrength = 1.25f; break;
+                case VehicleAISkillPreset::Pro:
+                    MaxCruiseSpeed = 33.0f; CorneringGripG = 11.5f; LookaheadBase = 9.0f; LookaheadSpeedGain = 0.42f; AvoidanceStrength = 1.15f; break;
+                case VehicleAISkillPreset::Alien:
+                    MaxCruiseSpeed = 42.0f; CorneringGripG = 14.5f; LookaheadBase = 8.5f; LookaheadSpeedGain = 0.38f; AvoidanceStrength = 1.05f; break;
+                default:
+                    break;
+            }
+        }
+
+        VehicleAIControllerComponent() = default;
+        VehicleAIControllerComponent(const VehicleAIControllerComponent&) = default;
+        ENG_COMPONENT(VehicleAIControllerComponent, 1,
+            Reflect::MakeField("Enabled", &VehicleAIControllerComponent::Enabled),
+            Reflect::MakeField("SkillPreset", &VehicleAIControllerComponent::SkillPreset),
+            Reflect::MakeField("TargetSplineTag", &VehicleAIControllerComponent::TargetSplineTag),
+            Reflect::MakeField("PreferredLaneOffset", &VehicleAIControllerComponent::PreferredLaneOffset),
+            Reflect::MakeField("MaxCruiseSpeed", &VehicleAIControllerComponent::MaxCruiseSpeed),
+            Reflect::MakeField("CorneringGripG", &VehicleAIControllerComponent::CorneringGripG),
+            Reflect::MakeField("LookaheadBase", &VehicleAIControllerComponent::LookaheadBase),
+            Reflect::MakeField("LookaheadSpeedGain", &VehicleAIControllerComponent::LookaheadSpeedGain),
+            Reflect::MakeField("SensorRange", &VehicleAIControllerComponent::SensorRange),
+            Reflect::MakeField("AvoidanceStrength", &VehicleAIControllerComponent::AvoidanceStrength),
+            Reflect::MakeField("BrakeGain", &VehicleAIControllerComponent::BrakeGain),
+            Reflect::MakeField("StuckTimeThreshold", &VehicleAIControllerComponent::StuckTimeThreshold),
+            Reflect::MakeField("ReverseDuration", &VehicleAIControllerComponent::ReverseDuration),
+            Reflect::MakeField("ResetToSplineIfHighCentered", &VehicleAIControllerComponent::ResetToSplineIfHighCentered)
+        )
+    };
+
+    // =========================================================================
+    // Audio Reverb Zone (Tunnels, Garages, Canyons — Forza/AAA Acoustic Volume)
+    // =========================================================================
+    struct AudioReverbZoneComponent {
+        bool Enabled = true;
+        std::string ZoneName = "Tunnel";
+        glm::vec3 BoxExtent = { 10.0f, 6.0f, 35.0f }; // Half-extents around entity transform
+        float ReverbGain = 0.85f;                     // 0..1 acoustic reflection / resonance intensity
+        float VolumeBoost = 0.35f;                    // Extra tunnel loudness gain (+35% default)
+        float PitchWarmth = 0.94f;                    // Subtle resonant pitch warmth inside enclosed spaces
+
+        AudioReverbZoneComponent() = default;
+        AudioReverbZoneComponent(const AudioReverbZoneComponent&) = default;
+        ENG_COMPONENT(AudioReverbZoneComponent, 1,
+            Reflect::MakeField("Enabled", &AudioReverbZoneComponent::Enabled),
+            Reflect::MakeField("ZoneName", &AudioReverbZoneComponent::ZoneName),
+            Reflect::MakeField("BoxExtent", &AudioReverbZoneComponent::BoxExtent),
+            Reflect::MakeField("ReverbGain", &AudioReverbZoneComponent::ReverbGain),
+            Reflect::MakeField("VolumeBoost", &AudioReverbZoneComponent::VolumeBoost),
+            Reflect::MakeField("PitchWarmth", &AudioReverbZoneComponent::PitchWarmth)
+        )
+    };
+
+    // =========================================================================
+    // Procedural Multi-Layer Vehicle Engine Audio (Forza/FMOD Style)
+    // =========================================================================
+    struct VehicleAudioComponent {
+        // Basic
+        bool Enabled = true;
+        int Preset = 1;                // 0=Inline4, 1=V6Sport, 2=V8Muscle, 3=ElectricEV
+        float MasterVolume = 0.35f;    // 0..1
+
+        // Advanced (Show Expert Settings)
+        bool ShowExpert = false;
+        float IdleRPM = 850.0f;
+        float RedlineRPM = 7000.0f;
+        float ExhaustRasp = 0.45f;
+        float TurboWhine = 0.25f;
+        bool UseProceduralSynth = true;
+        std::string EngineLoopPath;    // Optional .wav loop override
+
+        // Runtime read-only diagnostics
+        float CurrentFrequencyHz = 0.0f;
+        float CurrentThrottle = 0.0f;
+
+        VehicleAudioComponent() = default;
+        VehicleAudioComponent(const VehicleAudioComponent&) = default;
+        ENG_COMPONENT(VehicleAudioComponent, 1,
+            Reflect::MakeField("Enabled", &VehicleAudioComponent::Enabled),
+            Reflect::MakeField("Preset", &VehicleAudioComponent::Preset),
+            Reflect::MakeField("MasterVolume", &VehicleAudioComponent::MasterVolume),
+            Reflect::MakeField("ShowExpert", &VehicleAudioComponent::ShowExpert),
+            Reflect::MakeField("IdleRPM", &VehicleAudioComponent::IdleRPM),
+            Reflect::MakeField("RedlineRPM", &VehicleAudioComponent::RedlineRPM),
+            Reflect::MakeField("ExhaustRasp", &VehicleAudioComponent::ExhaustRasp),
+            Reflect::MakeField("TurboWhine", &VehicleAudioComponent::TurboWhine),
+            Reflect::MakeField("UseProceduralSynth", &VehicleAudioComponent::UseProceduralSynth),
+            Reflect::MakeField("EngineLoopPath", &VehicleAudioComponent::EngineLoopPath)
+        )
+    };
+
+    // =========================================================================
+    // Open-World Cell Streaming & HLOD System (UE5 World Partition Style)
+    // =========================================================================
+    struct WorldStreamingVolumeComponent {
+        bool Enabled = true;
+        float CellSize = 128.0f;            // Streaming grid cell size (meters)
+        float LoadRadius = 256.0f;          // Full-detail cell streaming radius (meters)
+        float HLODRadius = 512.0f;          // Distant HLOD proxy visibility radius (meters)
+        float UnloadRadius = 640.0f;        // Full cull/hibernate radius beyond HLOD (meters)
+        bool ShowCellGridInEditor = true;   // Visualize streaming cells & radii in 3D Viewport
+
+        // Runtime read-only telemetry
+        int ActiveCells = 0;
+        int HLODCells = 0;
+        int StreamedOutEntities = 0;
+
+        WorldStreamingVolumeComponent() = default;
+        WorldStreamingVolumeComponent(const WorldStreamingVolumeComponent&) = default;
+        ENG_COMPONENT(WorldStreamingVolumeComponent, 1,
+            Reflect::MakeField("Enabled", &WorldStreamingVolumeComponent::Enabled),
+            Reflect::MakeField("CellSize", &WorldStreamingVolumeComponent::CellSize),
+            Reflect::MakeField("LoadRadius", &WorldStreamingVolumeComponent::LoadRadius),
+            Reflect::MakeField("HLODRadius", &WorldStreamingVolumeComponent::HLODRadius),
+            Reflect::MakeField("UnloadRadius", &WorldStreamingVolumeComponent::UnloadRadius).Advanced(),
+            Reflect::MakeField("ShowCellGridInEditor", &WorldStreamingVolumeComponent::ShowCellGridInEditor)
+        )
+    };
+
+    struct HLODProxyComponent {
+        int CellX = 0;
+        int CellZ = 0;
+        int SourceEntityCount = 0;
+        bool IsHLODProxy = true;
+
+        HLODProxyComponent() = default;
+        HLODProxyComponent(const HLODProxyComponent&) = default;
+        ENG_COMPONENT(HLODProxyComponent, 1,
+            Reflect::MakeField("CellX", &HLODProxyComponent::CellX),
+            Reflect::MakeField("CellZ", &HLODProxyComponent::CellZ),
+            Reflect::MakeField("SourceEntityCount", &HLODProxyComponent::SourceEntityCount),
+            Reflect::MakeField("IsHLODProxy", &HLODProxyComponent::IsHLODProxy)
+        )
     };
 
     struct ENGIVIX_API DecalComponent {
@@ -1792,6 +2513,38 @@ namespace Engivix {
             Reflect::MakeField("TransmissionIntensity", &SubsurfaceScatteringComponent::TransmissionIntensity),
             Reflect::MakeField("Distortion", &SubsurfaceScatteringComponent::Distortion),
             Reflect::MakeField("SampleCount", &SubsurfaceScatteringComponent::SampleCount)
+        )
+    };
+
+    // Real-time GPU Cloth Simulation Component (NVIDIA NeDO Neural Deformable Optimizer + XPBD Fallback)
+    struct ClothComponent {
+        bool Enabled = true;
+        std::string WeightsPath;                       // Optional .nedo binary weights file (empty = XPBD fallback)
+        uint32_t SolverIterations = 8;                 // Neural / XPBD solver iterations per substep
+        uint32_t Substeps = 2;                         // Physics substeps per frame
+        float Stiffness = 0.85f;                       // Stretch stiffness [0..1]
+        float BendingStiffness = 0.25f;                // Bending stiffness [0..1]
+        float Damping = 0.02f;                         // Velocity damping [0..1]
+        glm::vec3 Gravity = { 0.0f, -9.81f, 0.0f };
+        glm::vec3 Wind = { 0.0f, 0.0f, 0.0f };
+        float FloorHeight = 0.0f;
+        bool FloorCollisionEnabled = true;
+        std::vector<uint32_t> PinnedVertices;          // Vertex indices pinned in place
+
+        ClothComponent() = default;
+        ClothComponent(const ClothComponent&) = default;
+        ENG_COMPONENT(ClothComponent, 1,
+            Reflect::MakeField("Enabled", &ClothComponent::Enabled),
+            Reflect::MakeField("WeightsPath", &ClothComponent::WeightsPath),
+            Reflect::MakeField("SolverIterations", &ClothComponent::SolverIterations),
+            Reflect::MakeField("Substeps", &ClothComponent::Substeps),
+            Reflect::MakeField("Stiffness", &ClothComponent::Stiffness),
+            Reflect::MakeField("BendingStiffness", &ClothComponent::BendingStiffness),
+            Reflect::MakeField("Damping", &ClothComponent::Damping),
+            Reflect::MakeField("Gravity", &ClothComponent::Gravity),
+            Reflect::MakeField("Wind", &ClothComponent::Wind),
+            Reflect::MakeField("FloorHeight", &ClothComponent::FloorHeight),
+            Reflect::MakeField("FloorCollisionEnabled", &ClothComponent::FloorCollisionEnabled)
         )
     };
 

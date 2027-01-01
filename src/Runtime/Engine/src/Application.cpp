@@ -5,6 +5,7 @@
 #include "Engivix/Renderer/Renderer.h"
 #include "Engivix/Renderer/Renderer2D.h"
 #include "Engivix/Renderer/Renderer3D.h"
+#include "Engivix/Renderer/GPUProfiler.h"
 #include "Engivix/Renderer/GraphicsAPI.h"
 #include "Engivix/Events.h"
 #include "Engivix/Scene/SceneEvents.h"
@@ -115,8 +116,10 @@ namespace Engivix {
 
         // Initialize NVRHIDeviceManager immediately with native window handle before UI initialization
         NVRHIBackend selectedRHI = NVRHIBackend::D3D12;
+        bool enableRHIValidation = false;
+        bool disableVSync = false;
         for (int i = 1; i < m_CommandLineArgs.Count; ++i) {
-            std::string arg = m_CommandLineArgs[i];
+            std::string_view arg = m_CommandLineArgs[i];
             if (arg == "--dx12" || arg == "--d3d12" || arg == "-dx12") {
                 selectedRHI = NVRHIBackend::D3D12;
             } else if (arg == "--vulkan" || arg == "--vk" || arg == "-vulkan") {
@@ -125,6 +128,12 @@ namespace Engivix {
                 selectedRHI = NVRHIBackend::D3D11;
             } else if (arg == "--opengl" || arg == "--gl" || arg == "-opengl") {
                 selectedRHI = NVRHIBackend::None;
+            } else if (arg == "--rhi-validation" || arg == "-rhi-validation") {
+                enableRHIValidation = true;
+            } else if (arg == "--novsync" || arg == "-novsync") {
+                disableVSync = true;
+            } else if (arg == "--vsync" || arg == "-vsync") {
+                disableVSync = false;
             }
         }
 
@@ -133,19 +142,18 @@ namespace Engivix {
             if (!devMgr.IsInitialized()) {
                 NVRHIDeviceConfig config;
                 config.backend = selectedRHI;
+                config.vsync = !disableVSync;
                 config.width = windowManager->GetWidth() > 0 ? windowManager->GetWidth() : 1280;
                 config.height = windowManager->GetHeight() > 0 ? windowManager->GetHeight() : 720;
                 config.windowHandle = windowManager->GetNativeHandle();
                 if (!config.windowHandle) {
                     config.windowHandle = windowManager->GetNativeWindow();
                 }
-#if defined(ENG_BUILD_DEBUG) || defined(_DEBUG)
-                config.enableValidation = true;
-                config.enableDebugRuntime = true;
-#else
-                config.enableValidation = false;
-                config.enableDebugRuntime = false;
-#endif
+                config.enableValidation = enableRHIValidation;
+                config.enableDebugRuntime = enableRHIValidation;
+                if (enableRHIValidation) {
+                    ENG_CORE_INFO("[Application] RHI validation and debug runtime enabled (--rhi-validation).");
+                }
                 if (!devMgr.Init(config)) {
                     ENG_CORE_WARN("[Application] Requested RHI backend ({}) failed to initialize. Attempting Auto fallback...", (int)selectedRHI);
                     config.backend = NVRHIBackend::Auto;
@@ -392,7 +400,8 @@ namespace Engivix {
             float deltaTime = std::chrono::duration<float, std::chrono::seconds::period>(currentTime - lastTime).count();
             lastTime = currentTime;
 
-            // Clamp delta time to 0.25s to prevent physics "explosions" or "spiral of death"
+            // Clamp delta time to [0, 0.25s] to prevent physics "explosions" or "spiral of death"
+            if (!std::isfinite(deltaTime) || deltaTime < 0.0f) deltaTime = 0.0f;
             if (deltaTime > 0.25f) deltaTime = 0.25f;
 
             // ── Phase 1: PreTick ──
@@ -416,6 +425,7 @@ namespace Engivix {
             }
 
             // ── Phase 2: Tick ──
+            const auto gameStart = std::chrono::steady_clock::now();
             {
                 ENG_PROFILE_SCOPE("Phase2_Tick");
                 if (NVRHIDeviceManager::Get().IsInitialized()) {
@@ -430,6 +440,7 @@ namespace Engivix {
                 }
                 OnUpdate(deltaTime);
             }
+            const auto renderUIStart = std::chrono::steady_clock::now();
 
             // ── Phase 3: PostTick & PreRender ──
             {
@@ -474,6 +485,7 @@ namespace Engivix {
             }
 
             // ── Phase 5: PostRender ──
+            const auto presentStart = std::chrono::steady_clock::now();
             {
                 ENG_PROFILE_SCOPE("Phase5_PostRender");
                 GetRenderPipeline().EndFrame();
@@ -491,6 +503,17 @@ namespace Engivix {
                     }
                 }
             }
+            const auto presentEnd = std::chrono::steady_clock::now();
+            {
+                FrameStats fs{};
+                fs.GameMs = std::chrono::duration<float, std::milli>(renderUIStart - gameStart).count();
+                fs.RenderUIMs = std::chrono::duration<float, std::milli>(presentStart - renderUIStart).count();
+                fs.PresentMs = std::chrono::duration<float, std::milli>(presentEnd - presentStart).count();
+                fs.FrameMs = std::max(0.01f, deltaTime * 1000.0f);
+                fs.FPS = 1000.0f / fs.FrameMs;
+                fs.GPUMs = GPUProfiler::Get().GetTotalGPUTimeMs();
+                GPUProfiler::Get().SetFrameStats(fs);
+            }
 
             if (m_UIBackend) {
                 auto requestedCursor = Engivix::UI::CursorManager::get().getRequestedCursor();
@@ -506,7 +529,7 @@ namespace Engivix {
                 postFrameTasks.swap(m_PostFrameTasks);
             }
             for (auto& task : postFrameTasks) {
-                task();
+                if (task) task();
             }
         }
     }

@@ -164,7 +164,7 @@ namespace Engivix {
         uint32_t m_PrevHiZIndex = 1;
         std::array<std::array<nvrhi::TextureHandle, HIZ_MIP_COUNT>, 2> m_HiZMipTextures;
         std::array<std::array<nvrhi::BindingSetHandle, HIZ_MIP_COUNT>, 2> m_HiZMipBindingSets;
-        nvrhi::TextureHandle m_CachedDepthTexture;
+        std::array<nvrhi::ITexture*, 2> m_CachedDepthTextures{};
 
         // Two-Pass Indirect Buffers [0 = Pass 1, 1 = Pass 2]
         std::array<nvrhi::BufferHandle, 2> m_IndirectDrawArgsBuffer;
@@ -176,6 +176,8 @@ namespace Engivix {
         nvrhi::BindingLayoutHandle m_CullBindingLayout;
         nvrhi::ComputePipelineHandle m_CullPipeline;
         nvrhi::BufferHandle m_CullCB;
+        std::array<std::array<nvrhi::BindingSetHandle, 2>, 2> m_CullBindingSets;
+        nvrhi::IBuffer* m_CachedCullInstanceBuffer = nullptr;
 
         nvrhi::ShaderHandle m_HiZDownsampleCS;
         nvrhi::BindingLayoutHandle m_HiZBindingLayout;

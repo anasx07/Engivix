@@ -1,5 +1,5 @@
 #include <gtest/gtest.h>
-#include "Engivix/Core/AIProjectToolkit.h"
+#include "Engivix/EditorSupport/AIProjectToolkit.h"
 #include "Engivix/Scene/Components.h"
 #include "Engivix/Scene/Entity.h"
 #include "Engivix/Scene/Scene.h"

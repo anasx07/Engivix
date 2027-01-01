@@ -125,6 +125,46 @@ void ComponentSerializer::SerializeEntity(Entity entity, json& outJson) {
         outJson["MeshRendererComponent"]["LODPaths"] = lodPaths;
         outJson["MeshRendererComponent"]["LODDistances"] = mrc.LODDistances;
     }
+    if (entity.HasComponent<InstancedStaticMeshComponent>()) {
+        auto& ism = entity.GetComponent<InstancedStaticMeshComponent>();
+        auto& ij = outJson["InstancedStaticMeshComponent"];
+        ij["CastShadows"] = ism.CastShadows;
+        ij["EnableFrustumCulling"] = ism.EnableFrustumCulling;
+        if (ism.MeshData != 0) {
+            ij["MeshHandle"] = static_cast<uint64_t>(ism.MeshData);
+            const std::string& mp = AssetManager::GetPath(ism.MeshData);
+            if (!mp.empty()) ij["MeshPath"] = VFS::ToVirtualPath(mp);
+        }
+        if (ism.Material != 0) {
+            ij["MaterialHandle"] = static_cast<uint64_t>(ism.Material);
+            const std::string& matP = AssetManager::GetPath(ism.Material);
+            if (!matP.empty()) ij["MaterialPath"] = VFS::ToVirtualPath(matP);
+        }
+        json posArr = json::array();
+        json rotArr = json::array();
+        json sclArr = json::array();
+        const size_t n = ism.Positions.size();
+        for (size_t i = 0; i < n; ++i) {
+            const auto& p = ism.Positions[i];
+            const glm::vec3 r = (i < ism.Rotations.size()) ? ism.Rotations[i] : glm::vec3(0.0f);
+            const glm::vec3 s = (i < ism.Scales.size()) ? ism.Scales[i] : glm::vec3(1.0f);
+            posArr.push_back(p.x); posArr.push_back(p.y); posArr.push_back(p.z);
+            rotArr.push_back(r.x); rotArr.push_back(r.y); rotArr.push_back(r.z);
+            sclArr.push_back(s.x); sclArr.push_back(s.y); sclArr.push_back(s.z);
+        }
+        ij["Positions"] = std::move(posArr);
+        ij["Rotations"] = std::move(rotArr);
+        ij["Scales"] = std::move(sclArr);
+    }
+    if (entity.HasComponent<RoadSplineComponent>()) {
+        auto& rs = entity.GetComponent<RoadSplineComponent>();
+        auto& rj = outJson["RoadSplineComponent"];
+        json pts = json::array();
+        for (const auto& p : rs.ControlPoints) {
+            pts.push_back(p.x); pts.push_back(p.y); pts.push_back(p.z);
+        }
+        rj["ControlPoints"] = std::move(pts);
+    }
     if (entity.HasComponent<BlueprintComponent>()) {
         auto& bc = entity.GetComponent<BlueprintComponent>();
         if (bc.BlueprintAsset != 0) {
@@ -142,7 +182,7 @@ void ComponentSerializer::SerializeEntity(Entity entity, json& outJson) {
                         bpPath = relStr;
                     }
                 }
-                outJson["BlueprintComponent"]["BlueprintPath"] = bpPath;
+                outJson["BlueprintComponent"]["BlueprintPath"] = VFS::ToVirtualPath(bpPath);
             }
         }
         if (!bc.PropertyOverrides.empty()) {
@@ -195,6 +235,57 @@ void ComponentSerializer::DeserializeEntity(Entity entity, const json& inJson, u
             }
         }
 
+        if (entity.HasComponent<InstancedStaticMeshComponent>()) {
+            auto& ism = entity.GetComponent<InstancedStaticMeshComponent>();
+            if (auto it = inJson.find("InstancedStaticMeshComponent"); it != inJson.end()) {
+                ism.CastShadows = it->value("CastShadows", true);
+                ism.EnableFrustumCulling = it->value("EnableFrustumCulling", true);
+                if (it->contains("MeshPath") && (*it)["MeshPath"].is_string() && !(*it)["MeshPath"].get<std::string>().empty()) {
+                    ism.MeshData = AssetManager::ImportAsset((*it)["MeshPath"].get<std::string>());
+                } else if (it->contains("MeshHandle")) {
+                    ism.MeshData = (*it)["MeshHandle"].get<uint64_t>();
+                }
+                if (it->contains("MaterialPath") && (*it)["MaterialPath"].is_string() && !(*it)["MaterialPath"].get<std::string>().empty()) {
+                    ism.Material = AssetManager::ImportAsset((*it)["MaterialPath"].get<std::string>());
+                } else if (it->contains("MaterialHandle")) {
+                    ism.Material = (*it)["MaterialHandle"].get<uint64_t>();
+                }
+                ism.ClearInstances();
+                if (it->contains("Positions") && (*it)["Positions"].is_array()) {
+                    const auto& pa = (*it)["Positions"];
+                    const bool hasR = it->contains("Rotations") && (*it)["Rotations"].is_array();
+                    const bool hasS = it->contains("Scales") && (*it)["Scales"].is_array();
+                    const auto& ra = hasR ? (*it)["Rotations"] : pa;
+                    const auto& sa = hasS ? (*it)["Scales"] : pa;
+                    const size_t count = pa.size() / 3;
+                    ism.Positions.reserve(count);
+                    ism.Rotations.reserve(count);
+                    ism.Scales.reserve(count);
+                    for (size_t i = 0; i < count; ++i) {
+                        const size_t b = i * 3;
+                        glm::vec3 p(pa[b].get<float>(), pa[b + 1].get<float>(), pa[b + 2].get<float>());
+                        glm::vec3 r = (hasR && b + 2 < ra.size()) ? glm::vec3(ra[b].get<float>(), ra[b + 1].get<float>(), ra[b + 2].get<float>()) : glm::vec3(0.0f);
+                        glm::vec3 s = (hasS && b + 2 < sa.size()) ? glm::vec3(sa[b].get<float>(), sa[b + 1].get<float>(), sa[b + 2].get<float>()) : glm::vec3(1.0f);
+                        ism.AddInstance(p, r, s);
+                    }
+                }
+            }
+        }
+
+        if (entity.HasComponent<RoadSplineComponent>()) {
+            auto& rs = entity.GetComponent<RoadSplineComponent>();
+            if (auto it = inJson.find("RoadSplineComponent"); it != inJson.end()) {
+                rs.ControlPoints.clear();
+                if (it->contains("ControlPoints") && (*it)["ControlPoints"].is_array()) {
+                    const auto& pts = (*it)["ControlPoints"];
+                    const size_t n = pts.size() / 3;
+                    rs.ControlPoints.reserve(n);
+                    for (size_t i = 0; i < n; ++i) {
+                        rs.ControlPoints.emplace_back(pts[i * 3].get<float>(), pts[i * 3 + 1].get<float>(), pts[i * 3 + 2].get<float>());
+                    }
+                }
+            }
+        }
         if (entity.HasComponent<MeshRendererComponent>()) {
             auto& mrc = entity.GetComponent<MeshRendererComponent>();
             if (auto it = inJson.find("MeshRendererComponent"); it != inJson.end()) {

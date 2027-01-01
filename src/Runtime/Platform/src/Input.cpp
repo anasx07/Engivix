@@ -154,77 +154,88 @@ namespace Engivix {
     }
 
     void Input::UpdateBindings() {
-        std::vector<ActionBinding> actionSnapshot = s_ActionBindings;
-        std::vector<std::function<void()>> actionCallbacks;
-        actionCallbacks.reserve(actionSnapshot.size());
-        for (size_t bindingIndex = 0; bindingIndex < actionSnapshot.size(); ++bindingIndex) {
-            auto& binding = actionSnapshot[bindingIndex];
-            bool isCurrentlyPressed = false;
-            for (auto key : binding.Keys) {
-                if (Input::IsKeyPressed(key)) {
-                    isCurrentlyPressed = true;
-                    break;
+        if (!s_ActionBindings.empty()) {
+            thread_local std::vector<std::function<void()>> actionCallbacks;
+            actionCallbacks.clear();
+            struct ClearActionCallbacksGuard {
+                std::vector<std::function<void()>>& vec;
+                ~ClearActionCallbacksGuard() { vec.clear(); }
+            } clearActionGuard{ actionCallbacks };
+
+            for (auto& binding : s_ActionBindings) {
+                bool isCurrentlyPressed = false;
+                for (auto key : binding.Keys) {
+                    if (Input::IsKeyPressed(key)) {
+                        isCurrentlyPressed = true;
+                        break;
+                    }
+                }
+                if (!isCurrentlyPressed) {
+                    for (auto btn : binding.GamepadButtons) {
+                        for (int gp = 0; gp < InputState::MAX_GAMEPADS; ++gp) {
+                            if (Input::IsGamepadConnected(gp) && Input::IsGamepadButtonPressed(gp, static_cast<int>(btn))) {
+                                isCurrentlyPressed = true;
+                                break;
+                            }
+                        }
+                        if (isCurrentlyPressed) break;
+                    }
+                }
+
+                bool trigger = false;
+                switch (binding.TriggerState) {
+                    case ETriggerState::Started:
+                        if (isCurrentlyPressed && !binding.bWasPressed) trigger = true;
+                        break;
+                    case ETriggerState::Ongoing:
+                        if (isCurrentlyPressed) trigger = true;
+                        break;
+                    case ETriggerState::Completed:
+                        if (!isCurrentlyPressed && binding.bWasPressed) trigger = true;
+                        break;
+                    default:
+                        break;
+                }
+
+                binding.bWasPressed = isCurrentlyPressed;
+                if (trigger && binding.Callback) {
+                    actionCallbacks.push_back(binding.Callback);
                 }
             }
-            if (!isCurrentlyPressed) {
-                for (auto btn : binding.GamepadButtons) {
-                    for (int gp = 0; gp < 4; gp++) {
-                        if (Input::IsGamepadConnected(gp) && Input::IsGamepadButtonPressed(gp, static_cast<int>(btn))) {
-                            isCurrentlyPressed = true;
-                            break;
+            for (auto& callback : actionCallbacks) {
+                if (callback) callback();
+            }
+        }
+
+        if (!s_AxisBindings.empty()) {
+            thread_local std::vector<std::pair<std::function<void(float)>, float>> axisCalls;
+            axisCalls.clear();
+            struct ClearAxisCallsGuard {
+                std::vector<std::pair<std::function<void(float)>, float>>& vec;
+                ~ClearAxisCallsGuard() { vec.clear(); }
+            } clearAxisGuard{ axisCalls };
+
+            for (const auto& binding : s_AxisBindings) {
+                float totalValue = 0.0f;
+                for (const auto& [key, scale] : binding.Keys) {
+                    if (Input::IsKeyPressed(key)) {
+                        totalValue += scale;
+                    }
+                }
+                for (const auto& [axis, scale] : binding.GamepadAxes) {
+                    for (int gp = 0; gp < InputState::MAX_GAMEPADS; ++gp) {
+                        if (Input::IsGamepadConnected(gp)) {
+                            totalValue += Input::GetGamepadAxis(gp, static_cast<int>(axis)) * scale;
                         }
                     }
-                    if (isCurrentlyPressed) break;
+                }
+                if (binding.Callback) {
+                    axisCalls.emplace_back(binding.Callback, totalValue);
                 }
             }
-
-            bool trigger = false;
-            switch (binding.TriggerState) {
-                case ETriggerState::Started:
-                    if (isCurrentlyPressed && !binding.bWasPressed) trigger = true;
-                    break;
-                case ETriggerState::Ongoing:
-                    if (isCurrentlyPressed) trigger = true;
-                    break;
-                case ETriggerState::Completed:
-                    if (!isCurrentlyPressed && binding.bWasPressed) trigger = true;
-                    break;
-                default:
-                    break;
+            for (auto& [callback, val] : axisCalls) {
+                if (callback) callback(val);
             }
-
-            if (bindingIndex < s_ActionBindings.size())
-                s_ActionBindings[bindingIndex].bWasPressed = isCurrentlyPressed;
-            if (trigger) actionCallbacks.push_back(binding.Callback);
-        }
-        for (auto& callback : actionCallbacks) {
-            if (callback) callback();
-        }
-
-        std::vector<AxisBinding> axisSnapshot = s_AxisBindings;
-        std::vector<std::function<void(float)>> axisCallbacks;
-        std::vector<float> axisValues;
-        axisCallbacks.reserve(axisSnapshot.size());
-        axisValues.reserve(axisSnapshot.size());
-        for (const auto& binding : axisSnapshot) {
-            float totalValue = 0.0f;
-            for (const auto& [key, scale] : binding.Keys) {
-                if (Input::IsKeyPressed(key)) {
-                    totalValue += scale;
-                }
-            }
-            for (const auto& [axis, scale] : binding.GamepadAxes) {
-                for (int gp = 0; gp < 4; gp++) {
-                    if (Input::IsGamepadConnected(gp)) {
-                        totalValue += Input::GetGamepadAxis(gp, static_cast<int>(axis)) * scale;
-                    }
-                }
-            }
-            axisCallbacks.push_back(binding.Callback);
-            axisValues.push_back(totalValue);
-        }
-        for (size_t i = 0; i < axisCallbacks.size(); ++i) {
-            if (axisCallbacks[i]) axisCallbacks[i](axisValues[i]);
         }
     }
 
@@ -240,7 +251,7 @@ namespace Engivix {
         auto window = static_cast<GLFWwindow*>(im.GetWindow().GetNativeWindow());
         if (!window) return;
 
-        double x, y;
+        double x = 0.0, y = 0.0;
         glfwGetCursorPos(window, &x, &y);
         if (s_FirstMouseFrame) {
             im.GetState().MousePos = { static_cast<float>(x), static_cast<float>(y) };
@@ -612,7 +623,7 @@ namespace Engivix {
                 break;
         }
 
-        double x, y;
+        double x = 0.0, y = 0.0;
         glfwGetCursorPos(window, &x, &y);
         im.GetState().MousePos = { static_cast<float>(x), static_cast<float>(y) };
         im.GetState().LastMousePos = im.GetState().MousePos;

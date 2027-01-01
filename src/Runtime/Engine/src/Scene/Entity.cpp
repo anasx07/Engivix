@@ -5,12 +5,15 @@
 
 namespace Engivix {
 
-    static entt::entity FindSceneUniqueNodeInternal(entt::registry& registry, entt::entity current, const std::string& uniqueTag) {
-        if (current == entt::null) return entt::null;
+    static entt::entity FindSceneUniqueNodeInternal(entt::registry& registry, entt::entity current, std::string_view uniqueTag, int depth = 0) {
+        if (current == entt::null || !registry.valid(current) || uniqueTag.empty() || depth > 256) return entt::null;
 
         if (registry.all_of<TagComponent>(current)) {
             const auto& tag = registry.get<TagComponent>(current).Tag;
-            if (tag == uniqueTag || (uniqueTag[0] == '%' && tag == uniqueTag) || (uniqueTag[0] != '%' && tag == "%" + uniqueTag)) {
+            const bool matches = (tag == uniqueTag) ||
+                (!uniqueTag.starts_with('%') && tag.size() == uniqueTag.size() + 1 &&
+                 tag[0] == '%' && std::string_view(tag).substr(1) == uniqueTag);
+            if (matches) {
                 return current;
             }
         }
@@ -18,9 +21,10 @@ namespace Engivix {
         if (registry.all_of<RelationshipComponent>(current)) {
             const auto& rc = registry.get<RelationshipComponent>(current);
             entt::entity child = rc.FirstChild;
-            while (child != entt::null) {
-                auto found = FindSceneUniqueNodeInternal(registry, child, uniqueTag);
+            while (child != entt::null && registry.valid(child)) {
+                auto found = FindSceneUniqueNodeInternal(registry, child, uniqueTag, depth + 1);
                 if (found != entt::null) return found;
+                if (!registry.all_of<RelationshipComponent>(child)) break;
                 child = registry.get<RelationshipComponent>(child).NextSibling;
             }
         }
@@ -30,10 +34,11 @@ namespace Engivix {
 
     static entt::entity FindHierarchyRoot(entt::registry& registry, entt::entity current) {
         entt::entity root = current;
-        while (root != entt::null) {
+        int depth = 0;
+        while (root != entt::null && registry.valid(root) && depth++ < 256) {
             if (registry.all_of<RelationshipComponent>(root)) {
                 entt::entity parent = registry.get<RelationshipComponent>(root).Parent;
-                if (parent == entt::null) break;
+                if (parent == entt::null || !registry.valid(parent)) break;
                 root = parent;
             } else {
                 break;

@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -17,7 +18,7 @@
 namespace Engivix {
 
     struct QuadricMatrix {
-        double q[10] = { 0.0 }; // Symmetric 4x4: 0:00, 1:01, 2:02, 3:03, 4:11, 5:12, 6:13, 7:22, 8:23, 9:33
+        std::array<double, 10> q{}; // Symmetric 4x4: 0:00, 1:01, 2:02, 3:03, 4:11, 5:12, 6:13, 7:22, 8:23, 9:33
 
         void AddPlane(double a, double b, double c, double d) {
             q[0] += a * a;  q[1] += a * b;  q[2] += a * c;  q[3] += a * d;
@@ -54,12 +55,13 @@ namespace Engivix {
         LODResult result;
         result.OriginalTriangleCount = indices.size() / 3;
 
-        if (vertices.empty() || indices.size() < 3 || targetRatio >= 1.0f) {
+        if (vertices.empty() || indices.size() < 3 || !std::isfinite(targetRatio) || targetRatio >= 1.0f) {
             result.Vertices = vertices;
             result.Indices = indices;
             result.ResultTriangleCount = result.OriginalTriangleCount;
             return result;
         }
+        targetRatio = std::clamp(targetRatio, 0.0f, 1.0f);
 
         size_t totalTris = indices.size() / 3;
         size_t targetTris = std::max(size_t(1), static_cast<size_t>(std::round(totalTris * targetRatio)));
@@ -107,7 +109,7 @@ namespace Engivix {
         std::priority_queue<EdgeCandidate, std::vector<EdgeCandidate>, std::greater<EdgeCandidate>> edgeQueue;
 
         for (size_t t = 0; t < totalTris; ++t) {
-            uint32_t tri[3] = { indices[t * 3], indices[t * 3 + 1], indices[t * 3 + 2] };
+            const std::array<uint32_t, 3> tri{ indices[t * 3], indices[t * 3 + 1], indices[t * 3 + 2] };
             for (int e = 0; e < 3; ++e) {
                 uint32_t u = tri[e];
                 uint32_t v = tri[(e + 1) % 3];
@@ -181,14 +183,15 @@ namespace Engivix {
 
                         glm::vec3 nNew = glm::cross(p1 - p0, p2 - p0);
                         float lenNew = glm::length(nNew);
-                        if (lenNew < 1e-7f) return true; // Avoid creating thin folded degenerate triangles
 
                         glm::vec3 orig0 = currVertices[i0].Position;
                         glm::vec3 orig1 = currVertices[i1].Position;
                         glm::vec3 orig2 = currVertices[i2].Position;
                         glm::vec3 nOrig = glm::cross(orig1 - orig0, orig2 - orig0);
                         float lenOrig = glm::length(nOrig);
-                        if (lenOrig > 1e-7f && glm::dot(nNew / lenNew, nOrig / lenOrig) < -0.1f) {
+                        // Scale-relative degeneracy guard (works for both cm-scaled cars and km terrains)
+                        if (lenOrig > 1e-12f && lenNew < lenOrig * 1e-3f) return true;
+                        if (lenOrig > 1e-12f && lenNew > 1e-12f && glm::dot(nNew / lenNew, nOrig / lenOrig) < -0.15f) {
                             return true; // Strongly flipped normal
                         }
                     }
@@ -201,64 +204,124 @@ namespace Engivix {
             return false;
         };
 
-        // 4. Progressive Edge Collapses
-        while (!edgeQueue.empty() && activeTris > targetTris) {
-            EdgeCandidate top = edgeQueue.top();
-            edgeQueue.pop();
-
-            uint32_t ru = Find(Find, top.u);
-            uint32_t rv = Find(Find, top.v);
-
-            if (ru == rv) continue; // Already merged
-
-            // Avoid flipping triangles
-            if (CheckNormalInversion(ru, rv, top.targetPos)) {
-                continue;
-            }
-
-            // Perform collapse: merge rv into ru
-            parent[rv] = ru;
-            currVertices[ru].Position = top.targetPos;
-
-            // Blend attributes
-            glm::vec3 blendedNorm = currVertices[ru].Normal + currVertices[rv].Normal;
-            if (glm::length(blendedNorm) > 1e-5f) {
-                currVertices[ru].Normal = glm::normalize(blendedNorm);
-            }
-            currVertices[ru].TexCoord = (currVertices[ru].TexCoord + currVertices[rv].TexCoord) * 0.5f;
-            currVertices[ru].Tangent  = (currVertices[ru].Tangent  + currVertices[rv].Tangent)  * 0.5f;
-            currVertices[ru].Bitangent= (currVertices[ru].Bitangent+ currVertices[rv].Bitangent)* 0.5f;
-
-            quadrics[ru] += quadrics[rv];
-
-            // Update incident triangles: mark newly degenerated triangles dead in O(1)
-            auto processDegenerate = [&](const std::vector<uint32_t>& tList) {
-                for (uint32_t t : tList) {
-                    if (!triAlive[t]) continue;
-                    uint32_t i0 = Find(Find, workingIndices[t * 3]);
-                    uint32_t i1 = Find(Find, workingIndices[t * 3 + 1]);
-                    uint32_t i2 = Find(Find, workingIndices[t * 3 + 2]);
-                    if (i0 == i1 || i1 == i2 || i0 == i2) {
-                        triAlive[t] = false;
-                        if (activeTris > 0) activeTris--;
+        // 4. Multi-pass Progressive Edge Collapses (rebuilds fresh candidates if queue drains before targetTris)
+        auto rebuildEdgeQueue = [&]() {
+            seenEdges.clear();
+            edgeQueue = std::priority_queue<EdgeCandidate, std::vector<EdgeCandidate>, std::greater<EdgeCandidate>>();
+            for (size_t t = 0; t < totalTris; ++t) {
+                if (!triAlive[t]) continue;
+                const uint32_t i0 = Find(Find, workingIndices[t * 3]);
+                const uint32_t i1 = Find(Find, workingIndices[t * 3 + 1]);
+                const uint32_t i2 = Find(Find, workingIndices[t * 3 + 2]);
+                if (i0 == i1 || i1 == i2 || i0 == i2) continue;
+                const std::array<uint32_t, 3> tri{ i0, i1, i2 };
+                for (int e = 0; e < 3; ++e) {
+                    uint32_t u = tri[e];
+                    uint32_t v = tri[(e + 1) % 3];
+                    if (u == v || u >= numVerts || v >= numVerts) continue;
+                    if (seenEdges.insert(EdgeKey(u, v)).second) {
+                        QuadricMatrix Q = quadrics[u];
+                        Q += quadrics[v];
+                        glm::vec3 pu = currVertices[u].Position;
+                        glm::vec3 pv = currVertices[v].Position;
+                        glm::vec3 pmid = (pu + pv) * 0.5f;
+                        double eu = Q.Evaluate(pu.x, pu.y, pu.z);
+                        double ev = Q.Evaluate(pv.x, pv.y, pv.z);
+                        double em = Q.Evaluate(pmid.x, pmid.y, pmid.z);
+                        double minCost = eu;
+                        glm::vec3 bestPos = pu;
+                        if (ev < minCost) { minCost = ev; bestPos = pv; }
+                        if (em < minCost) { minCost = em; bestPos = pmid; }
+                        edgeQueue.push({ u, v, minCost, bestPos });
                     }
                 }
-            };
-
-            processDegenerate(vertTris[ru]);
-            processDegenerate(vertTris[rv]);
-
-            // Merge incident living triangles from rv into ru
-            std::vector<uint32_t> merged;
-            merged.reserve(vertTris[ru].size() + vertTris[rv].size());
-            for (uint32_t t : vertTris[ru]) {
-                if (triAlive[t]) merged.push_back(t);
             }
-            for (uint32_t t : vertTris[rv]) {
-                if (triAlive[t]) merged.push_back(t);
+        };
+
+        constexpr int kMaxPasses = 6;
+        for (int pass = 0; pass < kMaxPasses && activeTris > targetTris; ++pass) {
+            if (pass > 0) {
+                rebuildEdgeQueue();
             }
-            vertTris[ru] = std::move(merged);
-            vertTris[rv].clear();
+            size_t trisBeforePass = activeTris;
+
+            while (!edgeQueue.empty() && activeTris > targetTris) {
+                EdgeCandidate top = edgeQueue.top();
+                edgeQueue.pop();
+
+                uint32_t ru = Find(Find, top.u);
+                uint32_t rv = Find(Find, top.v);
+
+                if (ru == rv) continue; // Already merged
+
+                // Always evaluate collapse candidate against current live positions on retry passes
+                glm::vec3 targetPos = top.targetPos;
+                if (pass > 0) {
+                    glm::vec3 pu = currVertices[ru].Position;
+                    glm::vec3 pv = currVertices[rv].Position;
+                    targetPos = (pu + pv) * 0.5f;
+                }
+
+                // Avoid flipping triangles
+                if (CheckNormalInversion(ru, rv, targetPos)) {
+                    // Fallback: try collapsing rv onto ru without moving ru
+                    if (!CheckNormalInversion(ru, rv, currVertices[ru].Position)) {
+                        targetPos = currVertices[ru].Position;
+                    } else if (!CheckNormalInversion(ru, rv, currVertices[rv].Position)) {
+                        targetPos = currVertices[rv].Position;
+                    } else {
+                        continue;
+                    }
+                }
+
+                // Perform collapse: merge rv into ru
+                parent[rv] = ru;
+                currVertices[ru].Position = targetPos;
+
+                // Blend attributes
+                glm::vec3 blendedNorm = currVertices[ru].Normal + currVertices[rv].Normal;
+                if (glm::length(blendedNorm) > 1e-5f) {
+                    currVertices[ru].Normal = glm::normalize(blendedNorm);
+                }
+                currVertices[ru].TexCoord = (currVertices[ru].TexCoord + currVertices[rv].TexCoord) * 0.5f;
+                currVertices[ru].Tangent  = (currVertices[ru].Tangent  + currVertices[rv].Tangent)  * 0.5f;
+                currVertices[ru].Bitangent= (currVertices[ru].Bitangent+ currVertices[rv].Bitangent)* 0.5f;
+
+                quadrics[ru] += quadrics[rv];
+
+                // Update incident triangles: mark newly degenerated triangles dead in O(1)
+                auto processDegenerate = [&](const std::vector<uint32_t>& tList) {
+                    for (uint32_t t : tList) {
+                        if (!triAlive[t]) continue;
+                        uint32_t i0 = Find(Find, workingIndices[t * 3]);
+                        uint32_t i1 = Find(Find, workingIndices[t * 3 + 1]);
+                        uint32_t i2 = Find(Find, workingIndices[t * 3 + 2]);
+                        if (i0 == i1 || i1 == i2 || i0 == i2) {
+                            triAlive[t] = false;
+                            if (activeTris > 0) activeTris--;
+                        }
+                    }
+                };
+
+                processDegenerate(vertTris[ru]);
+                processDegenerate(vertTris[rv]);
+
+                // Merge incident living triangles from rv into ru
+                std::vector<uint32_t> merged;
+                merged.reserve(vertTris[ru].size() + vertTris[rv].size());
+                for (uint32_t t : vertTris[ru]) {
+                    if (triAlive[t]) merged.push_back(t);
+                }
+                for (uint32_t t : vertTris[rv]) {
+                    if (triAlive[t]) merged.push_back(t);
+                }
+                vertTris[ru] = std::move(merged);
+                vertTris[rv].clear();
+            }
+
+            if (activeTris == trisBeforePass) {
+                break; // Converged — no more safe collapses possible
+            }
         }
 
         // 5. Build final decimated mesh

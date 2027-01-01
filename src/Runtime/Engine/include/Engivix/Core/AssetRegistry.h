@@ -81,6 +81,9 @@ namespace Engivix {
         static void ReplaceAssetReferences(AssetHandle oldHandle, AssetHandle newHandle, Scene* scene = nullptr);
         static bool SafeDeleteAsset(AssetHandle handle, AssetHandle replacementHandle = 0, Scene* scene = nullptr);
         static const char* GetAssetTypeDisplayName(AssetType type);
+        // Returns true if filePath is a raw authoring source (.fbx/.obj/.gltf/.glb) that
+        // already has a cooked engine companion (.exmesh/.exanim) or lives in an Animations folder.
+        static bool IsRawSourceWithCookedCompanion(const std::filesystem::path& filePath);
 
         using FOnThumbnailInvalidated = std::function<void(const std::string&)>;
         static void SetThumbnailInvalidatedCallback(FOnThumbnailInvalidated cb);

@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 #include "Editor/ProjectTemplates.h"
-#include "Engivix/Core/AIProjectToolkit.h"
+#include "Engivix/EditorSupport/AIProjectToolkit.h"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>

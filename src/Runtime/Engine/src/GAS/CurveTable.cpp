@@ -1,18 +1,21 @@
 #include "Engivix/GAS/CurveTable.h"
+#include <cmath>
 #include <sstream>
 #include <iomanip>
 
 namespace Engivix {
 
     float RuntimeCurve::Evaluate(float time, float defaultValue) const {
-        if (Keys.empty()) return defaultValue;
+        if (Keys.empty() || !std::isfinite(time)) return defaultValue;
         if (Keys.size() == 1 || time <= Keys.front().Time) return Keys.front().Value;
         if (time >= Keys.back().Time) return Keys.back().Value;
 
         // Binary search for interval
         auto it = std::upper_bound(Keys.begin(), Keys.end(), CurveKey(time, 0.0f));
-        size_t idx1 = std::distance(Keys.begin(), it);
-        size_t idx0 = idx1 - 1;
+        const size_t idx1 = static_cast<size_t>(std::distance(Keys.begin(), it));
+        if (idx1 == 0) return Keys.front().Value;
+        if (idx1 >= Keys.size()) return Keys.back().Value;
+        const size_t idx0 = idx1 - 1;
 
         const auto& k0 = Keys[idx0];
         const auto& k1 = Keys[idx1];
@@ -87,6 +90,7 @@ namespace Engivix {
                 try {
                     float time = std::stof(timeStr);
                     float val = std::stof(valStr);
+                    if (!std::isfinite(time) || !std::isfinite(val)) continue;
 
                     ECurveInterpMode mode = ECurveInterpMode::Linear;
                     if (std::getline(lineStream, modeStr, ',')) {

@@ -13,13 +13,15 @@ namespace Engivix {
     using json = nlohmann::json;
 
     static void SerializeEntityRecursive(Entity entity, json& outArray, std::unordered_set<entt::entity>& visited, std::unordered_map<entt::entity, int>& handleToIndex) {
+        if (!entity.IsValid()) return;
         if (visited.find(entity.GetHandle()) != visited.end()) {
-            ENG_CORE_WARN("PrefabSerializer: Circular reference detected during serialization at entity '{}'! Breaking recursion.", entity.GetComponent<TagComponent>().Tag);
+            const std::string tagName = entity.HasComponent<TagComponent>() ? entity.GetComponent<TagComponent>().Tag : "<unnamed>";
+            ENG_CORE_WARN("PrefabSerializer: Circular reference detected during serialization at entity '{}'! Breaking recursion.", tagName);
             return;
         }
         visited.insert(entity.GetHandle());
 
-        int index = (int)outArray.size();
+        const int index = static_cast<int>(outArray.size());
         handleToIndex[entity.GetHandle()] = index;
 
         json entityJson;
@@ -36,10 +38,12 @@ namespace Engivix {
 
         if (entity.HasComponent<RelationshipComponent>()) {
             auto& rc = entity.GetComponent<RelationshipComponent>();
+            auto& reg = entity.GetScene()->GetRegistry();
             entt::entity child = rc.FirstChild;
-            while (child != entt::null) {
+            while (child != entt::null && reg.valid(child)) {
                 SerializeEntityRecursive({ child, entity.GetScene() }, outArray, visited, handleToIndex);
-                child = entity.GetScene()->GetRegistry().get<RelationshipComponent>(child).NextSibling;
+                if (!reg.all_of<RelationshipComponent>(child)) break;
+                child = reg.get<RelationshipComponent>(child).NextSibling;
             }
         }
     }
@@ -75,9 +79,10 @@ namespace Engivix {
 
     Entity PrefabSerializer::DeserializeFromJSON(Scene* scene, const nlohmann::json& j, bool preserveUUIDs) {
         try {
-            if (!j.contains("entities") || !j["entities"].is_array()) return {};
+            if (!scene || !j.contains("entities") || !j["entities"].is_array()) return {};
 
             std::vector<Entity> createdEntities;
+            createdEntities.reserve(j["entities"].size());
             std::unordered_map<uint64_t, Entity> prefabIdMap;
             for (auto& entityJson : j["entities"]) {
                 Entity entity = scene->CreateEntity();

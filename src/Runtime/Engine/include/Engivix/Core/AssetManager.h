@@ -107,6 +107,7 @@ namespace Engivix {
         static void MockLoadingState(AssetHandle handle, bool loading, float progress = 0.0f);
         static uint64_t GetAssetRevision();
         static uint64_t GetHandleRevision(AssetHandle handle);
+        static void MarkHandleDirty(AssetHandle handle);
         static void ReloadAsset(AssetHandle handle);
 
         using FOnAssetReloaded = std::function<void(AssetHandle)>;

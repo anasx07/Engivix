@@ -21,7 +21,7 @@ namespace Engivix {
         m_CompiledIR.reset();
         m_UseFiberIR = false;
 
-        if (HasComponent<BlueprintComponent>()) {
+        if (GetEntity().IsValid() && HasComponent<BlueprintComponent>()) {
             auto& bc = GetComponent<BlueprintComponent>();
             if (bc.RuntimeInstance == &m_FiberContext || bc.RuntimeInstance == this) {
                 bc.RuntimeInstance = nullptr;
@@ -97,7 +97,7 @@ namespace Engivix {
         m_CompiledIR.reset();
         m_UseFiberIR = false;
 
-        if (HasComponent<BlueprintComponent>()) {
+        if (GetEntity().IsValid() && HasComponent<BlueprintComponent>()) {
             auto& bc = GetComponent<BlueprintComponent>();
             if (bc.RuntimeInstance == &m_FiberContext || bc.RuntimeInstance == this) {
                 bc.RuntimeInstance = nullptr;

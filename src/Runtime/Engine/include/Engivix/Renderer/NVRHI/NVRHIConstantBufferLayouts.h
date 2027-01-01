@@ -37,9 +37,8 @@ namespace Engivix::ShaderLayoutVerification {
     static_assert(offsetof(NVRHISceneRenderer::SceneConstantBufferData, CascadeSplits) == 960);
     static_assert(offsetof(NVRHISceneRenderer::SceneConstantBufferData, CascadeParams) == 976);
     static_assert(offsetof(NVRHISceneRenderer::SceneConstantBufferData, SpotLightSpaceMatrices) == 992);
-    static_assert(offsetof(NVRHISceneRenderer::SceneConstantBufferData, PointLightShadowParams) == 1248);
-    static_assert(offsetof(NVRHISceneRenderer::SceneConstantBufferData, RayTracingParams) == 1312);
-    static_assert(sizeof(NVRHISceneRenderer::SceneConstantBufferData) == 1328);
+    static_assert(offsetof(NVRHISceneRenderer::SceneConstantBufferData, RayTracingParams) == 1248);
+    static_assert(sizeof(NVRHISceneRenderer::SceneConstantBufferData) == 1264);
     static_assert((sizeof(NVRHISceneRenderer::SceneConstantBufferData) % 16) == 0);
 
     // 2. ObjectCB (208 bytes, 16-byte aligned) - DeferredShading.hlsl & StandardPBR.hlsl
@@ -158,7 +157,7 @@ namespace Engivix::ShaderLayoutVerification {
     static_assert(sizeof(NVRHISceneRenderer::ProceduralSkyConstantBufferData) == 192);
     static_assert((sizeof(NVRHISceneRenderer::ProceduralSkyConstantBufferData) % 16) == 0);
 
-    // 11. VolumetricFogConstantBuffer (480 bytes, 16-byte aligned) - VolumetricFog.hlsl
+    // 11. VolumetricFogConstantBuffer (576 bytes, 16-byte aligned) - VolumetricFog.hlsl
     static_assert(offsetof(NVRHISceneRenderer::VolumetricFogConstantBufferData, InvViewProj) == 0);
     static_assert(offsetof(NVRHISceneRenderer::VolumetricFogConstantBufferData, LightSpaceMatrix) == 64);
     static_assert(offsetof(NVRHISceneRenderer::VolumetricFogConstantBufferData, CameraPos) == 128);
@@ -168,7 +167,10 @@ namespace Engivix::ShaderLayoutVerification {
     static_assert(offsetof(NVRHISceneRenderer::VolumetricFogConstantBufferData, ScreenAndStepParams) == 192);
     static_assert(offsetof(NVRHISceneRenderer::VolumetricFogConstantBufferData, CascadeLightSpaceMatrices) == 208);
     static_assert(offsetof(NVRHISceneRenderer::VolumetricFogConstantBufferData, CascadeSplits) == 464);
-    static_assert(sizeof(NVRHISceneRenderer::VolumetricFogConstantBufferData) == 480);
+    static_assert(offsetof(NVRHISceneRenderer::VolumetricFogConstantBufferData, PrevViewProj) == 480);
+    static_assert(offsetof(NVRHISceneRenderer::VolumetricFogConstantBufferData, FroxelParams) == 544);
+    static_assert(offsetof(NVRHISceneRenderer::VolumetricFogConstantBufferData, FroxelGridSize) == 560);
+    static_assert(sizeof(NVRHISceneRenderer::VolumetricFogConstantBufferData) == 576);
     static_assert((sizeof(NVRHISceneRenderer::VolumetricFogConstantBufferData) % 16) == 0);
 
     // 12. VolumetricCloudsConstantBuffer (208 bytes, 16-byte aligned) - VolumetricClouds.hlsl
@@ -289,14 +291,15 @@ namespace Engivix::ShaderLayoutVerification {
     static_assert(sizeof(NVRHISceneRenderer::ParticleSimulationConstantBufferData) == 384);
     static_assert((sizeof(NVRHISceneRenderer::ParticleSimulationConstantBufferData) % 16) == 0);
 
-    // 23. ParticleRenderCB (288 bytes, 16-byte aligned) - ParticleRender.hlsl
+    // 23. ParticleRenderCB (304 bytes, 16-byte aligned) - ParticleRender.hlsl
     static_assert(offsetof(NVRHISceneRenderer::ParticleRenderConstantBufferData, View) == 0);
     static_assert(offsetof(NVRHISceneRenderer::ParticleRenderConstantBufferData, Proj) == 64);
     static_assert(offsetof(NVRHISceneRenderer::ParticleRenderConstantBufferData, ViewProj) == 128);
     static_assert(offsetof(NVRHISceneRenderer::ParticleRenderConstantBufferData, InvViewProj) == 192);
     static_assert(offsetof(NVRHISceneRenderer::ParticleRenderConstantBufferData, CameraPos) == 256);
     static_assert(offsetof(NVRHISceneRenderer::ParticleRenderConstantBufferData, ScreenParams) == 272);
-    static_assert(sizeof(NVRHISceneRenderer::ParticleRenderConstantBufferData) == 288);
+    static_assert(offsetof(NVRHISceneRenderer::ParticleRenderConstantBufferData, FlipbookParams) == 288);
+    static_assert(sizeof(NVRHISceneRenderer::ParticleRenderConstantBufferData) == 304);
     static_assert((sizeof(NVRHISceneRenderer::ParticleRenderConstantBufferData) % 16) == 0);
 
     // 24. SSSConstantBuffer (112 bytes, 16-byte aligned) - SubsurfaceScattering.hlsl

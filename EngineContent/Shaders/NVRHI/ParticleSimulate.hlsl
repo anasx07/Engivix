@@ -90,6 +90,7 @@ void ParticleSimulateCS(uint3 DTid : SV_DispatchThreadID)
     // -------------------------------------------------------------
     if (p.Age >= p.Lifetime || p.Lifetime <= 0.0f)
     {
+        bool firstSpawn = (p.Lifetime <= 0.0f);
         float3 rnd = Hash3(seed);
         float3 rndDir = rnd * 2.0f - 1.0f;
         if (length(rndDir) > 0.001f) rndDir = normalize(rndDir);
@@ -120,8 +121,8 @@ void ParticleSimulateCS(uint3 DTid : SV_DispatchThreadID)
         }
         else if (particleType == 2) // Fire
         {
-            p.Position = g_EmitterPos.xyz + float3(rnd.x - 0.5f, 0.0f, rnd.z - 0.5f) * 0.4f;
-            p.Velocity = float3((rnd.x - 0.5f) * spread * 2.0f, speed * (0.8f + 0.4f * rnd.y), (rnd.z - 0.5f) * spread * 2.0f);
+            p.Position = g_EmitterPos.xyz + float3(rnd.x - 0.5f, 0.0f, rnd.z - 0.5f) * 0.22f;
+            p.Velocity = float3((rnd.x - 0.5f) * spread * 1.4f, speed * (0.8f + 0.4f * rnd.y), (rnd.z - 0.5f) * spread * 1.4f);
         }
         else if (particleType == 3) // Rain
         {
@@ -136,6 +137,15 @@ void ParticleSimulateCS(uint3 DTid : SV_DispatchThreadID)
         {
             p.Position = g_EmitterPos.xyz;
             p.Velocity = rndDir * speed;
+        }
+
+        // Stagger initial particle ages so emitters start as a full continuous plume instead of a single blob
+        if (firstSpawn)
+        {
+            float stagger = Hash(seed + 409u);
+            p.Age = stagger * p.Lifetime;
+            p.Position += p.Velocity * (p.Age * 0.65f);
+            p.Color = lerp(g_ColorStart, g_ColorEnd, stagger);
         }
 
         g_Particles[particleIdx] = p;

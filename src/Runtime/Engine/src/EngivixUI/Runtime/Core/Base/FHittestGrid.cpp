@@ -1,5 +1,6 @@
 #include "EngivixUI/Runtime/Core/Base/FHittestGrid.h"
 #include "EngivixUI/Runtime/Core/Base/SWidget.h"
+#include <cmath>
 
 namespace Engivix::UI {
 
@@ -8,6 +9,11 @@ FHittestGrid::FHittestGrid() {
 }
 
 void FHittestGrid::SetHittestArea(const glm::vec2& origin, const glm::vec2& size, const glm::vec2& cellSize) {
+    if (!std::isfinite(origin.x) || !std::isfinite(origin.y) ||
+        !std::isfinite(size.x) || !std::isfinite(size.y) ||
+        !std::isfinite(cellSize.x) || !std::isfinite(cellSize.y)) {
+        return;
+    }
     m_gridOrigin = origin;
     m_gridSize = glm::max(size, glm::vec2(1.0f, 1.0f));
     m_cellSize = glm::max(cellSize, glm::vec2(1.0f, 1.0f));
@@ -32,12 +38,16 @@ void FHittestGrid::Clear() {
 }
 
 void FHittestGrid::ReallocateCells() {
-    m_numColumns = std::max(1, static_cast<int>(std::ceil(m_gridSize.x / m_cellSize.x)));
-    m_numRows = std::max(1, static_cast<int>(std::ceil(m_gridSize.y / m_cellSize.y)));
-    m_cells.assign(static_cast<size_t>(m_numColumns * m_numRows), {});
+    constexpr int kMaxGridDim = 1024;
+    m_numColumns = std::clamp(static_cast<int>(std::ceil(m_gridSize.x / m_cellSize.x)), 1, kMaxGridDim);
+    m_numRows = std::clamp(static_cast<int>(std::ceil(m_gridSize.y / m_cellSize.y)), 1, kMaxGridDim);
+    m_cells.assign(static_cast<size_t>(m_numColumns) * static_cast<size_t>(m_numRows), {});
 }
 
 glm::ivec2 FHittestGrid::GetCellCoordinate(const glm::vec2& point) const {
+    if (!std::isfinite(point.x) || !std::isfinite(point.y)) {
+        return { -1, -1 };
+    }
     int col = static_cast<int>(std::floor((point.x - m_gridOrigin.x) / m_cellSize.x));
     int row = static_cast<int>(std::floor((point.y - m_gridOrigin.y) / m_cellSize.y));
     return { col, row };
@@ -105,6 +115,9 @@ bool FHittestGrid::ContainsWidget(const SWidget* widget) const {
 }
 
 Ref<SWidget> FHittestGrid::FindChildUnderPosition(const glm::vec2& cursorPosition, bool bIncludeSelfHitTestInvisible) const {
+    if (!std::isfinite(cursorPosition.x) || !std::isfinite(cursorPosition.y)) {
+        return nullptr;
+    }
     glm::ivec2 coord = GetCellCoordinate(cursorPosition);
     if (!IsValidCellCoord(coord.x, coord.y)) {
         return nullptr;

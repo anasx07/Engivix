@@ -530,7 +530,9 @@ namespace Engivix {
             tasks.swap(m_mainThreadTasks);
         }
         for (auto& task : tasks) {
-            if (task) task();
+            if (task) {
+                ExecuteInlineWork(task, "main thread task");
+            }
         }
 
         CleanupFinishedTasks();

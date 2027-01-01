@@ -5,6 +5,10 @@
 #include "Engivix/Animation/SkeletalAnimation.h"
 #include "Engivix/Animation/BlendSpace2D.h"
 #include "Engivix/UI/IGUI.h"
+#include "Engivix/Core/VFS.h"
+#include <nlohmann/json.hpp>
+#include <filesystem>
+#include <fstream>
 
 namespace Engivix {
 
@@ -97,13 +101,17 @@ namespace Engivix {
         RuntimeAnimator->CrossFade(targetClip, duration, loop);
         IsPlaying = true;
         IsLooping = loop;
-        if (targetClip) TargetAnimationPath = targetClip->FilePath;
+        if (targetClip) {
+            TargetAnimationPath = targetClip->FilePath;
+            CurrentAnimationPath = targetClip->FilePath;
+        }
     }
 
     void AnimatorComponent::CrossFade(const std::string& targetAnimPath, Ref<Skeleton> skeleton, float duration, bool loop) {
         if (!RuntimeAnimator) RuntimeAnimator = CreateRef<Animator>(skeleton);
         else if (skeleton && !RuntimeAnimator->GetSkeleton()) RuntimeAnimator->SetSkeleton(skeleton);
         TargetAnimationPath = targetAnimPath;
+        CurrentAnimationPath = targetAnimPath;
         IsPlaying = true;
         IsLooping = loop;
         if (skeleton) {
@@ -239,5 +247,140 @@ namespace Engivix {
     DecalComponent& DecalComponent::operator=(const DecalComponent&) = default;
     DecalComponent::DecalComponent(DecalComponent&&) noexcept = default;
     DecalComponent& DecalComponent::operator=(DecalComponent&&) noexcept = default;
+
+    bool VehicleComponent::SaveToAsset(const std::string& path) const {
+        if (path.empty()) return false;
+        std::string resolvedPath = path;
+        if (!std::filesystem::path(resolvedPath).is_absolute()) {
+            std::string v = VFS::Resolve(path);
+            if (!v.empty()) {
+                resolvedPath = v;
+            } else if (!VFS::GetActiveProjectRoot().empty()) {
+                resolvedPath = (std::filesystem::path(VFS::GetActiveProjectRoot()) / path).generic_string();
+            }
+        }
+        std::error_code ec;
+        const std::filesystem::path fsPath(resolvedPath);
+        if (fsPath.has_parent_path()) {
+            std::filesystem::create_directories(fsPath.parent_path(), ec);
+        }
+
+        nlohmann::json j;
+        j["type"] = "EngivixVehicleConfig";
+        j["version"] = 1;
+        j["PhysicsMode"] = PhysicsMode;
+        j["Preset"] = Preset;
+        j["DriveType"] = DriveType;
+        j["MaxSpeed"] = MaxSpeed;
+        j["Acceleration"] = Acceleration;
+        j["BrakeForce"] = BrakeForce;
+        j["ReverseSpeed"] = ReverseSpeed;
+        j["LateralGrip"] = LateralGrip;
+        j["DriftLateralGrip"] = DriftLateralGrip;
+        j["WheelRadius"] = WheelRadius;
+        j["SuspensionRestLength"] = SuspensionRestLength;
+        j["SuspensionStiffness"] = SuspensionStiffness;
+        j["SuspensionDamper"] = SuspensionDamper;
+        j["MaxSteerAngle"] = MaxSteerAngle;
+        j["SteerSpeed"] = SteerSpeed;
+        j["HighSpeedSteerScale"] = HighSpeedSteerScale;
+        j["AerodynamicDrag"] = AerodynamicDrag;
+        j["AirGravity"] = AirGravity;
+        j["Downforce"] = Downforce;
+        j["MaxRampLaunchSpeed"] = MaxRampLaunchSpeed;
+        j["RollingResistance"] = RollingResistance;
+        j["NumGears"] = NumGears;
+        j["IdleRPM"] = IdleRPM;
+        j["RedlineRPM"] = RedlineRPM;
+        j["FinalDriveRatio"] = FinalDriveRatio;
+        j["DifferentialBias"] = DifferentialBias;
+        j["DriftYawBoost"] = DriftYawBoost;
+        j["MaxBodyRollDeg"] = MaxBodyRollDeg;
+        j["SquatDiveScale"] = SquatDiveScale;
+        j["AntiRollStiffness"] = AntiRollStiffness;
+        j["WheelInertia"] = WheelInertia;
+        j["CenterOfMassHeight"] = CenterOfMassHeight;
+        j["UseSphereCastWheels"] = UseSphereCastWheels;
+        j["AllowFlipRecovery"] = AllowFlipRecovery;
+        j["AutoFlipDelay"] = AutoFlipDelay;
+        j["EnableCombinedSlipEllipse"] = EnableCombinedSlipEllipse;
+        j["TorqueCurvePeakRPMRatio"] = TorqueCurvePeakRPMRatio;
+        j["ShiftDuration"] = ShiftDuration;
+        j["ClutchKickBoost"] = ClutchKickBoost;
+        j["EnableDopplerAudio"] = EnableDopplerAudio;
+        j["DopplerStrength"] = DopplerStrength;
+
+        std::ofstream out(fsPath, std::ios::out | std::ios::trunc);
+        if (!out.is_open()) return false;
+        out << j.dump(4);
+        return out.good();
+    }
+
+    bool VehicleComponent::LoadFromAsset(const std::string& path) {
+        if (path.empty()) return false;
+        std::string resolvedPath = path;
+        if (!std::filesystem::path(resolvedPath).is_absolute()) {
+            std::string v = VFS::Resolve(path);
+            if (!v.empty()) {
+                resolvedPath = v;
+            } else if (!VFS::GetActiveProjectRoot().empty()) {
+                resolvedPath = (std::filesystem::path(VFS::GetActiveProjectRoot()) / path).generic_string();
+            }
+        }
+        std::ifstream in(resolvedPath);
+        if (!in.is_open()) return false;
+        try {
+            nlohmann::json j;
+            in >> j;
+            auto getF = [&](const char* k, float& dst) { if (j.contains(k) && j[k].is_number()) dst = j[k].get<float>(); };
+            auto getI = [&](const char* k, int& dst)   { if (j.contains(k) && j[k].is_number_integer()) dst = j[k].get<int>(); };
+            auto getB = [&](const char* k, bool& dst)  { if (j.contains(k) && j[k].is_boolean()) dst = j[k].get<bool>(); };
+            getI("PhysicsMode", PhysicsMode);
+            getI("Preset", Preset);
+            LastAppliedPreset = Preset;
+            getI("DriveType", DriveType);
+            getF("MaxSpeed", MaxSpeed);
+            getF("Acceleration", Acceleration);
+            getF("BrakeForce", BrakeForce);
+            getF("ReverseSpeed", ReverseSpeed);
+            getF("LateralGrip", LateralGrip);
+            getF("DriftLateralGrip", DriftLateralGrip);
+            getF("WheelRadius", WheelRadius);
+            getF("SuspensionRestLength", SuspensionRestLength);
+            getF("SuspensionStiffness", SuspensionStiffness);
+            getF("SuspensionDamper", SuspensionDamper);
+            getF("MaxSteerAngle", MaxSteerAngle);
+            getF("SteerSpeed", SteerSpeed);
+            getF("HighSpeedSteerScale", HighSpeedSteerScale);
+            getF("AerodynamicDrag", AerodynamicDrag);
+            getF("AirGravity", AirGravity);
+            getF("Downforce", Downforce);
+            getF("MaxRampLaunchSpeed", MaxRampLaunchSpeed);
+            getF("RollingResistance", RollingResistance);
+            getI("NumGears", NumGears);
+            getF("IdleRPM", IdleRPM);
+            getF("RedlineRPM", RedlineRPM);
+            getF("FinalDriveRatio", FinalDriveRatio);
+            getF("DifferentialBias", DifferentialBias);
+            getF("DriftYawBoost", DriftYawBoost);
+            getF("MaxBodyRollDeg", MaxBodyRollDeg);
+            getF("SquatDiveScale", SquatDiveScale);
+            getF("AntiRollStiffness", AntiRollStiffness);
+            getF("WheelInertia", WheelInertia);
+            getF("CenterOfMassHeight", CenterOfMassHeight);
+            getB("UseSphereCastWheels", UseSphereCastWheels);
+            getB("AllowFlipRecovery", AllowFlipRecovery);
+            getF("AutoFlipDelay", AutoFlipDelay);
+            getB("EnableCombinedSlipEllipse", EnableCombinedSlipEllipse);
+            getF("TorqueCurvePeakRPMRatio", TorqueCurvePeakRPMRatio);
+            getF("ShiftDuration", ShiftDuration);
+            getF("ClutchKickBoost", ClutchKickBoost);
+            getB("EnableDopplerAudio", EnableDopplerAudio);
+            getF("DopplerStrength", DopplerStrength);
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
 
 }

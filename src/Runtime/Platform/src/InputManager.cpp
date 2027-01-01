@@ -13,9 +13,9 @@ namespace Engivix {
 
     void InputManager::PollGamepads() {
         for (int gp = 0; gp < InputState::MAX_GAMEPADS; gp++) {
-            GLFWgamepadstate glfwState;
+            GLFWgamepadstate glfwState{};
+            auto& gpState = m_InputState.Gamepads[gp];
             if (glfwGetGamepadState(gp, &glfwState)) {
-                auto& gpState = m_InputState.Gamepads[gp];
                 gpState.Connected = true;
                 gpState.LeftStick = {glfwState.axes[GLFW_GAMEPAD_AXIS_LEFT_X], glfwState.axes[GLFW_GAMEPAD_AXIS_LEFT_Y]};
                 gpState.RightStick = {glfwState.axes[GLFW_GAMEPAD_AXIS_RIGHT_X], glfwState.axes[GLFW_GAMEPAD_AXIS_RIGHT_Y]};
@@ -27,9 +27,13 @@ namespace Engivix {
                 for (int axis = 0; axis < GamepadState::MAX_AXES && axis < 6; axis++) {
                     gpState.Axes[axis] = glfwState.axes[axis];
                 }
-                gpState.Name = glfwGetGamepadName(gp) ? glfwGetGamepadName(gp) : "";
-            } else {
-                m_InputState.Gamepads[gp].Connected = false;
+                const char* name = glfwGetGamepadName(gp);
+                const char* safeName = name ? name : "";
+                if (gpState.Name != safeName) {
+                    gpState.Name = safeName;
+                }
+            } else if (gpState.Connected) {
+                gpState = GamepadState{};
             }
         }
     }

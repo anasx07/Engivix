@@ -12,10 +12,36 @@ set(EDITOR_CORE_SRC ${EDITOR_SRC})
 list(FILTER EDITOR_CORE_SRC EXCLUDE REGEX ".*/Main\\.cpp")
 list(REMOVE_DUPLICATES EDITOR_CORE_SRC)
 
+add_library(EngivixEditorSupport SHARED
+    Support/AIProjectToolkit.cpp
+    Support/SmartAssetPipeline.cpp
+    Support/SmartBuildStripper.cpp
+    Support/AutoSaveManager.cpp
+)
+target_include_directories(EngivixEditorSupport
+    PUBLIC include
+)
+target_link_libraries(EngivixEditorSupport
+    PUBLIC Engine
+    PRIVATE lua_lib
+)
+target_compile_definitions(EngivixEditorSupport PRIVATE ENG_PLATFORM_WINDOWS ENG_EXCLUDE_ENTRY_POINT)
+set_target_properties(EngivixEditorSupport PROPERTIES
+    WINDOWS_EXPORT_ALL_SYMBOLS OFF
+    OUTPUT_NAME "EngivixEditorSupport"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+)
+if(MSVC)
+    target_compile_options(EngivixEditorSupport PRIVATE /FS /bigobj /utf-8)
+endif()
+
 add_library(EngivixEditorCore SHARED ${EDITOR_CORE_SRC} ${EDITOR_HDR})
 target_include_directories(EngivixEditorCore PUBLIC include include/Editor src PRIVATE "${CMAKE_SOURCE_DIR}/src/Runtime/Engine/include")
 target_link_libraries(EngivixEditorCore PRIVATE
     Engine
+    EngivixEditorSupport
     Engivix.Renderer
     EngivixUI_Editor
 )
@@ -65,6 +91,7 @@ add_executable(EngivixEditor
 target_include_directories(EngivixEditor PUBLIC include include/Editor src PRIVATE "${CMAKE_SOURCE_DIR}/src/Runtime/Engine/include")
 target_link_libraries(EngivixEditor PRIVATE
     Engine
+    EngivixEditorSupport
     Engivix.Renderer
     EngivixUI_Editor
     EngivixEditorCore

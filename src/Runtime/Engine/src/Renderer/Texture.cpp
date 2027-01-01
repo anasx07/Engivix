@@ -11,6 +11,7 @@
 #include <cstring>
 #include <fstream>
 #include <filesystem>
+#include <limits>
 #include <nlohmann/json.hpp>
 #define STB_IMAGE_RESIZE_IMPLEMENTATION
 #include <stb_image_resize2.h>
@@ -152,6 +153,10 @@ namespace Engivix {
                 bytes = VFS::ReadFile(resolved);
             }
             if (!bytes.empty()) {
+                if (bytes.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+                    ENG_CORE_ERROR("Texture file too large for stbi_load_from_memory: {} ({} bytes)", path, bytes.size());
+                    return nullptr;
+                }
                 return stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, &channels, 0);
             }
             return nullptr;
@@ -194,11 +199,16 @@ namespace Engivix {
             }
 
             // Manual flip to be thread-safe
-            int rowSize = width * channels;
-            for (int y = 0; y < height / 2; ++y) {
+            if (width <= 0 || height <= 0) {
+                ENG_CORE_ERROR("Invalid texture dimensions ({0}x{1}) for image: {2}", width, height, path);
+                stbi_image_free(data);
+                return;
+            }
+            const size_t rowSize = static_cast<size_t>(width) * static_cast<size_t>(channels);
+            for (size_t y = 0; y < static_cast<size_t>(height) / 2; ++y) {
                 stbi_uc* row1 = data + y * rowSize;
-                stbi_uc* row2 = data + (height - 1 - y) * rowSize;
-                for (int x = 0; x < rowSize; ++x) std::swap(row1[x], row2[x]);
+                stbi_uc* row2 = data + (static_cast<size_t>(height) - 1 - y) * rowSize;
+                for (size_t x = 0; x < rowSize; ++x) std::swap(row1[x], row2[x]);
             }
 
             TaskScheduler::Get().EnqueueMainThread([this, data, width, height, channels, alive, path = m_Path]() {
@@ -696,7 +706,7 @@ namespace Engivix {
         m_Alive = std::make_shared<bool>(true);
 
         TaskScheduler::Get().Enqueue([this, path, depth, alive = m_Alive]() {
-            int stripWidth, stripHeight, channels;
+            int stripWidth = 0, stripHeight = 0, channels = 0;
             stbi_uc* data = stbi_load(path.c_str(), &stripWidth, &stripHeight, &channels, 0);
             if (!data) {
                 ENG_CORE_ERROR("Texture3D: failed to load strip image asynchronously: {0}", path);
@@ -714,22 +724,23 @@ namespace Engivix {
                 return;
             }
 
-            if (stripWidth % (int)depth != 0) {
-                ENG_CORE_ERROR("Texture3D: strip width ({0}) not evenly divisible by depth ({1})", stripWidth, depth);
+            if (depth == 0 || stripWidth <= 0 || stripHeight <= 0 ||
+                static_cast<uint32_t>(stripWidth) % depth != 0) {
+                ENG_CORE_ERROR("Texture3D: invalid strip dimensions ({0}x{1}) for depth ({2})", stripWidth, stripHeight, depth);
                 stbi_image_free(data);
                 return;
             }
 
-            uint32_t sliceW = (uint32_t)(stripWidth / (int)depth);
-            uint32_t sliceH = (uint32_t)stripHeight;
+            const uint32_t sliceW = static_cast<uint32_t>(stripWidth) / depth;
+            const uint32_t sliceH = static_cast<uint32_t>(stripHeight);
 
-            uint32_t slicePixels = sliceW * sliceH * (uint32_t)channels;
-            std::vector<stbi_uc> packed(slicePixels * depth);
+            const size_t slicePixels = static_cast<size_t>(sliceW) * static_cast<size_t>(sliceH) * static_cast<size_t>(channels);
+            std::vector<stbi_uc> packed(slicePixels * static_cast<size_t>(depth));
             for (uint32_t z = 0; z < depth; ++z) {
                 for (uint32_t row = 0; row < sliceH; ++row) {
-                    const stbi_uc* src = data + (row * stripWidth + z * sliceW) * channels;
-                    stbi_uc*       dst = packed.data() + (z * sliceH + row) * sliceW * channels;
-                    std::memcpy(dst, src, sliceW * channels);
+                    const stbi_uc* src = data + (static_cast<size_t>(row) * static_cast<size_t>(stripWidth) + static_cast<size_t>(z) * static_cast<size_t>(sliceW)) * static_cast<size_t>(channels);
+                    stbi_uc*       dst = packed.data() + (static_cast<size_t>(z) * static_cast<size_t>(sliceH) + static_cast<size_t>(row)) * static_cast<size_t>(sliceW) * static_cast<size_t>(channels);
+                    std::memcpy(dst, src, static_cast<size_t>(sliceW) * static_cast<size_t>(channels));
                 }
             }
             stbi_image_free(data);

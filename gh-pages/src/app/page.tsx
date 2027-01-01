@@ -17,7 +17,10 @@ import {
   BookOpen, 
   Code,
   Check,
-  Copy
+  Copy,
+  Volume2,
+  Users,
+  Wand2
 } from "lucide-react";
 
 export default function Home() {
@@ -579,6 +582,209 @@ void SetupCharacter(Engivix::Entity hero) {
                 {copiedText === "tut-bt-json" ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
               </button>
             </div>
+          </div>
+        </div>
+      )
+    },
+    {
+      id: "nedo-cloth",
+      title: "NeDO GPU Cloth Simulation",
+      icon: <Layers className="w-5 h-5" />,
+      description: "Cross-GPU real-time cloth simulation powered by NVIDIA NeDO (Neural Deformable Optimizer) in NVRHI HLSL Compute Shaders, with an automatic built-in XPBD/VBD fallback.",
+      content: (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="bg-zinc-900/50 border border-zinc-800 p-5 rounded-xl">
+              <h3 className="text-white font-semibold mb-2 flex items-center gap-2">
+                <Cpu className="w-4 h-4 text-emerald-400" /> Cross-GPU NVRHI Compute
+              </h3>
+              <p className="text-zinc-400 text-sm leading-relaxed">
+                Runs directly in HLSL Compute Shaders (<code className="text-emerald-300">NeDOClothSimulate.hlsl</code>) across D3D12, D3D11, and Vulkan with zero external ML runtime dependencies.
+              </p>
+            </div>
+            <div className="bg-zinc-900/50 border border-zinc-800 p-5 rounded-xl">
+              <h3 className="text-white font-semibold mb-2 flex items-center gap-2">
+                <BrainCircuit className="w-4 h-4 text-cyan-400" /> Neural + XPBD Fallback
+              </h3>
+              <p className="text-zinc-400 text-sm leading-relaxed">
+                Load compact <code className="text-cyan-300">.nedo</code> binary weights (~110K params) for learned GNN iterative optimization, or leave <code className="text-cyan-300">WeightsPath</code> empty to use the built-in XPBD fallback immediately.
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <h3 className="text-white font-semibold text-base">1. Attach ClothComponent to an Entity (C++)</h3>
+            <div className="relative bg-zinc-950 border border-zinc-800 rounded-xl p-4 font-mono text-xs text-zinc-300">
+              <pre className="overflow-x-auto">{`auto entity = scene->CreateEntity("FlagCloth");
+auto& cloth = entity.AddComponent<Engivix::ClothComponent>();
+cloth.Enabled = true;
+cloth.Gravity = { 0.0f, -9.81f, 0.0f };
+cloth.Wind = { 2.0f, 0.0f, 0.5f };
+cloth.Stiffness = 0.85f;
+cloth.SolverIterations = 8;
+cloth.Substeps = 2;
+cloth.PinnedVertices = { 0, 1 };
+
+// Optional: load exported NeDO neural weights (empty = XPBD fallback)
+cloth.WeightsPath = "Content/Cloth/nedo_cloth.nedo";`}</pre>
+              <button
+                onClick={() => copyToClipboard(`auto entity = scene->CreateEntity("FlagCloth");\nauto& cloth = entity.AddComponent<Engivix::ClothComponent>();\ncloth.Enabled = true;\ncloth.Gravity = { 0.0f, -9.81f, 0.0f };\ncloth.Wind = { 2.0f, 0.0f, 0.5f };\ncloth.Stiffness = 0.85f;\ncloth.SolverIterations = 8;\ncloth.Substeps = 2;\ncloth.PinnedVertices = { 0, 1 };\ncloth.WeightsPath = "Content/Cloth/nedo_cloth.nedo";`, "nedo-cpp")}
+                className="absolute top-3 right-3 text-zinc-500 hover:text-white transition-colors"
+              >
+                {copiedText === "nedo-cpp" ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <h3 className="text-white font-semibold text-base">2. Per-Frame GPU Compute Pipeline</h3>
+            <div className="bg-zinc-900/40 border border-zinc-800 rounded-xl p-4 text-sm text-zinc-300 space-y-2">
+              <p><strong className="text-white">Pass 1 — CS_PredictPositions:</strong> Semi-implicit Euler integration with gravity, wind, damping, and pinned vertex constraints.</p>
+              <p><strong className="text-white">Pass 2 — CS_NeDOStep / CS_SolveXPBD:</strong> Runs learned NeDO iterative optimization when <code className="text-emerald-300">.nedo</code> weights are loaded (or XPBD edge relaxation fallback), interleaved with penetration-free floor and sphere collision truncation.</p>
+              <p><strong className="text-white">Pass 3 — CS_FinalizeVelocities:</strong> Recomputes vertex velocities from solved positions and exposes the GPU buffer via <code className="text-cyan-300">renderer.GetClothSolver(entityID)-&gt;GetPositionsBuffer()</code>.</p>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <h3 className="text-white font-semibold text-base">3. Export Weights from NVIDIA NeDO (PyTorch → .nedo)</h3>
+            <div className="relative bg-zinc-950 border border-zinc-800 rounded-xl p-4 font-mono text-xs text-zinc-300">
+              <pre className="overflow-x-auto">{`# Convert a zhojyu/nedo PyTorch checkpoint (.pt / .pth) to Engivix .nedo format:
+python Tools/export_nedo_weights.py --input nedo_checkpoint.pt --output Content/Cloth/nedo_cloth.nedo
+
+# Or generate a valid demo .nedo file without PyTorch:
+python Tools/export_nedo_weights.py --demo --output scratch/demo_cloth.nedo`}</pre>
+              <button
+                onClick={() => copyToClipboard(`python Tools/export_nedo_weights.py --input nedo_checkpoint.pt --output Content/Cloth/nedo_cloth.nedo`, "nedo-export")}
+                className="absolute top-3 right-3 text-zinc-500 hover:text-white transition-colors"
+              >
+                {copiedText === "nedo-export" ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+        </div>
+      )
+    },
+    {
+      id: "ribbon-trail",
+      title: "Ribbon Trail VFX",
+      icon: <Wand2 className="w-5 h-5 text-violet-400" />,
+      description: "Generic arc-interpolated ribbon trail VFX (compatible with Rigmatik animforge.effect.export presets) — works for sword slashes, car taillights, football power shots, and spells with automatic HDR Bloom.",
+      content: (
+        <div className="space-y-6">
+          <div className="bg-zinc-900/50 border border-zinc-800 p-5 rounded-xl space-y-2">
+            <h3 className="text-white font-semibold flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-violet-400" /> Where to Find It in the Editor
+            </h3>
+            <ol className="list-decimal list-inside text-zinc-300 text-sm space-y-1.5">
+              <li>Select any actor (e.g. a sword attached via <code className="font-mono bg-zinc-800 px-1 rounded">SocketAttachmentComponent</code>, a car, or a projectile).</li>
+              <li>In the <strong>Details Panel</strong>, click the green <strong>+ Add</strong> button → <strong>Ribbon Trail</strong>.</li>
+              <li>Click one of the <strong>6 1-click Rigmatik presets</strong>: <code className="font-mono bg-zinc-800 px-1 rounded">Sword</code>, <code className="font-mono bg-zinc-800 px-1 rounded">Fire</code>, <code className="font-mono bg-zinc-800 px-1 rounded">Frost</code>, <code className="font-mono bg-zinc-800 px-1 rounded">Neon</code>, <code className="font-mono bg-zinc-800 px-1 rounded">Arcane</code>, or <code className="font-mono bg-zinc-800 px-1 rounded">Blood</code>.</li>
+              <li>Toggle <strong>Emitting</strong> on/off during attack windows (or from C++/Lua). When turned off, the trail freezes and plays a burn-edge breakup fade.</li>
+            </ol>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="bg-zinc-900/50 border border-zinc-800 p-5 rounded-xl space-y-2">
+              <h4 className="text-white font-semibold text-sm">Import Any Rigmatik Preset (.json)</h4>
+              <p className="text-zinc-400 text-xs leading-relaxed">
+                Paste the path to any Rigmatik <code className="text-zinc-200 font-mono">animforge.effect.export</code> JSON file into the <strong>Rigmatik JSON</strong> field in Details. Engivix auto-loads base/mid/tip colors, layers, reach, width, noise, flow speed, erosion, rim glow, and lifetime directly into the native <code className="text-zinc-200 font-mono">RibbonTrail.hlsl</code> shader.
+              </p>
+            </div>
+            <div className="bg-zinc-900/50 border border-zinc-800 p-5 rounded-xl space-y-2">
+              <h4 className="text-white font-semibold text-sm">Expert Settings (Click &ldquo;Expert&rdquo;)</h4>
+              <p className="text-zinc-400 text-xs leading-relaxed">
+                Exposes <code className="text-zinc-200 font-mono">Width</code>, <code className="text-zinc-200 font-mono">Reach</code>, <code className="text-zinc-200 font-mono">Intensity</code> (drives HDR Bloom), <code className="text-zinc-200 font-mono">Flow Speed</code>, <code className="text-zinc-200 font-mono">Erosion</code>, <code className="text-zinc-200 font-mono">Rim Glow</code>, <code className="text-zinc-200 font-mono">Noise Scale</code>, and <code className="text-zinc-200 font-mono">Ground Clip Y</code>. Fast swings use 3° spherical arc interpolation so trails stay round even at low FPS.
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-black border border-zinc-800 p-4 rounded-lg relative font-mono text-xs text-zinc-300">
+            <pre className="overflow-x-auto">{`// Toggle a RibbonTrailComponent from C++ gameplay code:
+auto& trail = entity.GetComponent<RibbonTrailComponent>();
+trail.Preset = static_cast<int>(RibbonTrailPreset::Arcane);
+trail.Emitting = isAttacking; // freezes & fades automatically on false`}</pre>
+          </div>
+        </div>
+      )
+    },
+    {
+      id: "audio-p5",
+      title: "Vehicle Audio & Audio Cues",
+      icon: <Volume2 className="w-5 h-5 text-amber-400" />,
+      description: "Data-driven .excue Sound Cue containers with weighted anti-repeat randomization, plus a zero-WAV procedural Forza/FMOD-style Vehicle RPM Synthesizer.",
+      content: (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="bg-zinc-900/50 border border-zinc-800 p-5 rounded-xl space-y-2">
+              <h3 className="text-white font-semibold text-sm">Vehicle Audio (Zero .wav Required)</h3>
+              <ol className="list-decimal list-inside text-zinc-400 text-xs space-y-1.5">
+                <li>Select your car entity (with <code className="text-zinc-200 font-mono">VehicleComponent</code>).</li>
+                <li>Click the green <strong>+ Add</strong> button → <strong>Vehicle Audio</strong>.</li>
+                <li>Pick a 1-click preset: <strong>Inline 4</strong>, <strong>V6 Sport</strong>, <strong>V8 Muscle</strong>, or <strong>Electric EV</strong>.</li>
+                <li>Watch the live <strong>Freq: XX Hz</strong> readout react to <code className="text-zinc-200 font-mono">EngineRPM</code>, gear shifts (upshift exhaust pop), and redline rev-limiter stutter.</li>
+                <li>Click <strong>Expert</strong> to tune <code className="text-zinc-200 font-mono">Idle RPM</code>, <code className="text-zinc-200 font-mono">Redline RPM</code>, <code className="text-zinc-200 font-mono">Exhaust Rasp</code>, and <code className="text-zinc-200 font-mono">Turbo Whine</code>.</li>
+              </ol>
+            </div>
+            <div className="bg-zinc-900/50 border border-zinc-800 p-5 rounded-xl space-y-2">
+              <h3 className="text-white font-semibold text-sm">Audio Cue Containers (.excue)</h3>
+              <p className="text-zinc-400 text-xs leading-relaxed">
+                Group multiple sound variants into a single <code className="text-zinc-200 font-mono">.excue</code> JSON asset with weighted random selection, <strong>AvoidLastIndex</strong> anti-repetition, volume/pitch randomization, cooldown throttling, and concurrency caps. Automatically preserved by Shipping packaging (<code className="text-zinc-200 font-mono">SmartBuildStripper</code>).
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-black border border-zinc-800 p-4 rounded-lg relative font-mono text-xs text-zinc-300">
+            <pre className="overflow-x-auto">{`-- Play .excue Sound Cue & control pitch from Lua:
+local h = Audio.PlayCue("Content/Audio/FootstepStone.excue", 0.9)
+Audio.PlayCueAt("Content/Audio/SwordImpact.excue", x, y, z, 1.0)
+Audio.SetPitch(h, 1.08)`}</pre>
+            <button
+              onClick={() => copyToClipboard(`local h = Audio.PlayCue("Content/Audio/FootstepStone.excue", 0.9)\nAudio.PlayCueAt("Content/Audio/SwordImpact.excue", x, y, z, 1.0)\nAudio.SetPitch(h, 1.08)`, "audio-lua")}
+              className="absolute top-3 right-3 text-zinc-500 hover:text-white transition-colors"
+            >
+              {copiedText === "audio-lua" ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+            </button>
+          </div>
+        </div>
+      )
+    },
+    {
+      id: "vat-crowds",
+      title: "VAT Crowds & Smart Assets",
+      icon: <Users className="w-5 h-5 text-sky-400" />,
+      description: "Render 2,000–20,000 animated stadium spectators in 1 single instanced GPU draw call with accurate water reflection & refraction, plus automatic Source-vs-Cooked asset management.",
+      content: (
+        <div className="space-y-6">
+          <div className="bg-zinc-900/50 border border-zinc-800 p-5 rounded-xl space-y-2">
+            <h3 className="text-white font-semibold text-sm">How to Use Stadium Crowd (VAT)</h3>
+            <ol className="list-decimal list-inside text-zinc-300 text-xs space-y-1.5">
+              <li>Open <strong>Place Actors → Visuals &amp; Volumes → Stadium Crowd (VAT)</strong> and drop it into your level.</li>
+              <li>In <strong>Details Panel</strong>, choose a <strong>Fan Mesh</strong> (built-in primitives or any rigged character mesh — loaded via <code className="font-mono bg-zinc-800 px-1 rounded">StructuredBuffer</code>, zero 16K vertex cap!).</li>
+              <li>Optionally assign an <code className="font-mono bg-zinc-800 px-1 rounded">.exanim</code> in <strong>Expert</strong> settings and click <strong>Bake .exvat from Mesh + Anim</strong> to animate all 2,000+ fans in sync/phase-offset.</li>
+              <li><strong>Water Reflections:</strong> The VAT crowd pass executes before Water / Planar Reflection and mirrors in 1 instanced draw call into <code className="font-mono bg-zinc-800 px-1 rounded">PlanarReflectionFB</code> so fans accurately reflect and refract on water surfaces.</li>
+            </ol>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="bg-zinc-900/50 border border-zinc-800 p-5 rounded-xl space-y-2">
+              <h4 className="text-white font-semibold text-sm">Show Raw Sources &amp; Auto Re-import</h4>
+              <p className="text-zinc-400 text-xs leading-relaxed">
+                Imported raw <code className="text-zinc-200 font-mono">.fbx</code>/<code className="text-zinc-200 font-mono">.obj</code> files with cooked companions (<code className="text-zinc-200 font-mono">.exmesh</code>/<code className="text-zinc-200 font-mono">.exanim</code>) are hidden by default from Content Browser and Mesh Pickers (including space-to-underscore names like <code className="text-zinc-200 font-mono">great sword idle.fbx</code>). Toggle <strong>Show Raw Sources</strong> in the Content Browser toolbar to view them with a <code className="text-zinc-200 font-mono">[Source]</code> badge. Editing a source file on disk triggers automatic FileWatcher + DDC re-import.
+              </p>
+            </div>
+            <div className="bg-emerald-950/20 border border-emerald-900/30 p-5 rounded-xl space-y-2">
+              <h4 className="text-emerald-400 font-semibold text-sm">Automatic Shipping Exclusion</h4>
+              <p className="text-zinc-300 text-xs leading-relaxed">
+                When running <code className="text-zinc-200 font-mono">EngivixProjectTool package --shipping</code>, <code className="text-zinc-200 font-mono">SmartBuildStripper</code> automatically excludes raw authoring files (<code className="text-zinc-200 font-mono">.fbx</code>, <code className="text-zinc-200 font-mono">.obj</code>, <code className="text-zinc-200 font-mono">.gltf</code>, <code className="text-zinc-200 font-mono">.glb</code>) that have cooked companions, while preserving <code className="text-zinc-200 font-mono">.exmesh</code>, <code className="text-zinc-200 font-mono">.exanim</code>, <code className="text-zinc-200 font-mono">.exskel</code>, <code className="text-zinc-200 font-mono">.exvat</code>, and <code className="text-zinc-200 font-mono">.excue</code>.
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-zinc-900/50 border border-zinc-800 p-5 rounded-xl space-y-2">
+            <h4 className="text-white font-semibold text-sm">Dual-Format Animations &amp; <code className="text-sky-400 font-mono">inspect-anim</code> (AI-First)</h4>
+            <p className="text-zinc-400 text-xs leading-relaxed">
+              Source <code className="text-zinc-200 font-mono">.exanim</code> files stay human/AI-readable JSON while <code className="text-zinc-200 font-mono">DerivedDataCache</code> automatically cooks binary <code className="text-zinc-200 font-mono">ENGANIM1</code> v1 blobs into <code className="text-zinc-200 font-mono">.engivix_ddc/Animations/</code> on load and during <code className="text-zinc-200 font-mono">package</code>. AI agents can inspect any clip or animation folder without dumping thousands of keyframes using <code className="text-zinc-200 font-mono">EngivixProjectTool inspect-anim --anim &lt;file.exanim|dir&gt; [--bones]</code> (or the <code className="text-zinc-200 font-mono">inspect_anim</code> MCP tool).
+            </p>
           </div>
         </div>
       )

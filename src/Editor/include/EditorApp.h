@@ -49,6 +49,7 @@ public:
     EditorUI* GetEditorUI_Ptr() const { return m_EditorUI.get(); }
     void LoadScene(const std::string& path) override;
     void NewScene(const NewSceneOptions& options = NewSceneOptions()) override;
+    void SetViewportGridVisible(bool visible, bool persist = true);
     void DuplicateSelected();
     void CopySelected();
     void PasteSelected();

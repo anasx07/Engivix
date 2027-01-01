@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <regex>
 #include <sstream>
+#include <string_view>
 
 namespace Engivix {
 
@@ -24,12 +25,17 @@ namespace Engivix {
 
         while (pos != std::string::npos) {
             size_t eol = source.find_first_of("\r\n", pos);
-            std::string line = source.substr(pos, (eol == std::string::npos ? source.size() : eol) - pos);
-            std::string type = (line.size() >= 5) ? line.substr(5) : "";
-            
-            // Trim whitespace
-            type.erase(0, type.find_first_not_of(" \t\r\n"));
-            type.erase(type.find_last_not_of(" \t\r\n") + 1);
+            std::string_view line(source.data() + pos, (eol == std::string::npos ? source.size() : eol) - pos);
+            std::string_view type = (line.size() >= 5) ? line.substr(5) : std::string_view{};
+
+            // Trim whitespace safely without npos + 1 wrap-around
+            const size_t first = type.find_first_not_of(" \t\r\n");
+            if (first == std::string_view::npos) {
+                type = {};
+            } else {
+                const size_t last = type.find_last_not_of(" \t\r\n");
+                type = type.substr(first, last - first + 1);
+            }
 
             if (eol == std::string::npos) break;
 
@@ -97,37 +103,62 @@ namespace Engivix {
         return result;
     }
 
-    std::string ShaderPreprocessor::ReadFileRecursive(const std::string& filepath, std::unordered_set<std::string>& includedFiles, std::unordered_set<std::string>& definedMacros) {
-        std::string standardizedPath = filepath;
-        std::replace(standardizedPath.begin(), standardizedPath.end(), '\\', '/');
+    namespace {
+        constexpr uint32_t kMaxIncludeDepth = 64;
 
-        if (includedFiles.find(standardizedPath) != includedFiles.end()) {
-            return ""; // Already included, skip to prevent duplication
-        }
-
-        std::vector<uint8_t> data = VFS::ReadFile(standardizedPath);
-        if (data.empty()) {
-            // Try resolving physical path as fallback if not found directly
-            std::string resolved = VFS::Resolve(standardizedPath);
-            std::replace(resolved.begin(), resolved.end(), '\\', '/');
-            if (resolved != standardizedPath) {
-                data = VFS::ReadFile(resolved);
+        std::string ReadFileRecursiveImpl(
+            const std::string& filepath,
+            std::unordered_set<std::string>& includedFiles,
+            std::unordered_set<std::string>& definedMacros,
+            uint32_t depth)
+        {
+            if (depth >= kMaxIncludeDepth) {
+                ENG_CORE_ERROR("ShaderPreprocessor: Max include depth ({0}) exceeded at '{1}'", kMaxIncludeDepth, filepath);
+                return "";
             }
-        }
+            if (filepath.empty() || filepath.find('\0') != std::string::npos) {
+                ENG_CORE_ERROR("ShaderPreprocessor: Invalid shader include path");
+                return "";
+            }
 
-        if (data.empty()) {
-            ENG_CORE_ERROR("Failed to read shader file: {0}", standardizedPath);
-            return "";
-        }
+            std::string standardizedPath = filepath;
+            std::replace(standardizedPath.begin(), standardizedPath.end(), '\\', '/');
 
-        includedFiles.insert(standardizedPath);
+            if (includedFiles.find(standardizedPath) != includedFiles.end()) {
+                return ""; // Already included, skip to prevent duplication
+            }
 
-        std::string source(data.begin(), data.end());
-        std::filesystem::path currentPath(standardizedPath);
+            std::vector<uint8_t> data = VFS::ReadFile(standardizedPath);
+            std::string resolvedPath;
+            if (data.empty()) {
+                // Try resolving physical path as fallback if not found directly
+                resolvedPath = VFS::Resolve(standardizedPath);
+                std::replace(resolvedPath.begin(), resolvedPath.end(), '\\', '/');
+                if (!resolvedPath.empty() && resolvedPath != standardizedPath) {
+                    if (includedFiles.find(resolvedPath) != includedFiles.end()) {
+                        return "";
+                    }
+                    data = VFS::ReadFile(resolvedPath);
+                }
+            }
 
-        std::stringstream ss(source);
-        std::string line;
-        std::string result;
+            if (data.empty()) {
+                ENG_CORE_ERROR("Failed to read shader file: {0}", standardizedPath);
+                return "";
+            }
+
+            includedFiles.insert(standardizedPath);
+            if (!resolvedPath.empty()) {
+                includedFiles.insert(resolvedPath);
+            }
+
+            std::string source(data.begin(), data.end());
+            std::filesystem::path currentPath(standardizedPath);
+
+            std::stringstream ss(source);
+            std::string line;
+            std::string result;
+            result.reserve(source.size());
 
         struct ConditionalState {
             bool ParentActive;
@@ -157,8 +188,19 @@ namespace Engivix {
                 line.pop_back();
             }
 
-            std::smatch match;
             bool isActive = condStack.empty() || condStack.back().Active;
+
+            // Fast-path: skip all 11 regexes for non-preprocessor lines (~95%+ of shader source)
+            const size_t firstNonWs = line.find_first_not_of(" \t");
+            if (firstNonWs == std::string::npos || line[firstNonWs] != '#') {
+                if (isActive) {
+                    result += line;
+                    result += '\n';
+                }
+                continue;
+            }
+
+            std::smatch match;
 
             if (std::regex_search(line, match, defineRegex)) {
                 if (isActive) {
@@ -228,22 +270,29 @@ namespace Engivix {
                         std::replace(includePath.begin(), includePath.end(), '\\', '/');
                     }
 
-                    std::string includeSource = ReadFileRecursive(includePath, includedFiles, definedMacros);
+                    std::string includeSource = ReadFileRecursiveImpl(includePath, includedFiles, definedMacros, depth + 1);
                     if (includeSource.empty() && includedFiles.find(includePath) == includedFiles.end()) {
                         ENG_CORE_WARN("ShaderPreprocessor: Could not resolve or read include file '{0}' at {1}:{2}", includeFile, includePath, lineNumber);
                     }
-                    result += includeSource + "\n";
+                    result += includeSource;
+                    result += '\n';
                 }
                 // Discard #include in inactive blocks
             }
             else {
                 if (isActive) {
-                    result += line + "\n";
+                    result += line;
+                    result += '\n';
                 }
             }
         }
 
         return result;
+        }
+    } // anonymous namespace
+
+    std::string ShaderPreprocessor::ReadFileRecursive(const std::string& filepath, std::unordered_set<std::string>& includedFiles, std::unordered_set<std::string>& definedMacros) {
+        return ReadFileRecursiveImpl(filepath, includedFiles, definedMacros, 0);
     }
 
     std::string ShaderPreprocessor::TranspileToGLSL(const std::string& source, unsigned int type, const std::vector<std::string>& extraDefines) {

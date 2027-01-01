@@ -58,9 +58,17 @@ namespace Engivix {
 
         void TriggerSelectionChanged() {
             if (onSelectionChanged) onSelectionChanged();
-            for (const auto& cb : SelectionChangedCallbacks) {
+            // Snapshot to avoid iterator invalidation if a callback registers/modifies callbacks
+            auto callbacksSnapshot = SelectionChangedCallbacks;
+            for (const auto& cb : callbacksSnapshot) {
                 if (cb) cb();
             }
+        }
+
+        void ClearSelectionAndHistory() {
+            SelectedEntities.clear();
+            SelectionHistory.clear();
+            TriggerSelectionChanged();
         }
 
         entt::entity GetPrimary() const {

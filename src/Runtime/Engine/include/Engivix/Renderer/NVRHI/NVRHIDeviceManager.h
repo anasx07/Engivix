@@ -74,6 +74,7 @@ namespace Engivix {
         std::string m_AdapterName;
 
         nvrhi::DeviceHandle m_Device;
+        std::vector<nvrhi::CommandListHandle> m_CommandLists;
         nvrhi::CommandListHandle m_CurrentCommandList;
         bool m_CommandListIsOpen = false;
         std::vector<nvrhi::TextureHandle> m_BackBuffers;

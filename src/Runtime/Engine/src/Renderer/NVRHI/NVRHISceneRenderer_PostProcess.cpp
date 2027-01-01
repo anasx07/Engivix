@@ -1,4 +1,5 @@
 #include "Engivix/Renderer/NVRHI/NVRHISceneRenderer.h"
+#include "NVRHISceneRenderer_Impl.h"
 #include "Engivix/Renderer/NVRHI/NVRHIContext.h"
 #include "Engivix/Renderer/NVRHI/NVRHIPipelineCache.h"
 #include "Engivix/Renderer/NVRHI/NVRHIShaderCompiler.h"
@@ -21,91 +22,91 @@ namespace Engivix {
         std::string hlslSource = LoadPostProcessSource();
         NVRHIBackend backend = NVRHIContext::GetBackend();
 
-        if (!m_PostProcessVS) {
+        if (!m_Impl->PostProcessVS) {
             ShaderCompileOptions opt;
             opt.source = hlslSource;
             opt.entryPoint = "postProcessVS";
             opt.stage = nvrhi::ShaderType::Vertex;
             opt.targetBackend = backend;
             opt.debugName = "PostProcess_VS";
-            m_PostProcessVS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
+            m_Impl->PostProcessVS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
         }
 
-        if (!m_BloomDownsamplePS) {
+        if (!m_Impl->BloomDownsamplePS) {
             ShaderCompileOptions opt;
             opt.source = hlslSource;
             opt.entryPoint = "bloomDownsamplePS";
             opt.stage = nvrhi::ShaderType::Pixel;
             opt.targetBackend = backend;
             opt.debugName = "PostProcess_BloomDownsamplePS";
-            m_BloomDownsamplePS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
+            m_Impl->BloomDownsamplePS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
         }
 
-        if (!m_BloomUpsamplePS) {
+        if (!m_Impl->BloomUpsamplePS) {
             ShaderCompileOptions opt;
             opt.source = hlslSource;
             opt.entryPoint = "bloomUpsamplePS";
             opt.stage = nvrhi::ShaderType::Pixel;
             opt.targetBackend = backend;
             opt.debugName = "PostProcess_BloomUpsamplePS";
-            m_BloomUpsamplePS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
+            m_Impl->BloomUpsamplePS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
         }
 
-        if (!m_CompositePS) {
+        if (!m_Impl->CompositePS) {
             ShaderCompileOptions opt;
             opt.source = hlslSource;
             opt.entryPoint = "compositePS";
             opt.stage = nvrhi::ShaderType::Pixel;
             opt.targetBackend = backend;
             opt.debugName = "PostProcess_CompositePS";
-            m_CompositePS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
+            m_Impl->CompositePS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
         }
 
-        if (!m_BloomDownsampleCS) {
+        if (!m_Impl->BloomDownsampleCS) {
             ShaderCompileOptions opt;
             opt.source = hlslSource;
             opt.entryPoint = "bloomDownsampleCS";
             opt.stage = nvrhi::ShaderType::Compute;
             opt.targetBackend = backend;
             opt.debugName = "PostProcess_BloomDownsampleCS";
-            m_BloomDownsampleCS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
+            m_Impl->BloomDownsampleCS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
         }
 
-        if (!m_BloomUpsampleCS) {
+        if (!m_Impl->BloomUpsampleCS) {
             ShaderCompileOptions opt;
             opt.source = hlslSource;
             opt.entryPoint = "bloomUpsampleCS";
             opt.stage = nvrhi::ShaderType::Compute;
             opt.targetBackend = backend;
             opt.debugName = "PostProcess_BloomUpsampleCS";
-            m_BloomUpsampleCS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
+            m_Impl->BloomUpsampleCS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
         }
 
-        if (!m_PostProcessVS || !m_BloomDownsamplePS || !m_BloomUpsamplePS || !m_CompositePS) {
+        if (!m_Impl->PostProcessVS || !m_Impl->BloomDownsamplePS || !m_Impl->BloomUpsamplePS || !m_Impl->CompositePS) {
             ENG_CORE_ERROR("[NVRHISceneRenderer] Failed to compile post-process raster shaders");
             return false;
         }
 
-        if (!m_BloomDownsampleBindingLayout) {
+        if (!m_Impl->BloomDownsampleBindingLayout) {
             nvrhi::BindingLayoutDesc layoutDesc;
             layoutDesc.visibility = nvrhi::ShaderType::Pixel;
             layoutDesc.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0));
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(0));
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Sampler(0));
-            m_BloomDownsampleBindingLayout = CreateBindingLayout(dev, layoutDesc);
+            m_Impl->BloomDownsampleBindingLayout = CreateBindingLayout(dev, layoutDesc);
         }
 
-        if (!m_BloomUpsampleBindingLayout) {
+        if (!m_Impl->BloomUpsampleBindingLayout) {
             nvrhi::BindingLayoutDesc layoutDesc;
             layoutDesc.visibility = nvrhi::ShaderType::Pixel;
             layoutDesc.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0));
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(0));
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(1));
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Sampler(0));
-            m_BloomUpsampleBindingLayout = CreateBindingLayout(dev, layoutDesc);
+            m_Impl->BloomUpsampleBindingLayout = CreateBindingLayout(dev, layoutDesc);
         }
 
-        if (!m_CompositeBindingLayout) {
+        if (!m_Impl->CompositeBindingLayout) {
             nvrhi::BindingLayoutDesc layoutDesc;
             layoutDesc.visibility = nvrhi::ShaderType::Pixel;
             layoutDesc.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0));
@@ -113,27 +114,27 @@ namespace Engivix {
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(1));
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(2));
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Sampler(0));
-            m_CompositeBindingLayout = CreateBindingLayout(dev, layoutDesc);
+            m_Impl->CompositeBindingLayout = CreateBindingLayout(dev, layoutDesc);
         }
 
-        if (!m_BloomDownsampleComputeBindingLayout) {
+        if (!m_Impl->BloomDownsampleComputeBindingLayout) {
             nvrhi::BindingLayoutDesc layoutDesc;
             layoutDesc.visibility = nvrhi::ShaderType::Compute;
             layoutDesc.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0));
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(0));
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Sampler(0));
-            m_BloomDownsampleComputeBindingLayout = CreateBindingLayout(dev, layoutDesc);
+            m_Impl->BloomDownsampleComputeBindingLayout = CreateBindingLayout(dev, layoutDesc);
         }
 
-        if (!m_BloomDownsampleComputePipeline && m_BloomDownsampleCS && m_BloomDownsampleComputeBindingLayout) {
+        if (!m_Impl->BloomDownsampleComputePipeline && m_Impl->BloomDownsampleCS && m_Impl->BloomDownsampleComputeBindingLayout) {
             nvrhi::ComputePipelineDesc cpDesc;
-            cpDesc.setComputeShader(m_BloomDownsampleCS.Get());
-            cpDesc.addBindingLayout(m_BloomDownsampleComputeBindingLayout.Get());
-            m_BloomDownsampleComputePipeline = dev->createComputePipeline(cpDesc);
+            cpDesc.setComputeShader(m_Impl->BloomDownsampleCS.Get());
+            cpDesc.addBindingLayout(m_Impl->BloomDownsampleComputeBindingLayout.Get());
+            m_Impl->BloomDownsampleComputePipeline = dev->createComputePipeline(cpDesc);
         }
 
-        if (!m_BloomUpsampleComputeBindingLayout) {
+        if (!m_Impl->BloomUpsampleComputeBindingLayout) {
             nvrhi::BindingLayoutDesc layoutDesc;
             layoutDesc.visibility = nvrhi::ShaderType::Compute;
             layoutDesc.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0));
@@ -141,14 +142,14 @@ namespace Engivix {
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(1));
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_UAV(0));
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Sampler(0));
-            m_BloomUpsampleComputeBindingLayout = CreateBindingLayout(dev, layoutDesc);
+            m_Impl->BloomUpsampleComputeBindingLayout = CreateBindingLayout(dev, layoutDesc);
         }
 
-        if (!m_BloomUpsampleComputePipeline && m_BloomUpsampleCS && m_BloomUpsampleComputeBindingLayout) {
+        if (!m_Impl->BloomUpsampleComputePipeline && m_Impl->BloomUpsampleCS && m_Impl->BloomUpsampleComputeBindingLayout) {
             nvrhi::ComputePipelineDesc cpDesc;
-            cpDesc.setComputeShader(m_BloomUpsampleCS.Get());
-            cpDesc.addBindingLayout(m_BloomUpsampleComputeBindingLayout.Get());
-            m_BloomUpsampleComputePipeline = dev->createComputePipeline(cpDesc);
+            cpDesc.setComputeShader(m_Impl->BloomUpsampleCS.Get());
+            cpDesc.addBindingLayout(m_Impl->BloomUpsampleComputeBindingLayout.Get());
+            m_Impl->BloomUpsampleComputePipeline = dev->createComputePipeline(cpDesc);
         }
 
         return true;
@@ -156,7 +157,7 @@ namespace Engivix {
 
     bool NVRHISceneRenderer::CreatePostProcessResources(uint32_t width, uint32_t height) {
         if (width == 0 || height == 0) return false;
-        if (m_HDRSceneWidth == width && m_HDRSceneHeight == height && m_HDRSceneFramebuffer != nullptr) {
+        if (m_Impl->HDRSceneWidth == width && m_Impl->HDRSceneHeight == height && m_Impl->HDRSceneFramebuffer != nullptr) {
             return true;
         }
 
@@ -165,8 +166,8 @@ namespace Engivix {
         auto dev = NVRHIContext::GetDevice();
         if (!dev) return false;
 
-        m_HDRSceneWidth = width;
-        m_HDRSceneHeight = height;
+        m_Impl->HDRSceneWidth = width;
+        m_Impl->HDRSceneHeight = height;
 
         // 1. HDR Scene Color Texture & Framebuffer
         nvrhi::TextureDesc hdrDesc;
@@ -179,8 +180,8 @@ namespace Engivix {
         hdrDesc.initialState = nvrhi::ResourceStates::ShaderResource;
         hdrDesc.keepInitialState = true;
         hdrDesc.debugName = "NVRHI_HDRSceneColor";
-        m_HDRSceneColorTexture = dev->createTexture(hdrDesc);
-        if (!m_HDRSceneColorTexture) return false;
+        m_Impl->HDRSceneColorTexture = dev->createTexture(hdrDesc);
+        if (!m_Impl->HDRSceneColorTexture) return false;
 
         nvrhi::TextureDesc depthDesc;
         depthDesc.width = width;
@@ -193,15 +194,15 @@ namespace Engivix {
         depthDesc.initialState = nvrhi::ResourceStates::ShaderResource;
         depthDesc.keepInitialState = true;
         depthDesc.debugName = "NVRHI_HDRSceneDepth";
-        m_HDRSceneDepthTexture = dev->createTexture(depthDesc);
+        m_Impl->HDRSceneDepthTexture = dev->createTexture(depthDesc);
 
         nvrhi::FramebufferDesc fbDesc;
-        fbDesc.addColorAttachment(m_HDRSceneColorTexture.Get());
-        if (m_RenderPath == NVRHIRenderPath::Forward && m_HDRSceneDepthTexture) {
-            fbDesc.setDepthAttachment(m_HDRSceneDepthTexture.Get());
+        fbDesc.addColorAttachment(m_Impl->HDRSceneColorTexture.Get());
+        if (m_Impl->RenderPath == NVRHIRenderPath::Forward && m_Impl->HDRSceneDepthTexture) {
+            fbDesc.setDepthAttachment(m_Impl->HDRSceneDepthTexture.Get());
         }
-        m_HDRSceneFramebuffer = dev->createFramebuffer(fbDesc);
-        if (!m_HDRSceneFramebuffer) return false;
+        m_Impl->HDRSceneFramebuffer = dev->createFramebuffer(fbDesc);
+        if (!m_Impl->HDRSceneFramebuffer) return false;
 
         // 2. 5-Mip Bloom Pyramid Textures & Framebuffers
         for (uint32_t i = 0; i < BLOOM_MIP_COUNT; ++i) {
@@ -219,11 +220,11 @@ namespace Engivix {
             downDesc.initialState = nvrhi::ResourceStates::ShaderResource;
             downDesc.keepInitialState = true;
             downDesc.debugName = "NVRHI_BloomDown_" + std::to_string(i);
-            m_BloomDownTextures[i] = dev->createTexture(downDesc);
+            m_Impl->BloomDownTextures[i] = dev->createTexture(downDesc);
 
             nvrhi::FramebufferDesc downFb;
-            downFb.addColorAttachment(m_BloomDownTextures[i].Get());
-            m_BloomDownFramebuffers[i] = dev->createFramebuffer(downFb);
+            downFb.addColorAttachment(m_Impl->BloomDownTextures[i].Get());
+            m_Impl->BloomDownFramebuffers[i] = dev->createFramebuffer(downFb);
 
             nvrhi::TextureDesc upDesc;
             upDesc.width = mipW;
@@ -236,20 +237,20 @@ namespace Engivix {
             upDesc.initialState = nvrhi::ResourceStates::ShaderResource;
             upDesc.keepInitialState = true;
             upDesc.debugName = "NVRHI_BloomUp_" + std::to_string(i);
-            m_BloomUpTextures[i] = dev->createTexture(upDesc);
+            m_Impl->BloomUpTextures[i] = dev->createTexture(upDesc);
 
             nvrhi::FramebufferDesc upFb;
-            upFb.addColorAttachment(m_BloomUpTextures[i].Get());
-            m_BloomUpFramebuffers[i] = dev->createFramebuffer(upFb);
+            upFb.addColorAttachment(m_Impl->BloomUpTextures[i].Get());
+            m_Impl->BloomUpFramebuffers[i] = dev->createFramebuffer(upFb);
         }
 
         // 3. Create Raster Graphics Pipelines for Bloom Downsample & Upsample
-        if (!m_BloomDownsamplePipeline && m_BloomDownFramebuffers[0] && m_BloomDownsampleBindingLayout) {
+        if (!m_Impl->BloomDownsamplePipeline && m_Impl->BloomDownFramebuffers[0] && m_Impl->BloomDownsampleBindingLayout) {
             nvrhi::GraphicsPipelineDesc pipeDesc;
             pipeDesc.setInputLayout(nullptr);
-            pipeDesc.setVertexShader(m_PostProcessVS.Get());
-            pipeDesc.setPixelShader(m_BloomDownsamplePS.Get());
-            pipeDesc.addBindingLayout(m_BloomDownsampleBindingLayout.Get());
+            pipeDesc.setVertexShader(m_Impl->PostProcessVS.Get());
+            pipeDesc.setPixelShader(m_Impl->BloomDownsamplePS.Get());
+            pipeDesc.addBindingLayout(m_Impl->BloomDownsampleBindingLayout.Get());
             pipeDesc.setPrimType(nvrhi::PrimitiveType::TriangleList);
 
             nvrhi::RenderState rs;
@@ -258,20 +259,20 @@ namespace Engivix {
             rs.depthStencilState.setDepthWriteEnable(false);
             pipeDesc.setRenderState(rs);
 
-            m_BloomDownsamplePipeline = NVRHIPipelineCache::Get().GetOrCreateGraphicsPipeline(
+            m_Impl->BloomDownsamplePipeline = NVRHIPipelineCache::Get().GetOrCreateGraphicsPipeline(
                 dev,
                 pipeDesc,
-                m_BloomDownFramebuffers[0]->getFramebufferInfo(),
+                m_Impl->BloomDownFramebuffers[0]->getFramebufferInfo(),
                 0x42444F57ULL // "BDOW"
             );
         }
 
-        if (!m_BloomUpsamplePipeline && m_BloomUpFramebuffers[0] && m_BloomUpsampleBindingLayout) {
+        if (!m_Impl->BloomUpsamplePipeline && m_Impl->BloomUpFramebuffers[0] && m_Impl->BloomUpsampleBindingLayout) {
             nvrhi::GraphicsPipelineDesc pipeDesc;
             pipeDesc.setInputLayout(nullptr);
-            pipeDesc.setVertexShader(m_PostProcessVS.Get());
-            pipeDesc.setPixelShader(m_BloomUpsamplePS.Get());
-            pipeDesc.addBindingLayout(m_BloomUpsampleBindingLayout.Get());
+            pipeDesc.setVertexShader(m_Impl->PostProcessVS.Get());
+            pipeDesc.setPixelShader(m_Impl->BloomUpsamplePS.Get());
+            pipeDesc.addBindingLayout(m_Impl->BloomUpsampleBindingLayout.Get());
             pipeDesc.setPrimType(nvrhi::PrimitiveType::TriangleList);
 
             nvrhi::RenderState rs;
@@ -280,53 +281,62 @@ namespace Engivix {
             rs.depthStencilState.setDepthWriteEnable(false);
             pipeDesc.setRenderState(rs);
 
-            m_BloomUpsamplePipeline = NVRHIPipelineCache::Get().GetOrCreateGraphicsPipeline(
+            m_Impl->BloomUpsamplePipeline = NVRHIPipelineCache::Get().GetOrCreateGraphicsPipeline(
                 dev,
                 pipeDesc,
-                m_BloomUpFramebuffers[0]->getFramebufferInfo(),
+                m_Impl->BloomUpFramebuffers[0]->getFramebufferInfo(),
                 0x42555053ULL // "BUPS"
             );
         }
 
-        // 4. Create Raster Binding Sets
+        // 4. Create Raster Binding Sets (use LinearClamp so bright edges never wrap across the viewport!)
+        if (!m_Impl->LinearClampSampler) {
+            nvrhi::SamplerDesc sDesc;
+            sDesc.setAllFilters(true);
+            sDesc.addressU = nvrhi::SamplerAddressMode::Clamp;
+            sDesc.addressV = nvrhi::SamplerAddressMode::Clamp;
+            sDesc.addressW = nvrhi::SamplerAddressMode::Clamp;
+            m_Impl->LinearClampSampler = dev->createSampler(sDesc);
+        }
+        nvrhi::ISampler* bloomSamp = m_Impl->LinearClampSampler ? m_Impl->LinearClampSampler.Get() : m_Impl->DefaultSampler.Get();
         for (uint32_t i = 0; i < BLOOM_MIP_COUNT; ++i) {
             nvrhi::BindingSetDesc downSet;
-            downSet.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_BloomDownsampleCB.Get()));
-            downSet.addItem(nvrhi::BindingSetItem::Texture_SRV(0, i == 0 ? m_HDRSceneColorTexture.Get() : m_BloomDownTextures[i - 1].Get()));
-            downSet.addItem(nvrhi::BindingSetItem::Sampler(0, m_DefaultSampler.Get()));
-            m_BloomDownBindingSets[i] = dev->createBindingSet(downSet, m_BloomDownsampleBindingLayout.Get());
+            downSet.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_Impl->BloomDownsampleCB.Get()));
+            downSet.addItem(nvrhi::BindingSetItem::Texture_SRV(0, i == 0 ? m_Impl->HDRSceneColorTexture.Get() : m_Impl->BloomDownTextures[i - 1].Get()));
+            downSet.addItem(nvrhi::BindingSetItem::Sampler(0, bloomSamp));
+            m_Impl->BloomDownBindingSets[i] = dev->createBindingSet(downSet, m_Impl->BloomDownsampleBindingLayout.Get());
         }
 
         for (uint32_t i = 0; i < 4; ++i) {
             nvrhi::BindingSetDesc upSet;
-            upSet.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_BloomUpsampleCB.Get()));
-            upSet.addItem(nvrhi::BindingSetItem::Texture_SRV(0, i == 3 ? m_BloomDownTextures[4].Get() : m_BloomUpTextures[i + 1].Get()));
-            upSet.addItem(nvrhi::BindingSetItem::Texture_SRV(1, m_BloomDownTextures[i].Get()));
-            upSet.addItem(nvrhi::BindingSetItem::Sampler(0, m_DefaultSampler.Get()));
-            m_BloomUpBindingSets[i] = dev->createBindingSet(upSet, m_BloomUpsampleBindingLayout.Get());
+            upSet.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_Impl->BloomUpsampleCB.Get()));
+            upSet.addItem(nvrhi::BindingSetItem::Texture_SRV(0, i == 3 ? m_Impl->BloomDownTextures[4].Get() : m_Impl->BloomUpTextures[i + 1].Get()));
+            upSet.addItem(nvrhi::BindingSetItem::Texture_SRV(1, m_Impl->BloomDownTextures[i].Get()));
+            upSet.addItem(nvrhi::BindingSetItem::Sampler(0, bloomSamp));
+            m_Impl->BloomUpBindingSets[i] = dev->createBindingSet(upSet, m_Impl->BloomUpsampleBindingLayout.Get());
         }
 
         // 5. Create Compute Binding Sets
-        if (m_BloomDownsampleComputeBindingLayout) {
+        if (m_Impl->BloomDownsampleComputeBindingLayout) {
             for (uint32_t i = 0; i < BLOOM_MIP_COUNT; ++i) {
                 nvrhi::BindingSetDesc csDown;
-                csDown.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_BloomDownsampleCB.Get()));
-                csDown.addItem(nvrhi::BindingSetItem::Texture_SRV(0, i == 0 ? m_HDRSceneColorTexture.Get() : m_BloomDownTextures[i - 1].Get()));
-                csDown.addItem(nvrhi::BindingSetItem::Texture_UAV(0, m_BloomDownTextures[i].Get()));
-                csDown.addItem(nvrhi::BindingSetItem::Sampler(0, m_DefaultSampler.Get()));
-                m_BloomDownComputeBindingSets[i] = dev->createBindingSet(csDown, m_BloomDownsampleComputeBindingLayout.Get());
+                csDown.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_Impl->BloomDownsampleCB.Get()));
+                csDown.addItem(nvrhi::BindingSetItem::Texture_SRV(0, i == 0 ? m_Impl->HDRSceneColorTexture.Get() : m_Impl->BloomDownTextures[i - 1].Get()));
+                csDown.addItem(nvrhi::BindingSetItem::Texture_UAV(0, m_Impl->BloomDownTextures[i].Get()));
+                csDown.addItem(nvrhi::BindingSetItem::Sampler(0, bloomSamp));
+                m_Impl->BloomDownComputeBindingSets[i] = dev->createBindingSet(csDown, m_Impl->BloomDownsampleComputeBindingLayout.Get());
             }
         }
 
-        if (m_BloomUpsampleComputeBindingLayout) {
+        if (m_Impl->BloomUpsampleComputeBindingLayout) {
             for (uint32_t i = 0; i < 4; ++i) {
                 nvrhi::BindingSetDesc csUp;
-                csUp.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_BloomUpsampleCB.Get()));
-                csUp.addItem(nvrhi::BindingSetItem::Texture_SRV(0, i == 3 ? m_BloomDownTextures[4].Get() : m_BloomUpTextures[i + 1].Get()));
-                csUp.addItem(nvrhi::BindingSetItem::Texture_SRV(1, m_BloomDownTextures[i].Get()));
-                csUp.addItem(nvrhi::BindingSetItem::Texture_UAV(0, m_BloomUpTextures[i].Get()));
-                csUp.addItem(nvrhi::BindingSetItem::Sampler(0, m_DefaultSampler.Get()));
-                m_BloomUpComputeBindingSets[i] = dev->createBindingSet(csUp, m_BloomUpsampleComputeBindingLayout.Get());
+                csUp.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_Impl->BloomUpsampleCB.Get()));
+                csUp.addItem(nvrhi::BindingSetItem::Texture_SRV(0, i == 3 ? m_Impl->BloomDownTextures[4].Get() : m_Impl->BloomUpTextures[i + 1].Get()));
+                csUp.addItem(nvrhi::BindingSetItem::Texture_SRV(1, m_Impl->BloomDownTextures[i].Get()));
+                csUp.addItem(nvrhi::BindingSetItem::Texture_UAV(0, m_Impl->BloomUpTextures[i].Get()));
+                csUp.addItem(nvrhi::BindingSetItem::Sampler(0, bloomSamp));
+                m_Impl->BloomUpComputeBindingSets[i] = dev->createBindingSet(csUp, m_Impl->BloomUpsampleComputeBindingLayout.Get());
             }
         }
 
@@ -343,50 +353,53 @@ namespace Engivix {
         DestroyVolumetricFogResources();
         DestroyHiZResources();
 
-        m_HDRSceneFramebuffer = nullptr;
-        m_HDRSceneColorTexture = nullptr;
-        m_HDRSceneDepthTexture = nullptr;
-        m_ForwardProceduralSkyBindingSet = nullptr;
-        m_CurrentForwardSkyDepthTex = nullptr;
+        m_Impl->HDRSceneFramebuffer = nullptr;
+        m_Impl->HDRSceneColorTexture = nullptr;
+        m_Impl->HDRSceneDepthTexture = nullptr;
+        m_Impl->ForwardProceduralSkyBindingSet = nullptr;
+        m_Impl->CurrentForwardSkyDepthTex = nullptr;
 
         for (uint32_t i = 0; i < BLOOM_MIP_COUNT; ++i) {
-            m_BloomDownFramebuffers[i] = nullptr;
-            m_BloomDownTextures[i] = nullptr;
-            m_BloomDownBindingSets[i] = nullptr;
-            m_BloomDownComputeBindingSets[i] = nullptr;
+            m_Impl->BloomDownFramebuffers[i] = nullptr;
+            m_Impl->BloomDownTextures[i] = nullptr;
+            m_Impl->BloomDownBindingSets[i] = nullptr;
+            m_Impl->BloomDownComputeBindingSets[i] = nullptr;
 
-            m_BloomUpFramebuffers[i] = nullptr;
-            m_BloomUpTextures[i] = nullptr;
-            m_BloomUpBindingSets[i] = nullptr;
-            m_BloomUpComputeBindingSets[i] = nullptr;
+            m_Impl->BloomUpFramebuffers[i] = nullptr;
+            m_Impl->BloomUpTextures[i] = nullptr;
+            m_Impl->BloomUpBindingSets[i] = nullptr;
+            m_Impl->BloomUpComputeBindingSets[i] = nullptr;
         }
 
-        m_CompositeBindingSet = nullptr;
-        m_CachedCompositeResolvedHDR = nullptr;
-        m_CachedCompositeBloomTex = nullptr;
-        m_CachedCompositeDepthTex = nullptr;
-        m_CachedBloomResolvedColor = nullptr;
-        m_BloomDownComputeBindingSet0Dynamic = nullptr;
-        m_BloomDownBindingSet0Dynamic = nullptr;
-        m_CompositeBindingSetCache.clear();
-        m_BloomDownComputeBindingSet0Cache.clear();
-        m_BloomDownBindingSet0Cache.clear();
-        m_CompositePipeline = nullptr;
-        m_BloomDownsamplePipeline = nullptr;
-        m_BloomUpsamplePipeline = nullptr;
+        m_Impl->CompositeBindingSet = nullptr;
+        m_Impl->CachedCompositeResolvedHDR = nullptr;
+        m_Impl->CachedCompositeBloomTex = nullptr;
+        m_Impl->CachedCompositeDepthTex = nullptr;
+        m_Impl->CachedBloomResolvedColor = nullptr;
+        m_Impl->BloomDownComputeBindingSet0Dynamic = nullptr;
+        m_Impl->BloomDownBindingSet0Dynamic = nullptr;
+        m_Impl->CompositeBindingSetCache.clear();
+        m_Impl->BloomDownComputeBindingSet0Cache.clear();
+        m_Impl->BloomDownBindingSet0Cache.clear();
+        m_Impl->CompositePipeline = nullptr;
+        m_Impl->BloomDownsamplePipeline = nullptr;
+        m_Impl->BloomUpsamplePipeline = nullptr;
 
-        m_HDRSceneWidth = 0;
-        m_HDRSceneHeight = 0;
+        m_Impl->HDRSceneWidth = 0;
+        m_Impl->HDRSceneHeight = 0;
     }
 
     float NVRHISceneRenderer::Halton(uint32_t index, uint32_t base) {
+        if (base < 2u) return 0.0f;
+
         float result = 0.0f;
-        float f = 1.0f / float(base);
+        const float baseF = static_cast<float>(base);
+        float f = 1.0f / baseF;
         uint32_t i = index;
         while (i > 0) {
-            result += f * float(i % base);
-            i = i / base;
-            f = f / float(base);
+            result += f * static_cast<float>(i % base);
+            i /= base;
+            f /= baseF;
         }
         return result;
     }
@@ -423,32 +436,32 @@ namespace Engivix {
         std::string hlslSource = LoadTAASource();
         NVRHIBackend backend = NVRHIContext::GetBackend();
 
-        if (!m_TAAVS) {
+        if (!m_Impl->TAAVS) {
             ShaderCompileOptions opt;
             opt.source = hlslSource;
             opt.entryPoint = "taaVS";
             opt.stage = nvrhi::ShaderType::Vertex;
             opt.targetBackend = backend;
             opt.debugName = "TAA_VS";
-            m_TAAVS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
+            m_Impl->TAAVS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
         }
 
-        if (!m_TAAPS) {
+        if (!m_Impl->TAAPS) {
             ShaderCompileOptions opt;
             opt.source = hlslSource;
             opt.entryPoint = "taaPS";
             opt.stage = nvrhi::ShaderType::Pixel;
             opt.targetBackend = backend;
             opt.debugName = "TAA_PS";
-            m_TAAPS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
+            m_Impl->TAAPS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
         }
 
-        if (!m_TAAVS || !m_TAAPS) {
+        if (!m_Impl->TAAVS || !m_Impl->TAAPS) {
             ENG_CORE_ERROR("[NVRHISceneRenderer] Failed to compile TAA shaders");
             return false;
         }
 
-        if (!m_TAABindingLayout) {
+        if (!m_Impl->TAABindingLayout) {
             nvrhi::BindingLayoutDesc layoutDesc;
             layoutDesc.visibility = nvrhi::ShaderType::Pixel;
             layoutDesc.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0));
@@ -458,10 +471,10 @@ namespace Engivix {
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(3)); // Depth
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Sampler(0));     // Point
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Sampler(1));     // Linear
-            m_TAABindingLayout = CreateBindingLayout(dev, layoutDesc);
+            m_Impl->TAABindingLayout = CreateBindingLayout(dev, layoutDesc);
         }
 
-        return m_TAABindingLayout != nullptr;
+        return m_Impl->TAABindingLayout != nullptr;
     }
 
     bool NVRHISceneRenderer::CreateTAAResources(uint32_t width, uint32_t height) {
@@ -506,12 +519,12 @@ namespace Engivix {
             tempCtx.TAACurrentHistoryIndex = 0;
         }
 
-        if (!m_TAAPipeline && tempCtx.TAAHistoryFramebuffers[0] && m_TAABindingLayout) {
+        if (!m_Impl->TAAPipeline && tempCtx.TAAHistoryFramebuffers[0] && m_Impl->TAABindingLayout) {
             nvrhi::GraphicsPipelineDesc pipeDesc;
             pipeDesc.setInputLayout(nullptr);
-            pipeDesc.setVertexShader(m_TAAVS.Get());
-            pipeDesc.setPixelShader(m_TAAPS.Get());
-            pipeDesc.addBindingLayout(m_TAABindingLayout.Get());
+            pipeDesc.setVertexShader(m_Impl->TAAVS.Get());
+            pipeDesc.setPixelShader(m_Impl->TAAPS.Get());
+            pipeDesc.addBindingLayout(m_Impl->TAABindingLayout.Get());
             pipeDesc.setPrimType(nvrhi::PrimitiveType::TriangleList);
 
             nvrhi::RenderState rs;
@@ -520,7 +533,7 @@ namespace Engivix {
             rs.depthStencilState.setDepthWriteEnable(false);
             pipeDesc.setRenderState(rs);
 
-            m_TAAPipeline = NVRHIPipelineCache::Get().GetOrCreateGraphicsPipeline(
+            m_Impl->TAAPipeline = NVRHIPipelineCache::Get().GetOrCreateGraphicsPipeline(
                 dev,
                 pipeDesc,
                 tempCtx.TAAHistoryFramebuffers[0]->getFramebufferInfo(),
@@ -528,41 +541,41 @@ namespace Engivix {
             );
         }
 
-        nvrhi::ITexture* velTex = m_GBufferVelocity ? m_GBufferVelocity.Get() : m_DefaultBlackTexture.Get();
-        nvrhi::ITexture* depthTex = m_GBufferDepth ? m_GBufferDepth.Get() : (m_HDRSceneDepthTexture ? m_HDRSceneDepthTexture.Get() : m_DefaultWhiteTexture.Get());
-        nvrhi::ISampler* pointSamp = m_PointClampSampler ? m_PointClampSampler.Get() : m_DefaultSampler.Get();
-        nvrhi::ISampler* linearSamp = m_DefaultSampler.Get();
+        nvrhi::ITexture* velTex = m_Impl->GBufferVelocity ? m_Impl->GBufferVelocity.Get() : m_Impl->DefaultBlackTexture.Get();
+        nvrhi::ITexture* depthTex = m_Impl->GBufferDepth ? m_Impl->GBufferDepth.Get() : (m_Impl->HDRSceneDepthTexture ? m_Impl->HDRSceneDepthTexture.Get() : m_Impl->DefaultWhiteTexture.Get());
+        nvrhi::ISampler* pointSamp = m_Impl->PointClampSampler ? m_Impl->PointClampSampler.Get() : m_Impl->DefaultSampler.Get();
+        nvrhi::ISampler* linearSamp = m_Impl->LinearClampSampler ? m_Impl->LinearClampSampler.Get() : m_Impl->DefaultSampler.Get();
 
         if (!tempCtx.TAABindingSets[0] || !tempCtx.TAABindingSets[1] ||
-            tempCtx.TAACachedColorInput != m_HDRSceneColorTexture.Get() ||
+            tempCtx.TAACachedColorInput != m_Impl->HDRSceneColorTexture.Get() ||
             tempCtx.TAACachedDepthInput != depthTex ||
             tempCtx.TAACachedVelocityInput != velTex) {
 
-            tempCtx.TAACachedColorInput = m_HDRSceneColorTexture.Get();
+            tempCtx.TAACachedColorInput = m_Impl->HDRSceneColorTexture.Get();
             tempCtx.TAACachedDepthInput = depthTex;
             tempCtx.TAACachedVelocityInput = velTex;
 
             // Binding set 0: writes to History 0, reads History 1
             nvrhi::BindingSetDesc set0;
-            set0.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_TAACB.Get()));
-            set0.addItem(nvrhi::BindingSetItem::Texture_SRV(0, m_HDRSceneColorTexture.Get()));
+            set0.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_Impl->TAACB.Get()));
+            set0.addItem(nvrhi::BindingSetItem::Texture_SRV(0, m_Impl->HDRSceneColorTexture.Get()));
             set0.addItem(nvrhi::BindingSetItem::Texture_SRV(1, tempCtx.TAAHistoryTextures[1].Get()));
             set0.addItem(nvrhi::BindingSetItem::Texture_SRV(2, velTex));
             set0.addItem(nvrhi::BindingSetItem::Texture_SRV(3, depthTex));
             set0.addItem(nvrhi::BindingSetItem::Sampler(0, pointSamp));
             set0.addItem(nvrhi::BindingSetItem::Sampler(1, linearSamp));
-            tempCtx.TAABindingSets[0] = dev->createBindingSet(set0, m_TAABindingLayout.Get());
+            tempCtx.TAABindingSets[0] = dev->createBindingSet(set0, m_Impl->TAABindingLayout.Get());
 
             // Binding set 1: writes to History 1, reads History 0
             nvrhi::BindingSetDesc set1;
-            set1.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_TAACB.Get()));
-            set1.addItem(nvrhi::BindingSetItem::Texture_SRV(0, m_HDRSceneColorTexture.Get()));
+            set1.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_Impl->TAACB.Get()));
+            set1.addItem(nvrhi::BindingSetItem::Texture_SRV(0, m_Impl->HDRSceneColorTexture.Get()));
             set1.addItem(nvrhi::BindingSetItem::Texture_SRV(1, tempCtx.TAAHistoryTextures[0].Get()));
             set1.addItem(nvrhi::BindingSetItem::Texture_SRV(2, velTex));
             set1.addItem(nvrhi::BindingSetItem::Texture_SRV(3, depthTex));
             set1.addItem(nvrhi::BindingSetItem::Sampler(0, pointSamp));
             set1.addItem(nvrhi::BindingSetItem::Sampler(1, linearSamp));
-            tempCtx.TAABindingSets[1] = dev->createBindingSet(set1, m_TAABindingLayout.Get());
+            tempCtx.TAABindingSets[1] = dev->createBindingSet(set1, m_Impl->TAABindingLayout.Get());
         }
 
         return true;
@@ -577,7 +590,7 @@ namespace Engivix {
         tempCtx.TAACachedDepthInput = nullptr;
         tempCtx.TAACachedVelocityInput = nullptr;
         tempCtx.TAACurrentHistoryIndex = 0;
-        m_TAAPipeline = nullptr;
+        m_Impl->TAAPipeline = nullptr;
     }
 
     std::string NVRHISceneRenderer::LoadDepthOfFieldSource() {
@@ -612,42 +625,42 @@ namespace Engivix {
         std::string hlslSource = LoadDepthOfFieldSource();
         NVRHIBackend backend = NVRHIContext::GetBackend();
 
-        if (!m_DoF_VS) {
+        if (!m_Impl->DoF_VS) {
             ShaderCompileOptions opt;
             opt.source = hlslSource;
             opt.entryPoint = "dofVS";
             opt.stage = nvrhi::ShaderType::Vertex;
             opt.targetBackend = backend;
             opt.debugName = "DoF_VS";
-            m_DoF_VS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
+            m_Impl->DoF_VS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
         }
 
-        if (!m_DoF_PS) {
+        if (!m_Impl->DoF_PS) {
             ShaderCompileOptions opt;
             opt.source = hlslSource;
             opt.entryPoint = "dofPS";
             opt.stage = nvrhi::ShaderType::Pixel;
             opt.targetBackend = backend;
             opt.debugName = "DoF_PS";
-            m_DoF_PS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
+            m_Impl->DoF_PS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
         }
 
-        if (!m_DoF_VS || !m_DoF_PS) {
+        if (!m_Impl->DoF_VS || !m_Impl->DoF_PS) {
             ENG_CORE_ERROR("[NVRHISceneRenderer] Failed to compile DepthOfField shaders");
             return false;
         }
 
-        if (!m_DoFCB) {
+        if (!m_Impl->DoFCB) {
             nvrhi::BufferDesc bDesc;
             bDesc.byteSize = sizeof(DepthOfFieldConstantBufferData);
             bDesc.debugName = "NVRHI_DoFCB";
             bDesc.isConstantBuffer = true;
             bDesc.isVolatile = true;
             bDesc.maxVersions = 16;
-            m_DoFCB = dev->createBuffer(bDesc);
+            m_Impl->DoFCB = dev->createBuffer(bDesc);
         }
 
-        if (!m_DoFBindingLayout) {
+        if (!m_Impl->DoFBindingLayout) {
             nvrhi::BindingLayoutDesc layoutDesc;
             layoutDesc.visibility = nvrhi::ShaderType::All;
             layoutDesc.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0));
@@ -655,10 +668,10 @@ namespace Engivix {
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(1)); // Depth
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Sampler(0));     // Point
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Sampler(1));     // Linear
-            m_DoFBindingLayout = CreateBindingLayout(dev, layoutDesc);
+            m_Impl->DoFBindingLayout = CreateBindingLayout(dev, layoutDesc);
         }
 
-        return m_DoFBindingLayout != nullptr;
+        return m_Impl->DoFBindingLayout != nullptr;
     }
 
     bool NVRHISceneRenderer::CreateDepthOfFieldResources(uint32_t width, uint32_t height, nvrhi::ITexture* inputColor) {
@@ -666,7 +679,7 @@ namespace Engivix {
         auto dev = NVRHIContext::GetDevice();
         if (!dev) return false;
 
-        bool sizeChanged = !m_DoFTexture || m_DoFTexture->getDesc().width != width || m_DoFTexture->getDesc().height != height;
+        bool sizeChanged = !m_Impl->DoFTexture || m_Impl->DoFTexture->getDesc().width != width || m_Impl->DoFTexture->getDesc().height != height;
         if (sizeChanged) {
             DestroyDepthOfFieldResources();
 
@@ -680,20 +693,20 @@ namespace Engivix {
             desc.initialState = nvrhi::ResourceStates::ShaderResource;
             desc.keepInitialState = true;
             desc.debugName = "NVRHI_DoFTexture";
-            m_DoFTexture = dev->createTexture(desc);
-            if (!m_DoFTexture) return false;
+            m_Impl->DoFTexture = dev->createTexture(desc);
+            if (!m_Impl->DoFTexture) return false;
 
             nvrhi::FramebufferDesc fb;
-            fb.addColorAttachment(m_DoFTexture.Get());
-            m_DoFFramebuffer = dev->createFramebuffer(fb);
-            if (!m_DoFFramebuffer) return false;
+            fb.addColorAttachment(m_Impl->DoFTexture.Get());
+            m_Impl->DoFFramebuffer = dev->createFramebuffer(fb);
+            if (!m_Impl->DoFFramebuffer) return false;
 
-            if (m_DoFBindingLayout && m_DoF_VS && m_DoF_PS) {
+            if (m_Impl->DoFBindingLayout && m_Impl->DoF_VS && m_Impl->DoF_PS) {
                 nvrhi::GraphicsPipelineDesc pipeDesc;
                 pipeDesc.setInputLayout(nullptr);
-                pipeDesc.setVertexShader(m_DoF_VS.Get());
-                pipeDesc.setPixelShader(m_DoF_PS.Get());
-                pipeDesc.addBindingLayout(m_DoFBindingLayout.Get());
+                pipeDesc.setVertexShader(m_Impl->DoF_VS.Get());
+                pipeDesc.setPixelShader(m_Impl->DoF_PS.Get());
+                pipeDesc.addBindingLayout(m_Impl->DoFBindingLayout.Get());
                 pipeDesc.setPrimType(nvrhi::PrimitiveType::TriangleList);
 
                 nvrhi::RenderState rs;
@@ -702,40 +715,40 @@ namespace Engivix {
                 rs.depthStencilState.setDepthWriteEnable(false);
                 pipeDesc.setRenderState(rs);
 
-                m_DoFPipeline = NVRHIPipelineCache::Get().GetOrCreateGraphicsPipeline(
+                m_Impl->DoFPipeline = NVRHIPipelineCache::Get().GetOrCreateGraphicsPipeline(
                     dev,
                     pipeDesc,
-                    m_DoFFramebuffer->getFramebufferInfo(),
+                    m_Impl->DoFFramebuffer->getFramebufferInfo(),
                     0x444F4650ULL // "DOFP"
                 );
             }
         }
 
-        if (!m_DoFBindingSet || m_DoFCachedInput != inputColor || sizeChanged) {
-            nvrhi::ITexture* depthTex = m_GBufferDepth ? m_GBufferDepth.Get() : (m_HDRSceneDepthTexture ? m_HDRSceneDepthTexture.Get() : m_DefaultWhiteTexture.Get());
-            nvrhi::ISampler* pointSamp = m_PointClampSampler ? m_PointClampSampler.Get() : m_DefaultSampler.Get();
-            nvrhi::ISampler* linearSamp = m_DefaultSampler.Get();
-            nvrhi::ITexture* inCol = inputColor ? inputColor : (m_HDRSceneColorTexture ? m_HDRSceneColorTexture.Get() : m_DefaultBlackTexture.Get());
+        if (!m_Impl->DoFBindingSet || m_Impl->DoFCachedInput != inputColor || sizeChanged) {
+            nvrhi::ITexture* depthTex = m_Impl->GBufferDepth ? m_Impl->GBufferDepth.Get() : (m_Impl->HDRSceneDepthTexture ? m_Impl->HDRSceneDepthTexture.Get() : m_Impl->DefaultWhiteTexture.Get());
+            nvrhi::ISampler* pointSamp = m_Impl->PointClampSampler ? m_Impl->PointClampSampler.Get() : m_Impl->DefaultSampler.Get();
+            nvrhi::ISampler* linearSamp = m_Impl->LinearClampSampler ? m_Impl->LinearClampSampler.Get() : m_Impl->DefaultSampler.Get();
+            nvrhi::ITexture* inCol = inputColor ? inputColor : (m_Impl->HDRSceneColorTexture ? m_Impl->HDRSceneColorTexture.Get() : m_Impl->DefaultBlackTexture.Get());
 
             nvrhi::BindingSetDesc set;
-            set.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_DoFCB.Get()));
+            set.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_Impl->DoFCB.Get()));
             set.addItem(nvrhi::BindingSetItem::Texture_SRV(0, inCol));
             set.addItem(nvrhi::BindingSetItem::Texture_SRV(1, depthTex));
             set.addItem(nvrhi::BindingSetItem::Sampler(0, pointSamp));
             set.addItem(nvrhi::BindingSetItem::Sampler(1, linearSamp));
-            m_DoFBindingSet = dev->createBindingSet(set, m_DoFBindingLayout.Get());
-            m_DoFCachedInput = inCol;
+            m_Impl->DoFBindingSet = dev->createBindingSet(set, m_Impl->DoFBindingLayout.Get());
+            m_Impl->DoFCachedInput = inCol;
         }
 
-        return m_DoFTexture != nullptr && m_DoFPipeline != nullptr && m_DoFBindingSet != nullptr;
+        return m_Impl->DoFTexture != nullptr && m_Impl->DoFPipeline != nullptr && m_Impl->DoFBindingSet != nullptr;
     }
 
     void NVRHISceneRenderer::DestroyDepthOfFieldResources() {
-        m_DoFTexture = nullptr;
-        m_DoFFramebuffer = nullptr;
-        m_DoFBindingSet = nullptr;
-        m_DoFPipeline = nullptr;
-        m_DoFCachedInput = nullptr;
+        m_Impl->DoFTexture = nullptr;
+        m_Impl->DoFFramebuffer = nullptr;
+        m_Impl->DoFBindingSet = nullptr;
+        m_Impl->DoFPipeline = nullptr;
+        m_Impl->DoFCachedInput = nullptr;
     }
 
     std::string NVRHISceneRenderer::LoadMotionBlurSource() {
@@ -770,42 +783,42 @@ namespace Engivix {
         std::string hlslSource = LoadMotionBlurSource();
         NVRHIBackend backend = NVRHIContext::GetBackend();
 
-        if (!m_MotionBlur_VS) {
+        if (!m_Impl->MotionBlur_VS) {
             ShaderCompileOptions opt;
             opt.source = hlslSource;
             opt.entryPoint = "motionBlurVS";
             opt.stage = nvrhi::ShaderType::Vertex;
             opt.targetBackend = backend;
             opt.debugName = "MotionBlur_VS";
-            m_MotionBlur_VS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
+            m_Impl->MotionBlur_VS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
         }
 
-        if (!m_MotionBlur_PS) {
+        if (!m_Impl->MotionBlur_PS) {
             ShaderCompileOptions opt;
             opt.source = hlslSource;
             opt.entryPoint = "motionBlurPS";
             opt.stage = nvrhi::ShaderType::Pixel;
             opt.targetBackend = backend;
             opt.debugName = "MotionBlur_PS";
-            m_MotionBlur_PS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
+            m_Impl->MotionBlur_PS = NVRHIPipelineCache::Get().GetOrCreateShader(dev, opt);
         }
 
-        if (!m_MotionBlur_VS || !m_MotionBlur_PS) {
+        if (!m_Impl->MotionBlur_VS || !m_Impl->MotionBlur_PS) {
             ENG_CORE_ERROR("[NVRHISceneRenderer] Failed to compile MotionBlur shaders");
             return false;
         }
 
-        if (!m_MotionBlurCB) {
+        if (!m_Impl->MotionBlurCB) {
             nvrhi::BufferDesc bDesc;
             bDesc.byteSize = sizeof(MotionBlurConstantBufferData);
             bDesc.debugName = "NVRHI_MotionBlurCB";
             bDesc.isConstantBuffer = true;
             bDesc.isVolatile = true;
             bDesc.maxVersions = 16;
-            m_MotionBlurCB = dev->createBuffer(bDesc);
+            m_Impl->MotionBlurCB = dev->createBuffer(bDesc);
         }
 
-        if (!m_MotionBlurBindingLayout) {
+        if (!m_Impl->MotionBlurBindingLayout) {
             nvrhi::BindingLayoutDesc layoutDesc;
             layoutDesc.visibility = nvrhi::ShaderType::All;
             layoutDesc.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(0));
@@ -814,10 +827,10 @@ namespace Engivix {
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(2)); // Depth
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Sampler(0));     // Point
             layoutDesc.addItem(nvrhi::BindingLayoutItem::Sampler(1));     // Linear
-            m_MotionBlurBindingLayout = CreateBindingLayout(dev, layoutDesc);
+            m_Impl->MotionBlurBindingLayout = CreateBindingLayout(dev, layoutDesc);
         }
 
-        return m_MotionBlurBindingLayout != nullptr;
+        return m_Impl->MotionBlurBindingLayout != nullptr;
     }
 
     bool NVRHISceneRenderer::CreateMotionBlurResources(uint32_t width, uint32_t height, nvrhi::ITexture* inputColor) {
@@ -825,7 +838,7 @@ namespace Engivix {
         auto dev = NVRHIContext::GetDevice();
         if (!dev) return false;
 
-        bool sizeChanged = !m_MotionBlurTexture || m_MotionBlurTexture->getDesc().width != width || m_MotionBlurTexture->getDesc().height != height;
+        bool sizeChanged = !m_Impl->MotionBlurTexture || m_Impl->MotionBlurTexture->getDesc().width != width || m_Impl->MotionBlurTexture->getDesc().height != height;
         if (sizeChanged) {
             DestroyMotionBlurResources();
 
@@ -839,20 +852,20 @@ namespace Engivix {
             desc.initialState = nvrhi::ResourceStates::ShaderResource;
             desc.keepInitialState = true;
             desc.debugName = "NVRHI_MotionBlurTexture";
-            m_MotionBlurTexture = dev->createTexture(desc);
-            if (!m_MotionBlurTexture) return false;
+            m_Impl->MotionBlurTexture = dev->createTexture(desc);
+            if (!m_Impl->MotionBlurTexture) return false;
 
             nvrhi::FramebufferDesc fb;
-            fb.addColorAttachment(m_MotionBlurTexture.Get());
-            m_MotionBlurFramebuffer = dev->createFramebuffer(fb);
-            if (!m_MotionBlurFramebuffer) return false;
+            fb.addColorAttachment(m_Impl->MotionBlurTexture.Get());
+            m_Impl->MotionBlurFramebuffer = dev->createFramebuffer(fb);
+            if (!m_Impl->MotionBlurFramebuffer) return false;
 
-            if (m_MotionBlurBindingLayout && m_MotionBlur_VS && m_MotionBlur_PS) {
+            if (m_Impl->MotionBlurBindingLayout && m_Impl->MotionBlur_VS && m_Impl->MotionBlur_PS) {
                 nvrhi::GraphicsPipelineDesc pipeDesc;
                 pipeDesc.setInputLayout(nullptr);
-                pipeDesc.setVertexShader(m_MotionBlur_VS.Get());
-                pipeDesc.setPixelShader(m_MotionBlur_PS.Get());
-                pipeDesc.addBindingLayout(m_MotionBlurBindingLayout.Get());
+                pipeDesc.setVertexShader(m_Impl->MotionBlur_VS.Get());
+                pipeDesc.setPixelShader(m_Impl->MotionBlur_PS.Get());
+                pipeDesc.addBindingLayout(m_Impl->MotionBlurBindingLayout.Get());
                 pipeDesc.setPrimType(nvrhi::PrimitiveType::TriangleList);
 
                 nvrhi::RenderState rs;
@@ -861,42 +874,42 @@ namespace Engivix {
                 rs.depthStencilState.setDepthWriteEnable(false);
                 pipeDesc.setRenderState(rs);
 
-                m_MotionBlurPipeline = NVRHIPipelineCache::Get().GetOrCreateGraphicsPipeline(
+                m_Impl->MotionBlurPipeline = NVRHIPipelineCache::Get().GetOrCreateGraphicsPipeline(
                     dev,
                     pipeDesc,
-                    m_MotionBlurFramebuffer->getFramebufferInfo(),
+                    m_Impl->MotionBlurFramebuffer->getFramebufferInfo(),
                     0x4D424C50ULL // "MBLP"
                 );
             }
         }
 
-        if (!m_MotionBlurBindingSet || m_MotionBlurCachedInput != inputColor || sizeChanged) {
-            nvrhi::ITexture* velTex = m_GBufferVelocity ? m_GBufferVelocity.Get() : m_DefaultBlackTexture.Get();
-            nvrhi::ITexture* depthTex = m_GBufferDepth ? m_GBufferDepth.Get() : (m_HDRSceneDepthTexture ? m_HDRSceneDepthTexture.Get() : m_DefaultWhiteTexture.Get());
-            nvrhi::ISampler* pointSamp = m_PointClampSampler ? m_PointClampSampler.Get() : m_DefaultSampler.Get();
-            nvrhi::ISampler* linearSamp = m_DefaultSampler.Get();
-            nvrhi::ITexture* inCol = inputColor ? inputColor : (m_HDRSceneColorTexture ? m_HDRSceneColorTexture.Get() : m_DefaultBlackTexture.Get());
+        if (!m_Impl->MotionBlurBindingSet || m_Impl->MotionBlurCachedInput != inputColor || sizeChanged) {
+            nvrhi::ITexture* velTex = m_Impl->GBufferVelocity ? m_Impl->GBufferVelocity.Get() : m_Impl->DefaultBlackTexture.Get();
+            nvrhi::ITexture* depthTex = m_Impl->GBufferDepth ? m_Impl->GBufferDepth.Get() : (m_Impl->HDRSceneDepthTexture ? m_Impl->HDRSceneDepthTexture.Get() : m_Impl->DefaultWhiteTexture.Get());
+            nvrhi::ISampler* pointSamp = m_Impl->PointClampSampler ? m_Impl->PointClampSampler.Get() : m_Impl->DefaultSampler.Get();
+            nvrhi::ISampler* linearSamp = m_Impl->LinearClampSampler ? m_Impl->LinearClampSampler.Get() : m_Impl->DefaultSampler.Get();
+            nvrhi::ITexture* inCol = inputColor ? inputColor : (m_Impl->HDRSceneColorTexture ? m_Impl->HDRSceneColorTexture.Get() : m_Impl->DefaultBlackTexture.Get());
 
             nvrhi::BindingSetDesc set;
-            set.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_MotionBlurCB.Get()));
+            set.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, m_Impl->MotionBlurCB.Get()));
             set.addItem(nvrhi::BindingSetItem::Texture_SRV(0, inCol));
             set.addItem(nvrhi::BindingSetItem::Texture_SRV(1, velTex));
             set.addItem(nvrhi::BindingSetItem::Texture_SRV(2, depthTex));
             set.addItem(nvrhi::BindingSetItem::Sampler(0, pointSamp));
             set.addItem(nvrhi::BindingSetItem::Sampler(1, linearSamp));
-            m_MotionBlurBindingSet = dev->createBindingSet(set, m_MotionBlurBindingLayout.Get());
-            m_MotionBlurCachedInput = inCol;
+            m_Impl->MotionBlurBindingSet = dev->createBindingSet(set, m_Impl->MotionBlurBindingLayout.Get());
+            m_Impl->MotionBlurCachedInput = inCol;
         }
 
-        return m_MotionBlurTexture != nullptr && m_MotionBlurPipeline != nullptr && m_MotionBlurBindingSet != nullptr;
+        return m_Impl->MotionBlurTexture != nullptr && m_Impl->MotionBlurPipeline != nullptr && m_Impl->MotionBlurBindingSet != nullptr;
     }
 
     void NVRHISceneRenderer::DestroyMotionBlurResources() {
-        m_MotionBlurTexture = nullptr;
-        m_MotionBlurFramebuffer = nullptr;
-        m_MotionBlurBindingSet = nullptr;
-        m_MotionBlurPipeline = nullptr;
-        m_MotionBlurCachedInput = nullptr;
+        m_Impl->MotionBlurTexture = nullptr;
+        m_Impl->MotionBlurFramebuffer = nullptr;
+        m_Impl->MotionBlurBindingSet = nullptr;
+        m_Impl->MotionBlurPipeline = nullptr;
+        m_Impl->MotionBlurCachedInput = nullptr;
     }
 
 

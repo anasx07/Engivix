@@ -5,8 +5,48 @@
 #include "Engivix/Core/Log.h"
 #include <fstream>
 #include <filesystem>
+#include <unordered_set>
 
 namespace Engivix {
+
+    namespace {
+        void MergeOverridesIntoEntityJson(nlohmann::json& entityJson, const nlohmann::json& overrides) {
+            if (!entityJson.is_object() || !overrides.is_object()) return;
+            for (auto& [compName, fieldPatch] : overrides.items()) {
+                if (!fieldPatch.is_object()) {
+                    entityJson[compName] = fieldPatch;
+                    continue;
+                }
+                if (!entityJson.contains(compName) || !entityJson[compName].is_object()) {
+                    entityJson[compName] = fieldPatch;
+                    continue;
+                }
+                for (auto& [fieldName, value] : fieldPatch.items()) {
+                    entityJson[compName][fieldName] = value;
+                }
+            }
+        }
+
+        bool PrefabInheritsFrom(const std::string& prefabPath, const std::string& targetBasePath) {
+            if (prefabPath.empty() || targetBasePath.empty()) return false;
+            if (prefabPath == targetBasePath) return true;
+
+            std::unordered_set<std::string> visited;
+            std::string current = prefabPath;
+            while (!current.empty() && visited.insert(current).second) {
+                if (current == targetBasePath) return true;
+                auto ar = Archive::OpenRead(current);
+                if (!ar || !ar->IsValid()) break;
+                const auto& j = ar->Raw();
+                if (j.contains("parentPrefab") && j["parentPrefab"].is_string()) {
+                    current = j["parentPrefab"].get<std::string>();
+                } else {
+                    break;
+                }
+            }
+            return false;
+        }
+    }
 
     bool PrefabManager::CreatePrefabFromEntity(Entity entity, const std::string& filepath) {
         if (!entity || !entity.GetScene()) {
@@ -32,6 +72,127 @@ namespace Engivix {
         pc.PrefabVersion = 1;
 
         ENG_CORE_INFO("PrefabManager: Created prefab '{}' from entity '{}'", filepath, pc.PrefabName);
+        return true;
+    }
+
+    bool PrefabManager::CreatePrefabVariant(
+        const std::string& basePrefabPath,
+        const std::string& variantPath,
+        const nlohmann::json& overrides
+    ) {
+        if (basePrefabPath.empty() || variantPath.empty()) {
+            ENG_CORE_ERROR("PrefabManager: CreatePrefabVariant requires valid base and variant paths.");
+            return false;
+        }
+
+        nlohmann::json variantDoc;
+        variantDoc["parentPrefab"] = basePrefabPath;
+        variantDoc["overrides"] = overrides.is_object() ? overrides : nlohmann::json::object();
+
+        std::filesystem::path outPath(variantPath);
+        if (outPath.has_parent_path()) {
+            std::error_code ec;
+            std::filesystem::create_directories(outPath.parent_path(), ec);
+        }
+
+        std::ofstream out(variantPath, std::ios::out | std::ios::trunc);
+        if (!out.is_open()) {
+            ENG_CORE_ERROR("PrefabManager: Failed to write prefab variant '{}'", variantPath);
+            return false;
+        }
+        out << variantDoc.dump(2);
+        return out.good();
+    }
+
+    bool PrefabManager::ResolvePrefabChain(const std::string& prefabPath, nlohmann::json& outMergedJson) {
+        if (prefabPath.empty()) return false;
+
+        std::vector<nlohmann::json> chain;
+        std::unordered_set<std::string> visited;
+        std::string current = prefabPath;
+
+        while (!current.empty()) {
+            if (!visited.insert(current).second) {
+                ENG_CORE_ERROR("PrefabManager: Cyclic prefab inheritance detected involving '{}'", current);
+                return false;
+            }
+
+            auto ar = Archive::OpenRead(current);
+            if (!ar || !ar->IsValid()) {
+                ENG_CORE_WARN("PrefabManager: Could not open prefab file '{}' while resolving inheritance chain", current);
+                return false;
+            }
+
+            const auto& doc = ar->Raw();
+            chain.push_back(doc);
+
+            if (doc.contains("parentPrefab") && doc["parentPrefab"].is_string()) {
+                current = doc["parentPrefab"].get<std::string>();
+            } else {
+                break;
+            }
+        }
+
+        if (chain.empty()) return false;
+
+        // Start from the root base prefab (back of chain) and apply derived variant overrides forward.
+        outMergedJson = chain.back();
+        if (!outMergedJson.contains("entities") || !outMergedJson["entities"].is_array() || outMergedJson["entities"].empty()) {
+            return false;
+        }
+
+        for (size_t idx = chain.size() - 1; idx-- > 0; ) {
+            const auto& variantDoc = chain[idx];
+            if (variantDoc.contains("overrides") && variantDoc["overrides"].is_object()) {
+                MergeOverridesIntoEntityJson(outMergedJson["entities"][0], variantDoc["overrides"]);
+            }
+        }
+        return true;
+    }
+
+    bool PrefabManager::SetPropertyOverride(
+        Entity instance,
+        const std::string& componentName,
+        const std::string& fieldName,
+        const nlohmann::json& value
+    ) {
+        if (!instance || !instance.HasComponent<PrefabComponent>() || componentName.empty() || fieldName.empty()) {
+            return false;
+        }
+        auto& pc = instance.GetComponent<PrefabComponent>();
+        nlohmann::json root = nlohmann::json::object();
+        if (!pc.PropertyOverridesJson.empty()) {
+            root = nlohmann::json::parse(pc.PropertyOverridesJson, nullptr, false);
+            if (!root.is_object()) root = nlohmann::json::object();
+        }
+        root[componentName][fieldName] = value;
+        pc.PropertyOverridesJson = root.dump();
+        pc.OverriddenComponents.insert(componentName);
+        return true;
+    }
+
+    bool PrefabManager::ClearPropertyOverride(
+        Entity instance,
+        const std::string& componentName,
+        const std::string& fieldName
+    ) {
+        if (!instance || !instance.HasComponent<PrefabComponent>() || componentName.empty() || fieldName.empty()) {
+            return false;
+        }
+        auto& pc = instance.GetComponent<PrefabComponent>();
+        if (pc.PropertyOverridesJson.empty()) return true;
+
+        nlohmann::json root = nlohmann::json::parse(pc.PropertyOverridesJson, nullptr, false);
+        if (!root.is_object() || !root.contains(componentName) || !root[componentName].is_object()) {
+            return true;
+        }
+
+        root[componentName].erase(fieldName);
+        if (root[componentName].empty()) {
+            root.erase(componentName);
+            pc.OverriddenComponents.erase(componentName);
+        }
+        pc.PropertyOverridesJson = root.empty() ? std::string() : root.dump();
         return true;
     }
 
@@ -73,7 +234,7 @@ namespace Engivix {
             }
         }
 
-        // 4. Synchronize all components and spawn children from the prefab template
+        // 4. Synchronize all components and spawn children from the resolved prefab chain
         if (!SyncPrefabInstance(root)) {
             ENG_CORE_ERROR("PrefabManager: Failed to sync prefab instance from '{}'", filepath);
             scene->DestroyEntity(root);
@@ -90,43 +251,47 @@ namespace Engivix {
         auto& pc = instance.GetComponent<PrefabComponent>();
         if (pc.PrefabPath.empty()) return false;
 
-        auto ar = Archive::OpenRead(pc.PrefabPath);
-        if (!ar || !ar->IsValid()) {
-            ENG_CORE_WARN("PrefabManager: Could not open prefab file '{}' for synchronization", pc.PrefabPath);
+        nlohmann::json rootJson;
+        if (!ResolvePrefabChain(pc.PrefabPath, rootJson)) {
             return false;
         }
 
-        const auto& rootJson = ar->Raw();
         if (!rootJson.contains("entities") || !rootJson["entities"].is_array() || rootJson["entities"].empty()) {
             return false;
         }
 
-        const auto& templateJson = rootJson["entities"][0];
+        nlohmann::json templateJson = rootJson["entities"][0];
         Scene* scene = instance.GetScene();
         if (!scene) return false;
 
-        // 1. Preserve instance-unique identity and local transform overrides
+        // Apply per-instance sparse property overrides on top of the resolved prefab chain.
+        if (!pc.PropertyOverridesJson.empty()) {
+            const nlohmann::json instOverrides = nlohmann::json::parse(pc.PropertyOverridesJson, nullptr, false);
+            if (instOverrides.is_object()) {
+                MergeOverridesIntoEntityJson(templateJson, instOverrides);
+            }
+        }
+
+        // 1. Preserve instance-unique identity and placement transform
         UUID savedID = instance.HasComponent<IDComponent>() ? instance.GetComponent<IDComponent>().ID : UUID();
         TransformComponent savedTransform = instance.GetComponent<TransformComponent>();
         std::string savedTag = instance.HasComponent<TagComponent>() ? instance.GetComponent<TagComponent>().Tag : "";
         PrefabComponent savedPrefabComp = pc;
 
-        // 2. Deserialize template components onto this instance
+        // 2. Deserialize merged template + overrides onto this instance
         ComponentSerializer::DeserializeEntity(instance, templateJson);
 
-        // 3. Restore identity and overrides
+        // 3. Restore identity and instance placement transform/tag
         if (instance.HasComponent<IDComponent>()) {
             instance.GetComponent<IDComponent>().ID = savedID;
         }
-        if (!pc.OverriddenComponents.count("TransformComponent")) {
-            instance.GetComponent<TransformComponent>() = savedTransform;
-        }
-        if (!pc.OverriddenComponents.count("TagComponent") && !savedTag.empty()) {
+        instance.GetComponent<TransformComponent>() = savedTransform;
+        if (!savedTag.empty()) {
             instance.GetComponent<TagComponent>().Tag = savedTag;
         }
 
         // 4. Handle children synchronization
-        for (auto childHandle : pc.InstanceChildren) {
+        for (auto childHandle : savedPrefabComp.InstanceChildren) {
             if (scene->GetRegistry().valid(childHandle)) {
                 scene->DestroyEntity({ childHandle, scene });
             }
@@ -184,7 +349,7 @@ namespace Engivix {
         auto view = scene->GetRegistry().view<PrefabComponent>();
         for (auto entityID : view) {
             auto& pc = view.get<PrefabComponent>(entityID);
-            if (pc.PrefabPath == filepath) {
+            if (PrefabInheritsFrom(pc.PrefabPath, filepath)) {
                 Entity entity{ entityID, scene };
                 if (SyncPrefabInstance(entity)) {
                     updatedCount++;
@@ -212,7 +377,9 @@ namespace Engivix {
 
     bool PrefabManager::RevertToPrefab(Entity instance) {
         if (!instance || !instance.HasComponent<PrefabComponent>()) return false;
-        instance.GetComponent<PrefabComponent>().OverriddenComponents.clear();
+        auto& pc = instance.GetComponent<PrefabComponent>();
+        pc.OverriddenComponents.clear();
+        pc.PropertyOverridesJson.clear();
         return SyncPrefabInstance(instance);
     }
 

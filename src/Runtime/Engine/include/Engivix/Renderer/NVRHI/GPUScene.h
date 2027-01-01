@@ -172,7 +172,7 @@ namespace Engivix {
         std::vector<uint32_t> m_MeshletTriangles; // Packed uint8[3] indices per triangle into uint32
         bool m_MeshletGeometryDirty = false;
 
-        // GPU Structured Buffers (space0)
+        // GPU Structured Buffers (space1; descriptor set 1)
         nvrhi::BufferHandle m_InstancesBuffer;
         nvrhi::BufferHandle m_MaterialsBuffer;
         nvrhi::BufferHandle m_MeshletsBuffer;

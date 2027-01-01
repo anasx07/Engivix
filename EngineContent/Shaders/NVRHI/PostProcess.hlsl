@@ -340,5 +340,6 @@ float4 compositePS(FullscreenVSOutput input) : SV_Target
         mapped += float3(d, d, d);
     }
 
-    return float4(saturate(mapped), sceneRaw.a);
+    // Final LDR viewport output is always opaque (prevents translucent passes from punching alpha holes in Editor viewport)
+    return float4(saturate(mapped), 1.0f);
 }

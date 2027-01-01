@@ -8,7 +8,7 @@
 namespace Engivix::UI {
 
 DynamicUIAtlas::DynamicUIAtlas(uint32_t width, uint32_t height, EAtlasPackingStrategy strategy)
-    : m_Width(width), m_Height(height), m_Strategy(strategy) {
+    : m_Width(std::clamp(width, 4u, 8192u)), m_Height(std::clamp(height, 4u, 8192u)), m_Strategy(strategy) {
     Reset();
 }
 
@@ -199,6 +199,10 @@ bool DynamicUIAtlas::AllocateGrid(int w, int h, int padding, AtlasRect& outRect)
 AtlasAllocation DynamicUIAtlas::AllocateAndWrite(uint64_t key, int width, int height, const uint8_t* pixels, int padding) {
     std::lock_guard<std::mutex> lock(m_Mutex);
 
+    if (width <= 0 || height <= 0 || padding < 0) {
+        return AtlasAllocation{};
+    }
+
     if (key != 0) {
         auto it = m_Allocations.find(key);
         if (it != m_Allocations.end()) {
@@ -221,8 +225,8 @@ AtlasAllocation DynamicUIAtlas::AllocateAndWrite(uint64_t key, int width, int he
     // Blit pixel data into CPU buffer
     if (pixels && !m_AtlasPixels.empty()) {
         for (int r = 0; r < height; ++r) {
-            size_t dstIdx = (static_cast<size_t>(rect.y + r) * m_Width + rect.x) * 4;
-            const uint8_t* src = &pixels[r * width * 4];
+            size_t dstIdx = (static_cast<size_t>(rect.y + r) * m_Width + static_cast<size_t>(rect.x)) * 4;
+            const uint8_t* src = &pixels[static_cast<size_t>(r) * static_cast<size_t>(width) * 4];
             std::memcpy(&m_AtlasPixels[dstIdx], src, static_cast<size_t>(width) * 4);
         }
 
@@ -282,6 +286,41 @@ AtlasAllocation DynamicUIAtlas::AllocateAndWrite(uint64_t key, int width, int he
 }
 
 AtlasAllocation DynamicUIAtlas::AllocateThumbnail(uint64_t handle, int width, int height, const uint8_t* pixels, int padding) {
+    constexpr int kMaxThumbnailDim = 128;
+    if (pixels && width > 0 && height > 0 && (width > kMaxThumbnailDim || height > kMaxThumbnailDim)) {
+        const float scale = static_cast<float>(kMaxThumbnailDim) / static_cast<float>(std::max(width, height));
+        const int dstW = std::max(1, static_cast<int>(std::lround(width * scale)));
+        const int dstH = std::max(1, static_cast<int>(std::lround(height * scale)));
+        std::vector<uint8_t> resized(static_cast<size_t>(dstW) * static_cast<size_t>(dstH) * 4u, 0);
+
+        for (int y = 0; y < dstH; ++y) {
+            const float sy = (static_cast<float>(y) + 0.5f) * (static_cast<float>(height) / static_cast<float>(dstH)) - 0.5f;
+            const int y0 = std::clamp(static_cast<int>(std::floor(sy)), 0, height - 1);
+            const int y1 = std::min(y0 + 1, height - 1);
+            const float fy = std::clamp(sy - static_cast<float>(y0), 0.0f, 1.0f);
+
+            for (int x = 0; x < dstW; ++x) {
+                const float sx = (static_cast<float>(x) + 0.5f) * (static_cast<float>(width) / static_cast<float>(dstW)) - 0.5f;
+                const int x0 = std::clamp(static_cast<int>(std::floor(sx)), 0, width - 1);
+                const int x1 = std::min(x0 + 1, width - 1);
+                const float fx = std::clamp(sx - static_cast<float>(x0), 0.0f, 1.0f);
+
+                const uint8_t* p00 = pixels + (static_cast<size_t>(y0) * width + x0) * 4u;
+                const uint8_t* p10 = pixels + (static_cast<size_t>(y0) * width + x1) * 4u;
+                const uint8_t* p01 = pixels + (static_cast<size_t>(y1) * width + x0) * 4u;
+                const uint8_t* p11 = pixels + (static_cast<size_t>(y1) * width + x1) * 4u;
+                uint8_t* dst = resized.data() + (static_cast<size_t>(y) * dstW + x) * 4u;
+
+                for (int c = 0; c < 4; ++c) {
+                    const float top = p00[c] + (p10[c] - p00[c]) * fx;
+                    const float bot = p01[c] + (p11[c] - p01[c]) * fx;
+                    dst[c] = static_cast<uint8_t>(std::clamp(std::lround(top + (bot - top) * fy), 0L, 255L));
+                }
+            }
+        }
+
+        return AllocateAndWrite(handle, dstW, dstH, resized.data(), padding);
+    }
     return AllocateAndWrite(handle, width, height, pixels, padding);
 }
 

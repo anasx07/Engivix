@@ -17,15 +17,25 @@ void FReactiveBatch::Begin() {
 }
 
 void FReactiveBatch::End() {
+    if (GContext.batchCount <= 0) {
+        GContext.batchCount = 0;
+        return;
+    }
     if (--GContext.batchCount == 0) {
-        // Notifications can trigger more changes, so we loop until stable
-        while (!GContext.dirtyList.empty()) {
+        // Notifications can trigger more changes, so we loop until stable (capped to prevent cyclic hangs)
+        constexpr int kMaxBatchIterations = 64;
+        int iterations = 0;
+        while (!GContext.dirtyList.empty() && iterations < kMaxBatchIterations) {
+            ++iterations;
             auto dirty = std::move(GContext.dirtyList);
             GContext.dirtyList.clear();
             for (auto& pair : dirty) {
-                pair.second();
+                if (pair.second) {
+                    pair.second();
+                }
             }
         }
+        GContext.dirtyList.clear();
     }
 }
 

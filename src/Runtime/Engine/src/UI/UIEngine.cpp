@@ -37,6 +37,22 @@ namespace Engivix {
     static std::unordered_map<uint64_t, std::function<float()>> s_EntityFloatBindings;
     static std::unordered_map<uint64_t, std::function<std::string()>> s_EntityStringBindings;
 
+    namespace {
+        struct EntityContextGuard {
+            Scene* PrevScene;
+            entt::entity PrevEntity;
+            EntityContextGuard(Scene* scene, entt::entity entity)
+                : PrevScene(s_CurrentContextScene), PrevEntity(s_CurrentContextEntity) {
+                s_CurrentContextScene = scene;
+                s_CurrentContextEntity = entity;
+            }
+            ~EntityContextGuard() {
+                s_CurrentContextScene = PrevScene;
+                s_CurrentContextEntity = PrevEntity;
+            }
+        };
+    }
+
     void UIEngine::SetCurrentEntityContext(Scene* scene, entt::entity entity) {
         s_CurrentContextScene = scene;
         s_CurrentContextEntity = entity;
@@ -186,8 +202,17 @@ namespace Engivix {
         }
         if (targetScene) {
             auto view = targetScene->GetRegistry().view<NativeScriptComponent>();
+            std::vector<entt::entity> entities;
+            entities.reserve(view.size());
             for (auto entity : view) {
-                auto& nsc = view.get<NativeScriptComponent>(entity);
+                entities.push_back(entity);
+            }
+            for (auto entity : entities) {
+                if (!targetScene->GetRegistry().valid(entity) ||
+                    !targetScene->GetRegistry().all_of<NativeScriptComponent>(entity)) {
+                    continue;
+                }
+                auto& nsc = targetScene->GetRegistry().get<NativeScriptComponent>(entity);
                 if (nsc.Instance) {
                     nsc.Instance->CallMethod(eventName);
                 }
@@ -270,6 +295,7 @@ namespace Engivix {
 
     void UIEngine::Update(Scene* scene, float deltaTime) {
         if (!scene) return;
+        const float safeDeltaTime = (std::isfinite(deltaTime) && deltaTime >= 0.0f) ? deltaTime : 0.0f;
         auto view = scene->GetRegistry().view<UIComponent>();
         for (auto entity : view) {
             auto& ui = view.get<UIComponent>(entity);
@@ -277,10 +303,9 @@ namespace Engivix {
                 ResolveRootWidget(ui);
             }
             if (ui.IGUIRoot) {
-                SetCurrentEntityContext(scene, entity);
+                EntityContextGuard ctxGuard(scene, entity);
                 auto root = static_pointer_cast<IGUIWidget>(ui.IGUIRoot);
-                root->Update(deltaTime);
-                ClearCurrentEntityContext();
+                root->Update(safeDeltaTime);
             }
         }
 
@@ -288,8 +313,13 @@ namespace Engivix {
         auto* router = GetUIInputRouter();
         if (!router) return;
 
-        std::vector<Ref<Engivix::UI::SWidget>> focusable;
-        std::vector<Ref<Engivix::UI::SWidget>> roots;
+        static thread_local std::vector<Ref<Engivix::UI::SWidget>> focusable;
+        static thread_local std::vector<Ref<Engivix::UI::SWidget>> roots;
+        struct ScratchClearGuard {
+            ~ScratchClearGuard() { focusable.clear(); roots.clear(); }
+        } scratchGuard;
+        focusable.clear();
+        roots.clear();
         CollectSceneFocusable(scene, focusable, roots);
 
         const bool cursorLocked = Input::IsCursorLocked();
@@ -542,7 +572,9 @@ namespace Engivix {
             return 1.0f;
         }
 
-        if (refSize.x <= 1.0f || refSize.y <= 1.0f || currentSize.x <= 1.0f || currentSize.y <= 1.0f) {
+        if (!std::isfinite(refSize.x) || !std::isfinite(refSize.y) ||
+            !std::isfinite(currentSize.x) || !std::isfinite(currentSize.y) ||
+            refSize.x <= 1.0f || refSize.y <= 1.0f || currentSize.x <= 1.0f || currentSize.y <= 1.0f) {
             return 1.0f;
         }
 
@@ -563,7 +595,7 @@ namespace Engivix {
     }
 
     glm::vec2 UIEngine::ScreenToVirtualCanvas(const glm::vec2& screenPos, float canvasScale) {
-        if (canvasScale <= 0.0001f) return screenPos;
+        if (!std::isfinite(canvasScale) || canvasScale <= 0.0001f) return screenPos;
         return screenPos / canvasScale;
     }
 
@@ -644,8 +676,10 @@ namespace Engivix {
             Ref<Engivix::UI::SWidget> root = ResolveRootWidget(ui);
             if (!root) continue;
 
-            uint32_t fbW = (uint32_t)std::max(32.0f, ui.RenderTargetResolution.x);
-            uint32_t fbH = (uint32_t)std::max(32.0f, ui.RenderTargetResolution.y);
+            const float rawW = std::isfinite(ui.RenderTargetResolution.x) ? ui.RenderTargetResolution.x : 512.0f;
+            const float rawH = std::isfinite(ui.RenderTargetResolution.y) ? ui.RenderTargetResolution.y : 512.0f;
+            uint32_t fbW = static_cast<uint32_t>(std::clamp(rawW, 32.0f, 4096.0f));
+            uint32_t fbH = static_cast<uint32_t>(std::clamp(rawH, 32.0f, 4096.0f));
 
             if (!ui.WorldSpaceFBO || ui.WorldSpaceFBO->GetSpecification().Width != fbW || ui.WorldSpaceFBO->GetSpecification().Height != fbH) {
                 FramebufferSpecification spec;
@@ -741,14 +775,8 @@ namespace Engivix {
 
         auto focused = router->getFocusedWidget();
         if (focused && focused->isVisible() && focused->isEnabled()) {
-            Scene* prevScene = s_CurrentContextScene;
-            entt::entity prevEntity = s_CurrentContextEntity;
-            s_CurrentContextScene = scene;
-            s_CurrentContextEntity = entt::null;
-            bool handled = focused->onSubmit();
-            s_CurrentContextScene = prevScene;
-            s_CurrentContextEntity = prevEntity;
-            return handled;
+            EntityContextGuard ctxGuard(scene, entt::null);
+            return focused->onSubmit();
         }
         return false;
     }

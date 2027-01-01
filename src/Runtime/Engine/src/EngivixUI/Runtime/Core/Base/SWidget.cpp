@@ -61,12 +61,13 @@ glm::vec2 SWidget::computeDesiredSize() const {
 SWidget::~SWidget() {
 
     if (m_yogaNode) {
-        // CRITICAL: Detach from parent first to prevent dangling references
-        // If parent is destroyed while children still exist, Yoga's internal
-        // child references would become dangling pointers
+        // CRITICAL: Detach from parent AND detach all children before freeing
+        // so neither parent nor surviving children hold dangling YGNodeRef pointers
         if (YGNodeRef parent = YGNodeGetParent(m_yogaNode)) {
             YGNodeRemoveChild(parent, m_yogaNode);
         }
+        YGNodeRemoveAllChildren(m_yogaNode);
+        YGNodeSetContext(m_yogaNode, nullptr);
         YGNodeFree(m_yogaNode);
         m_yogaNode = nullptr;
     }
@@ -125,7 +126,9 @@ void SWidget::removeFromParent() {
             if (auto* renderer = UIApplication::get().getUIRenderer()) {
                 glm::vec2 pos = m_geometry.render.absolutePosition;
                 glm::vec2 size = m_geometry.render.size * m_geometry.render.scale;
-                renderer->InvalidateRegion({pos.x, pos.y, size.x, size.y});
+                if (size.x > 0.0f && size.y > 0.0f) {
+                    renderer->InvalidateRegion({pos.x, pos.y, size.x, size.y});
+                }
             }
         }
     }
@@ -683,11 +686,11 @@ void SWidget::syncYogaProperties() {
 
 std::shared_ptr<FAnimation> SWidget::animateOpacity(float targetOpacity, float duration, EEasing easing) {
     float currentOpacity = getOpacity();
-    auto self = AsShared();
+    WeakRef<SWidget> weakSelf = AsShared();
     
     return AnimationManager::get().animate(currentOpacity, targetOpacity, duration,
-        [self](float value) {
-            if (auto widget = self) {
+        [weakSelf](float value) {
+            if (auto widget = weakSelf.lock()) {
                 widget->style(StylePropertyIds::Opacity, value);
                 widget->invalidate(EInvalidateReason::Paint, false);
             }
@@ -696,12 +699,12 @@ std::shared_ptr<FAnimation> SWidget::animateOpacity(float targetOpacity, float d
 
 std::shared_ptr<FAnimation> SWidget::animatePadding(const FMargin& targetPadding, float duration, EEasing easing) {
     FMargin currentPadding = getPadding();
-    auto self = AsShared();
+    WeakRef<SWidget> weakSelf = AsShared();
     
     // Animate each component separately using a single animation with custom interpolation
     return AnimationManager::get().animate(0.0f, 1.0f, duration,
-        [self, currentPadding, targetPadding](float t) {
-            if (auto widget = self) {
+        [weakSelf, currentPadding, targetPadding](float t) {
+            if (auto widget = weakSelf.lock()) {
                 FMargin interpolated;
                 interpolated.Left = currentPadding.Left + (targetPadding.Left - currentPadding.Left) * t;
                 interpolated.Top = currentPadding.Top + (targetPadding.Top - currentPadding.Top) * t;
@@ -714,11 +717,11 @@ std::shared_ptr<FAnimation> SWidget::animatePadding(const FMargin& targetPadding
 
 std::shared_ptr<FAnimation> SWidget::animateScale(const glm::vec2& targetScale, float duration, EEasing easing) {
     glm::vec2 currentScale = getScale();
-    auto self = AsShared();
+    WeakRef<SWidget> weakSelf = AsShared();
     
     return AnimationManager::get().animate(0.0f, 1.0f, duration,
-        [self, currentScale, targetScale](float t) {
-            if (auto widget = self) {
+        [weakSelf, currentScale, targetScale](float t) {
+            if (auto widget = weakSelf.lock()) {
                 glm::vec2 interpolated;
                 interpolated.x = currentScale.x + (targetScale.x - currentScale.x) * t;
                 interpolated.y = currentScale.y + (targetScale.y - currentScale.y) * t;
@@ -729,11 +732,11 @@ std::shared_ptr<FAnimation> SWidget::animateScale(const glm::vec2& targetScale, 
 }
 
 std::shared_ptr<FAnimation> SWidget::animateProperty(FPropertyId propertyId, float from, float to, float duration, EEasing easing) {
-    auto self = AsShared();
+    WeakRef<SWidget> weakSelf = AsShared();
     
     return AnimationManager::get().animate(from, to, duration,
-        [self, propertyId](float value) {
-            if (auto widget = self) {
+        [weakSelf, propertyId](float value) {
+            if (auto widget = weakSelf.lock()) {
                 widget->style(propertyId, value);
             }
         }, easing);
@@ -750,12 +753,12 @@ std::shared_ptr<FAnimation> SWidget::fadeOut(float duration, EEasing easing) {
 std::shared_ptr<FAnimation> SWidget::animatePop(float scale, float duration) {
     glm::vec2 currentScale = getScale();
     glm::vec2 popScale = currentScale * scale;
-    auto self = AsShared();
+    WeakRef<SWidget> weakSelf = AsShared();
     
     // Create pop-up animation
     auto popUp = AnimationManager::get().animate(0.0f, 1.0f, duration * 0.5f,
-        [self, currentScale, popScale](float t) {
-            if (auto widget = self) {
+        [weakSelf, currentScale, popScale](float t) {
+            if (auto widget = weakSelf.lock()) {
                 glm::vec2 s;
                 s.x = currentScale.x + (popScale.x - currentScale.x) * t;
                 s.y = currentScale.y + (popScale.y - currentScale.y) * t;
@@ -766,8 +769,8 @@ std::shared_ptr<FAnimation> SWidget::animatePop(float scale, float duration) {
     
     // Create pop-down animation
     auto popDown = AnimationManager::get().animate(0.0f, 1.0f, duration * 0.5f,
-        [self, popScale, currentScale](float t) {
-            if (auto widget = self) {
+        [weakSelf, popScale, currentScale](float t) {
+            if (auto widget = weakSelf.lock()) {
                 glm::vec2 s;
                 s.x = popScale.x + (currentScale.x - popScale.x) * t;
                 s.y = popScale.y + (currentScale.y - popScale.y) * t;

@@ -23,6 +23,7 @@ namespace Engivix {
 
         void AddLinearImpulse(uint32_t entityID, const glm::vec3& impulse) override;
         void AddForce(uint32_t entityID, const glm::vec3& force) override;
+        void AddForceAtPosition(uint32_t entityID, const glm::vec3& force, const glm::vec3& worldPosition) override;
         void AddTorque(uint32_t entityID, const glm::vec3& torque) override;
         void AddAngularImpulse(uint32_t entityID, const glm::vec3& angularImpulse) override;
         void SetLinearVelocity(uint32_t entityID, const glm::vec3& velocity) override;
@@ -31,6 +32,7 @@ namespace Engivix {
         glm::vec3 GetAngularVelocity(uint32_t entityID) override;
         HitResult Raycast(const glm::vec3& origin, const glm::vec3& direction, float distance) override;
         HitResult RaycastIgnoring(const glm::vec3& origin, const glm::vec3& direction, float distance, uint32_t ignoreEntityID) override;
+        HitResult SphereCastIgnoring(const glm::vec3& origin, const glm::vec3& direction, float radius, float distance, uint32_t ignoreEntityID) override;
         void DestroyBody(uint32_t entityID) override;
 
         void MoveCharacter(uint32_t entityID, const glm::vec3& velocity, float deltaTime) override;
@@ -50,6 +52,7 @@ namespace Engivix {
         void SetUseCCD(uint32_t entityID, bool useCCD) override;
         bool IsUsingCCD(uint32_t entityID) override;
         void Teleport(uint32_t entityID, const glm::vec3& position, bool resetVelocity = false) override;
+        void TeleportTransform(uint32_t entityID, const glm::vec3& position, const glm::vec3& eulerRotation, bool resetVelocity = true) override;
         void SetFriction(uint32_t entityID, float friction) override;
         float GetFriction(uint32_t entityID) override;
         void SetRestitution(uint32_t entityID, float restitution) override;

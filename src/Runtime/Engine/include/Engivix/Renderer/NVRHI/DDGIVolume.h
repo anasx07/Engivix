@@ -74,6 +74,7 @@ namespace Engivix {
         // Updates grid origin and frame parameters
         void Update(const glm::vec3& centerPosition, float deltaTime);
         void SetLighting(const glm::vec3& sunDir, const glm::vec3& sunColor, float sunIntensity, const glm::vec3& skyColor);
+        bool SetTLAS(nvrhi::rt::IAccelStruct* tlas);
 
         // Core Compute Passes
         void DispatchRays(nvrhi::ICommandList* cl);
@@ -101,6 +102,7 @@ namespace Engivix {
     private:
         bool CreateResources();
         bool CreatePipelines();
+        bool CreateRayTraceBindingSets();
 
         nvrhi::IDevice* m_Device = nullptr;
         bool m_Initialized = false;
@@ -122,6 +124,7 @@ namespace Engivix {
 
         nvrhi::SamplerHandle m_LinearClampSampler;
         nvrhi::SamplerHandle m_PointClampSampler;
+        nvrhi::rt::IAccelStruct* m_TLAS = nullptr;
 
         // Compute Pipelines & Bindings
         nvrhi::BindingLayoutHandle m_RayTraceBindingLayout;

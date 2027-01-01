@@ -2,6 +2,8 @@
 #include "Engivix/Scene/Scene.h"
 #include "Engivix/Scene/Components.h"
 #include "Engivix/Core/Log.h"
+#include <algorithm>
+#include <cmath>
 
 namespace Engivix {
 
@@ -42,28 +44,36 @@ namespace Engivix {
     PhysicsWorld::~PhysicsWorld() = default;
 
     void PhysicsWorld::OnRuntimeStart() {
+        m_Accumulator = 0.0f;
         if (m_World2D) m_World2D->OnRuntimeStart();
         if (m_World3D) m_World3D->OnRuntimeStart();
     }
 
     void PhysicsWorld::OnRuntimeStop() {
+        m_Accumulator = 0.0f;
         if (m_World2D) m_World2D->OnRuntimeStop();
         if (m_World3D) m_World3D->OnRuntimeStop();
     }
 
     void PhysicsWorld::Step(float fixedDeltaTime) {
+        if (!std::isfinite(fixedDeltaTime) || fixedDeltaTime <= 0.0f) return;
         if (m_World2D) m_World2D->OnUpdateRuntime(fixedDeltaTime);
         if (m_World3D) m_World3D->OnUpdateRuntime(fixedDeltaTime);
     }
 
     void PhysicsWorld::OnUpdateRuntime(float deltaTime) {
-        m_Accumulator += deltaTime;
+        if (!std::isfinite(deltaTime) || deltaTime <= 0.0f) return;
+        m_Accumulator += std::min(deltaTime, 0.25f);
         constexpr float fixedTimeStep = 1.0f / 60.0f;
+        constexpr int maxSteps = 5;
         int steps = 0;
-        while (m_Accumulator >= fixedTimeStep && steps < 5) {
+        while (m_Accumulator >= fixedTimeStep && steps < maxSteps) {
             Step(fixedTimeStep);
             m_Accumulator -= fixedTimeStep;
             steps++;
+        }
+        if (m_Accumulator >= fixedTimeStep) {
+            m_Accumulator = 0.0f;
         }
     }
 
@@ -97,6 +107,13 @@ namespace Engivix {
         return {};
     }
 
+    HitResult PhysicsWorld::SphereCastIgnoring(const glm::vec3& origin, const glm::vec3& direction, float radius, float distance, uint32_t ignoreEntityID) {
+        if (m_World3D) {
+            return Get3D()->SphereCastIgnoring(origin, direction, radius, distance, ignoreEntityID);
+        }
+        return {};
+    }
+
     void PhysicsWorld::DestroyBody(uint32_t entityID) {
         if (m_World3D) m_World3D->DestroyBody(entityID);
         if (m_World2D) m_World2D->DestroyBody(entityID);
@@ -109,6 +126,10 @@ namespace Engivix {
 
     void PhysicsWorld::AddForce(uint32_t entityID, const glm::vec3& force) {
         if (m_World3D) m_World3D->AddForce(entityID, force);
+    }
+
+    void PhysicsWorld::AddForceAtPosition(uint32_t entityID, const glm::vec3& force, const glm::vec3& worldPosition) {
+        if (m_World3D) m_World3D->AddForceAtPosition(entityID, force, worldPosition);
     }
 
     void PhysicsWorld::AddTorque(uint32_t entityID, const glm::vec3& torque) {
@@ -158,6 +179,24 @@ namespace Engivix {
                 auto& tc = m_Scene->GetRegistry().get<TransformComponent>(e);
                 tc.Translation = position;
                 tc.LastCheckedTranslation = position;
+                m_Scene->MarkSceneTransformDirty();
+            }
+        }
+    }
+
+    void PhysicsWorld::TeleportTransform(uint32_t entityID, const glm::vec3& position, const glm::vec3& eulerRotation, bool resetVelocity) {
+        if (m_World3D) {
+            m_World3D->TeleportTransform(entityID, position, eulerRotation, resetVelocity);
+            return;
+        }
+        if (m_Scene) {
+            entt::entity e = static_cast<entt::entity>(entityID);
+            if (m_Scene->GetRegistry().valid(e) && m_Scene->GetRegistry().all_of<TransformComponent>(e)) {
+                auto& tc = m_Scene->GetRegistry().get<TransformComponent>(e);
+                tc.Translation = position;
+                tc.Rotation = eulerRotation;
+                tc.LastCheckedTranslation = position;
+                tc.LastCheckedRotation = eulerRotation;
                 m_Scene->MarkSceneTransformDirty();
             }
         }

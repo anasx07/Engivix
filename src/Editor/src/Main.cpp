@@ -1,8 +1,10 @@
+#ifndef ENG_EXCLUDE_ENTRY_POINT
 #define ENG_EXCLUDE_ENTRY_POINT
+#endif
 #include "EditorApp.h"
 #include "Editor/SplashScreen.h"
 #include "Engivix/EntryPoint.h"
-#include "Engivix/Core/SmartAssetPipeline.h"
+#include "Engivix/EditorSupport/SmartAssetPipeline.h"
 #include "Engivix/Core/AssetRegistry.h"
 #include <iostream>
 #include <string>

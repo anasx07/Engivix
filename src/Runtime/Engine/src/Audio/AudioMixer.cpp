@@ -1,4 +1,6 @@
 #include "Engivix/Audio/AudioMixer.h"
+#include "Engivix/Audio/VehicleEngineAudio.h"
+#include "Engivix/Crowd/CrowdComponents.h"
 #include "Engivix/Scene/Components.h"
 #include "Engivix/Scene/Entity.h"
 #include "Engivix/Scene/Scene.h"
@@ -8,28 +10,227 @@
 #include <miniaudio.h>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <unordered_set>
 #include <vector>
 
 namespace Engivix {
 
+    namespace {
+        bool FileExists(const std::string& path);
+    }
+
     struct AudioMixer::BackendState {
+        using SoundBufferPtr = std::shared_ptr<const std::vector<uint8_t>>;
+
         struct Voice {
             ma_sound Sound{};
             bool Initialized = false;
             ma_decoder Decoder{};
             bool DecoderInitialized = false;
-            std::vector<uint8_t> SourceData;
+            SoundBufferPtr SourceData;
             std::string SourcePath;
+            bool Is3D = false;
+            bool HasLastPosition = false;
+            glm::vec3 LastPosition{ 0.0f };
+        };
+
+        struct PooledVoiceSlot {
+            Voice Data;
+            uint64_t SceneId = 0;
+            uint64_t StartSequence = 0;
+            uint32_t HandleId = 0;
+            AudioBus Bus = AudioBus::SFX;
+            float Volume = 1.0f;
+            float MinDistance = 1.0f;
+            float MaxDistance = 30.0f;
+            glm::vec3 Position{ 0.0f };
+            bool Is3D = false;
+            bool IsLooping = false;
+            bool Active = false;
+            bool Paused = false;
+            bool PausedByScene = false;
+            VoiceFadeState Fade{};
+            bool HasFade = false;
+        };
+
+        struct VehicleSynthDataSource {
+            ma_data_source_base Base{};
+            std::mutex Mutex;
+            VehicleEngineSynth Synth;
+            float SampleRate = 48000.0f;
+            std::vector<float> Scratch;
+
+            static ma_result OnRead(ma_data_source* pDataSource, void* pFramesOut, ma_uint64 frameCount, ma_uint64* pFramesRead) {
+                auto* self = reinterpret_cast<VehicleSynthDataSource*>(pDataSource);
+                if (!self || !pFramesOut || frameCount == 0) {
+                    if (pFramesRead) *pFramesRead = 0;
+                    return MA_SUCCESS;
+                }
+                const uint32_t count = static_cast<uint32_t>(frameCount);
+                std::lock_guard<std::mutex> lock(self->Mutex);
+                if (self->Scratch.size() < count) self->Scratch.resize(count);
+                self->Synth.GenerateSamples(self->Scratch.data(), count, self->SampleRate);
+                float* out = static_cast<float*>(pFramesOut);
+                for (uint32_t i = 0; i < count; ++i) {
+                    const float s = self->Scratch[i];
+                    out[i * 2 + 0] = s;
+                    out[i * 2 + 1] = s;
+                }
+                if (pFramesRead) *pFramesRead = frameCount;
+                return MA_SUCCESS;
+            }
+
+            static ma_result OnGetDataFormat(ma_data_source*, ma_format* pFormat, ma_uint32* pChannels, ma_uint32* pSampleRate, ma_channel*, size_t) {
+                if (pFormat) *pFormat = ma_format_f32;
+                if (pChannels) *pChannels = 2;
+                if (pSampleRate) *pSampleRate = 48000;
+                return MA_SUCCESS;
+            }
+
+            static ma_result OnSeek(ma_data_source*, ma_uint64) { return MA_SUCCESS; }
+            static ma_result OnGetCursor(ma_data_source*, ma_uint64* pCursor) { if (pCursor) *pCursor = 0; return MA_SUCCESS; }
+            static ma_result OnGetLength(ma_data_source*, ma_uint64* pLength) { if (pLength) *pLength = 0; return MA_SUCCESS; }
+        };
+
+        struct VehicleSynthVoice {
+            std::unique_ptr<VehicleSynthDataSource> Source;
+            ma_sound Sound{};
+            bool SoundInitialized = false;
+            bool SourceInitialized = false;
+            bool LastActive = false;
+        };
+
+        std::unordered_map<uint64_t, std::unordered_map<uint32_t, std::unique_ptr<VehicleSynthVoice>>> VehicleSynthVoices;
+
+        void ReleaseVehicleSynthVoice(VehicleSynthVoice& v) {
+            if (v.SoundInitialized) {
+                ma_sound_uninit(&v.Sound);
+                v.SoundInitialized = false;
+            }
+            if (v.SourceInitialized && v.Source) {
+                ma_data_source_uninit(&v.Source->Base);
+                v.SourceInitialized = false;
+            }
+            v.Source.reset();
+        }
+
+        struct ListenerCache {
+            bool HasLastPosition = false;
+            glm::vec3 LastPosition{ 0.0f };
         };
 
         ma_engine Engine{};
         bool EngineInitialized = false;
         bool EngineInitFailureLogged = false;
+        mutable std::mutex SoundCacheMutex;
+        std::unordered_map<std::string, SoundBufferPtr> SoundCache;
         std::unordered_map<uint64_t, std::unordered_map<uint32_t, std::unique_ptr<Voice>>> Voices;
         std::unordered_map<uint64_t, std::unordered_set<uint32_t>> MusicEntities;
+        std::unordered_map<uint64_t, ListenerCache> Listeners;
+        std::array<PooledVoiceSlot, kMaxPooledVoices> PooledVoices{};
+        uint64_t NextPooledSequence = 1;
+        uint32_t NextPooledGeneration = 1;
+
+        bool EnsureEngineInitialized() {
+            if (EngineInitialized) return true;
+            const ma_result initResult = ma_engine_init(nullptr, &Engine);
+            if (initResult == MA_SUCCESS) {
+                EngineInitialized = true;
+                EngineInitFailureLogged = false;
+                return true;
+            }
+            if (!EngineInitFailureLogged) {
+                ENG_CORE_ERROR("AudioMixer: Failed to initialize miniaudio output device (error {0}).", static_cast<int>(initResult));
+                EngineInitFailureLogged = true;
+            }
+            return false;
+        }
+
+        SoundBufferPtr LoadOrGetSoundBytes(const std::string& resolvedPath) {
+            if (resolvedPath.empty()) return nullptr;
+            {
+                std::lock_guard<std::mutex> lock(SoundCacheMutex);
+                auto it = SoundCache.find(resolvedPath);
+                if (it != SoundCache.end()) {
+                    return it->second;
+                }
+            }
+
+            std::string diskPath = resolvedPath;
+            if (!FileExists(diskPath)) diskPath = VFS::Resolve(diskPath);
+
+            std::vector<uint8_t> bytes;
+            if (FileExists(diskPath)) {
+                std::ifstream file(diskPath, std::ios::binary | std::ios::ate);
+                if (file.is_open()) {
+                    const std::streamsize size = file.tellg();
+                    if (size > 0) {
+                        bytes.resize(static_cast<size_t>(size));
+                        file.seekg(0, std::ios::beg);
+                        if (!file.read(reinterpret_cast<char*>(bytes.data()), size)) {
+                            bytes.clear();
+                        }
+                    }
+                }
+            }
+            if (bytes.empty()) {
+                bytes = VFS::ReadFile(resolvedPath);
+            }
+            if (bytes.empty()) {
+                return nullptr;
+            }
+
+            auto buffer = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+            std::lock_guard<std::mutex> lock(SoundCacheMutex);
+            auto [it, inserted] = SoundCache.emplace(resolvedPath, buffer);
+            return inserted ? buffer : it->second;
+        }
+
+        static void ConfigureSpatial3D(ma_sound& sound, float minDist, float maxDist) {
+            const float safeMin = (std::isfinite(minDist) && minDist >= 0.01f) ? minDist : 0.01f;
+            const float safeMax = (std::isfinite(maxDist) && maxDist > safeMin) ? maxDist : (safeMin + 0.01f);
+            ma_sound_set_spatialization_enabled(&sound, MA_TRUE);
+            ma_sound_set_attenuation_model(&sound, ma_attenuation_model_inverse);
+            ma_sound_set_min_distance(&sound, safeMin);
+            ma_sound_set_max_distance(&sound, safeMax);
+            ma_sound_set_rolloff(&sound, 1.0f);
+            ma_sound_set_doppler_factor(&sound, 1.0f);
+        }
+
+        ma_result InitVoiceFromCache(Voice& voice, const std::string& resolvedPath, bool is3D, float minDist = 1.0f, float maxDist = 30.0f) {
+            SoundBufferPtr bytes = LoadOrGetSoundBytes(resolvedPath);
+            if (!bytes || bytes->empty()) {
+                return MA_ERROR;
+            }
+
+            ma_result result = ma_decoder_init_memory(bytes->data(), bytes->size(), nullptr, &voice.Decoder);
+            if (result != MA_SUCCESS) {
+                return result;
+            }
+            voice.DecoderInitialized = true;
+            voice.SourceData = std::move(bytes);
+
+            const ma_uint32 flags = is3D ? 0u : MA_SOUND_FLAG_NO_SPATIALIZATION;
+            result = ma_sound_init_from_data_source(&Engine, &voice.Decoder, flags, nullptr, &voice.Sound);
+            if (result != MA_SUCCESS) {
+                ReleaseVoice(voice);
+                return result;
+            }
+
+            voice.Initialized = true;
+            voice.SourcePath = resolvedPath;
+            voice.Is3D = is3D;
+            if (is3D) {
+                ConfigureSpatial3D(voice.Sound, minDist, maxDist);
+            } else {
+                ma_sound_set_spatialization_enabled(&voice.Sound, MA_FALSE);
+            }
+            return MA_SUCCESS;
+        }
 
         static void ReleaseVoice(Voice& voice) {
             if (voice.Initialized) {
@@ -41,10 +242,67 @@ namespace Engivix {
                 ma_decoder_uninit(&voice.Decoder);
                 voice.DecoderInitialized = false;
             }
-            voice.SourceData.clear();
+            voice.SourceData.reset();
+            voice.SourcePath.clear();
+            voice.Is3D = false;
+            voice.HasLastPosition = false;
+            voice.LastPosition = glm::vec3(0.0f);
+        }
+
+        static void ReleasePooledSlot(PooledVoiceSlot& slot) {
+            ReleaseVoice(slot.Data);
+            slot.SceneId = 0;
+            slot.StartSequence = 0;
+            slot.HandleId = 0;
+            slot.Volume = 1.0f;
+            slot.MinDistance = 1.0f;
+            slot.MaxDistance = 30.0f;
+            slot.Position = glm::vec3(0.0f);
+            slot.Is3D = false;
+            slot.IsLooping = false;
+            slot.Active = false;
+            slot.Paused = false;
+            slot.PausedByScene = false;
+            slot.Fade = VoiceFadeState{};
+            slot.HasFade = false;
+        }
+
+        PooledVoiceSlot* FindPooledSlot(uint32_t handleId) {
+            if ((handleId & kPooledVoiceHandleBit) == 0) return nullptr;
+            const size_t idx = static_cast<size_t>(handleId & 0xFFu);
+            if (idx < PooledVoices.size() && PooledVoices[idx].Active && PooledVoices[idx].HandleId == handleId) {
+                return &PooledVoices[idx];
+            }
+            return nullptr;
+        }
+
+        PooledVoiceSlot* AcquirePooledSlot() {
+            PooledVoiceSlot* target = nullptr;
+            uint64_t oldestSeq = UINT64_MAX;
+            for (auto& slot : PooledVoices) {
+                if (slot.Active && !slot.Paused && !slot.IsLooping && slot.Data.Initialized && ma_sound_at_end(&slot.Data.Sound)) {
+                    ReleasePooledSlot(slot);
+                }
+                if (!slot.Active) {
+                    return &slot;
+                }
+                // Prefer stealing a one-shot before stealing a looping ambient/engine sound.
+                const uint64_t effectiveSeq = slot.IsLooping ? (slot.StartSequence | (1ull << 62)) : slot.StartSequence;
+                if (effectiveSeq < oldestSeq) {
+                    oldestSeq = effectiveSeq;
+                    target = &slot;
+                }
+            }
+            if (target && target->Active) {
+                ReleasePooledSlot(*target);
+            }
+            return target;
         }
 
         ~BackendState() {
+            for (auto& slot : PooledVoices) {
+                ReleasePooledSlot(slot);
+            }
             for (auto& [sceneId, voices] : Voices) {
                 (void)sceneId;
                 for (auto& [entityId, voice] : voices) {
@@ -52,6 +310,7 @@ namespace Engivix {
                     ReleaseVoice(*voice);
                 }
             }
+            SoundCache.clear();
             if (EngineInitialized) ma_engine_uninit(&Engine);
         }
     };
@@ -134,6 +393,10 @@ namespace Engivix {
 
     float AudioMixer::GetVoiceFadeGain(Scene* scene, uint32_t entityId) const {
         if (!scene) return 1.0f;
+        if (auto* slot = m_Backend->FindPooledSlot(entityId)) {
+            if (slot->SceneId != scene->GetInstanceId()) return 1.0f;
+            return slot->HasFade ? std::clamp(slot->Fade.CurrentGain, 0.0f, 1.0f) : 1.0f;
+        }
         auto sceneIt = m_SceneFades.find(scene->GetInstanceId());
         if (sceneIt == m_SceneFades.end()) return 1.0f;
         auto fadeIt = sceneIt->second.find(entityId);
@@ -143,13 +406,38 @@ namespace Engivix {
 
     bool AudioMixer::FadeSourceGain(Scene* scene, uint32_t entityId, float targetGain, float durationSec, bool stopOnFinish) {
         if (!scene) return false;
+        const float clampedTarget = std::clamp(targetGain, 0.0f, 1.0f);
+
+        if (auto* slot = m_Backend->FindPooledSlot(entityId)) {
+            if (slot->SceneId != scene->GetInstanceId()) return false;
+            if (durationSec <= 0.0001f) {
+                slot->HasFade = false;
+                if (stopOnFinish) {
+                    BackendState::ReleasePooledSlot(*slot);
+                    return true;
+                }
+                if (clampedTarget < 0.9999f) {
+                    slot->Fade = VoiceFadeState{ clampedTarget, clampedTarget, clampedTarget, 0.0f, 0.0f, false };
+                    slot->HasFade = true;
+                }
+                if (slot->Data.Initialized && !slot->Paused) {
+                    const float gain = slot->Volume * GetEffectiveBusGain(slot->Bus) * (slot->HasFade ? slot->Fade.CurrentGain : 1.0f);
+                    ma_sound_set_volume(&slot->Data.Sound, gain);
+                }
+                return true;
+            }
+            const float startGain = slot->HasFade ? std::clamp(slot->Fade.CurrentGain, 0.0f, 1.0f) : 1.0f;
+            slot->Fade = VoiceFadeState{ startGain, startGain, clampedTarget, 0.0f, durationSec, stopOnFinish };
+            slot->HasFade = true;
+            return true;
+        }
+
         entt::entity handle = static_cast<entt::entity>(entityId);
         if (!scene->GetRegistry().valid(handle) || !scene->GetRegistry().all_of<AudioSourceComponent>(handle)) {
             return false;
         }
 
         auto& asc = scene->GetRegistry().get<AudioSourceComponent>(handle);
-        const float clampedTarget = std::clamp(targetGain, 0.0f, 1.0f);
 
         if (durationSec <= 0.0001f) {
             auto sceneIt = m_SceneFades.find(scene->GetInstanceId());
@@ -268,14 +556,221 @@ namespace Engivix {
             }
             m_Backend->Voices.erase(voicesIt);
         }
+        for (auto& slot : m_Backend->PooledVoices) {
+            if (slot.Active && slot.SceneId == sceneId) {
+                BackendState::ReleasePooledSlot(slot);
+            }
+        }
+        m_Backend->Listeners.erase(sceneId);
         m_Backend->MusicEntities.erase(sceneId);
+    }
+
+    uint32_t AudioMixer::PlayOneShot2D(Scene* scene, const std::string& resolvedPath, float volume, AudioBus bus) {
+        return PlayPooled2D(scene, resolvedPath, volume, false, bus);
+    }
+
+    uint32_t AudioMixer::PlayPooled2D(Scene* scene, const std::string& resolvedPath, float volume, bool loop, AudioBus bus) {
+        if (!scene || resolvedPath.empty()) return 0;
+        if (!m_Backend->EnsureEngineInitialized()) return 0;
+
+        BackendState::PooledVoiceSlot* target = m_Backend->AcquirePooledSlot();
+        if (!target) return 0;
+
+        const ma_result result = m_Backend->InitVoiceFromCache(target->Data, resolvedPath, false);
+        if (result != MA_SUCCESS) {
+            ENG_CORE_WARN("AudioMixer: Failed to load pooled 2D audio '{0}' (error {1}).", resolvedPath, static_cast<int>(result));
+            BackendState::ReleasePooledSlot(*target);
+            return 0;
+        }
+
+        const size_t slotIndex = static_cast<size_t>(target - m_Backend->PooledVoices.data());
+        const uint32_t gen = (m_Backend->NextPooledGeneration++ & 0x007FFFFFu);
+        const uint32_t handleId = kPooledVoiceHandleBit | (gen << 8) | static_cast<uint32_t>(slotIndex & 0xFFu);
+
+        target->SceneId = scene->GetInstanceId();
+        target->StartSequence = m_Backend->NextPooledSequence++;
+        target->HandleId = handleId;
+        target->Bus = bus;
+        target->Volume = std::clamp(volume, 0.0f, 1.0f);
+        target->Is3D = false;
+        target->IsLooping = loop;
+        target->Active = true;
+        target->Paused = false;
+        target->PausedByScene = false;
+        target->HasFade = false;
+
+        ma_sound_set_looping(&target->Data.Sound, loop ? MA_TRUE : MA_FALSE);
+        ma_sound_set_volume(&target->Data.Sound, target->Volume * GetEffectiveBusGain(bus));
+        ma_sound_start(&target->Data.Sound);
+        return handleId;
+    }
+
+    uint32_t AudioMixer::PlayPooled3D(Scene* scene, const std::string& resolvedPath, float x, float y, float z,
+                                      float volume, float minDist, float maxDist, bool loop, AudioBus bus) {
+        if (!scene || resolvedPath.empty()) return 0;
+        if (!m_Backend->EnsureEngineInitialized()) return 0;
+
+        BackendState::PooledVoiceSlot* target = m_Backend->AcquirePooledSlot();
+        if (!target) return 0;
+
+        const ma_result result = m_Backend->InitVoiceFromCache(target->Data, resolvedPath, true, minDist, maxDist);
+        if (result != MA_SUCCESS) {
+            ENG_CORE_WARN("AudioMixer: Failed to load pooled 3D audio '{0}' (error {1}).", resolvedPath, static_cast<int>(result));
+            BackendState::ReleasePooledSlot(*target);
+            return 0;
+        }
+
+        const size_t slotIndex = static_cast<size_t>(target - m_Backend->PooledVoices.data());
+        const uint32_t gen = (m_Backend->NextPooledGeneration++ & 0x007FFFFFu);
+        const uint32_t handleId = kPooledVoiceHandleBit | (gen << 8) | static_cast<uint32_t>(slotIndex & 0xFFu);
+
+        target->SceneId = scene->GetInstanceId();
+        target->StartSequence = m_Backend->NextPooledSequence++;
+        target->HandleId = handleId;
+        target->Bus = bus;
+        target->Volume = std::clamp(volume, 0.0f, 1.0f);
+        target->MinDistance = minDist;
+        target->MaxDistance = maxDist;
+        target->Position = glm::vec3(x, y, z);
+        target->Is3D = true;
+        target->IsLooping = loop;
+        target->Active = true;
+        target->Paused = false;
+        target->PausedByScene = false;
+        target->HasFade = false;
+
+        ma_sound_set_position(&target->Data.Sound, x, y, z);
+        ma_sound_set_velocity(&target->Data.Sound, 0.0f, 0.0f, 0.0f);
+        ma_sound_set_looping(&target->Data.Sound, loop ? MA_TRUE : MA_FALSE);
+        ma_sound_set_volume(&target->Data.Sound, target->Volume * GetEffectiveBusGain(bus));
+        ma_sound_start(&target->Data.Sound);
+        return handleId;
+    }
+
+    size_t AudioMixer::GetActivePooled2DVoiceCount() const {
+        size_t count = 0;
+        for (const auto& slot : m_Backend->PooledVoices) {
+            if (slot.Active && !slot.Is3D) ++count;
+        }
+        return count;
+    }
+
+    size_t AudioMixer::GetActivePooledVoiceCount() const {
+        size_t count = 0;
+        for (const auto& slot : m_Backend->PooledVoices) {
+            if (slot.Active) ++count;
+        }
+        return count;
+    }
+
+    std::future<bool> AudioMixer::PreloadSoundAsync(const std::string& resolvedPath) {
+        BackendState* backend = m_Backend.get();
+        return std::async(std::launch::async, [backend, resolvedPath]() -> bool {
+            return backend && backend->LoadOrGetSoundBytes(resolvedPath) != nullptr;
+        });
+    }
+
+    size_t AudioMixer::GetCachedSoundCount() const {
+        std::lock_guard<std::mutex> lock(m_Backend->SoundCacheMutex);
+        return m_Backend->SoundCache.size();
+    }
+
+    void AudioMixer::ClearSoundCache() {
+        std::lock_guard<std::mutex> lock(m_Backend->SoundCacheMutex);
+        m_Backend->SoundCache.clear();
     }
 
     void AudioMixer::Tick(Scene* scene, float deltaTime) {
         if (!scene) return;
-        const float dt = std::max(0.0f, deltaTime);
+        const float dt = (std::isfinite(deltaTime) && deltaTime > 0.0f) ? deltaTime : 0.0f;
 
         const uint64_t sceneId = scene->GetInstanceId();
+
+        // Update procedural VehicleAudioComponent voices (Forza/FMOD-style RPM synth)
+        {
+            auto& reg = scene->GetRegistry();
+            auto& sceneSynths = m_Backend->VehicleSynthVoices[sceneId];
+            std::unordered_set<uint32_t> aliveIds;
+            auto vView = reg.view<VehicleAudioComponent>();
+            for (auto e : vView) {
+                const uint32_t eid = static_cast<uint32_t>(e);
+                auto& vac = vView.get<VehicleAudioComponent>(e);
+                if (!vac.Enabled || !vac.UseProceduralSynth) continue;
+                aliveIds.insert(eid);
+
+                float rpm = vac.IdleRPM;
+                float throttle = 0.0f;
+                int gear = 1;
+                float speed = 0.0f;
+                if (reg.all_of<VehicleComponent>(e)) {
+                    const auto& vc = reg.get<VehicleComponent>(e);
+                    rpm = vc.EngineRPM;
+                    gear = vc.CurrentGear;
+                    speed = vc.CurrentSpeed;
+                    const float normRpm = std::clamp((vc.EngineRPM - vc.IdleRPM) / std::max(500.0f, vc.RedlineRPM - vc.IdleRPM), 0.0f, 1.0f);
+                    throttle = std::clamp(normRpm * 0.85f + (vc.IsDrifting ? 0.25f : 0.0f), 0.0f, 1.0f);
+                }
+                vac.CurrentThrottle = throttle;
+
+                auto& voicePtr = sceneSynths[eid];
+                if (!voicePtr) {
+                    voicePtr = std::make_unique<BackendState::VehicleSynthVoice>();
+                    voicePtr->Source = std::make_unique<BackendState::VehicleSynthDataSource>();
+                    if (m_Backend->EnsureEngineInitialized()) {
+                        static ma_data_source_vtable s_VTable = {
+                            &BackendState::VehicleSynthDataSource::OnRead,
+                            &BackendState::VehicleSynthDataSource::OnSeek,
+                            &BackendState::VehicleSynthDataSource::OnGetDataFormat,
+                            &BackendState::VehicleSynthDataSource::OnGetCursor,
+                            &BackendState::VehicleSynthDataSource::OnGetLength,
+                            nullptr,
+                            0
+                        };
+                        ma_data_source_config cfg = ma_data_source_config_init();
+                        cfg.vtable = &s_VTable;
+                        if (ma_data_source_init(&cfg, &voicePtr->Source->Base) == MA_SUCCESS) {
+                            voicePtr->SourceInitialized = true;
+                            if (ma_sound_init_from_data_source(&m_Backend->Engine, &voicePtr->Source->Base, 0, nullptr, &voicePtr->Sound) == MA_SUCCESS) {
+                                voicePtr->SoundInitialized = true;
+                                ma_sound_start(&voicePtr->Sound);
+                            }
+                        }
+                    }
+                }
+
+                VehicleEngineSynthParams params;
+                params.Preset = static_cast<VehicleEnginePreset>(std::clamp(vac.Preset, 0, 3));
+                params.IdleRPM = vac.IdleRPM;
+                params.RedlineRPM = vac.RedlineRPM;
+                params.MasterVolume = vac.MasterVolume * GetEffectiveBusGain(AudioBus::SFX);
+                params.ExhaustRasp = vac.ExhaustRasp;
+                params.TurboWhine = vac.TurboWhine;
+
+                {
+                    std::lock_guard<std::mutex> lock(voicePtr->Source->Mutex);
+                    voicePtr->Source->Synth.Configure(params);
+                    voicePtr->Source->Synth.SetState(rpm, throttle, gear, speed);
+                    vac.CurrentFrequencyHz = voicePtr->Source->Synth.GetFundamentalHz();
+                }
+
+                if (voicePtr->SoundInitialized && reg.all_of<TransformComponent>(e)) {
+                    const auto& pos = reg.get<TransformComponent>(e).Translation;
+                    ma_sound_set_position(&voicePtr->Sound, pos.x, pos.y, pos.z);
+                }
+            }
+            for (auto it = sceneSynths.begin(); it != sceneSynths.end(); ) {
+                if (!aliveIds.contains(it->first)) {
+                    if (it->second) m_Backend->ReleaseVehicleSynthVoice(*it->second);
+                    it = sceneSynths.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        auto hasMusicEntity = [&](uint32_t id) -> bool {
+            auto it = m_Backend->MusicEntities.find(sceneId);
+            return it != m_Backend->MusicEntities.end() && it->second.contains(id);
+        };
         auto sceneIt = m_SceneFades.find(sceneId);
         std::vector<uint32_t> destroyMusic;
         if (sceneIt != m_SceneFades.end()) {
@@ -304,7 +799,7 @@ namespace Engivix {
                             asc.IsPaused = false;
                             asc.PausedByScene = false;
                             asc.CurrentVolume = 0.0f;
-                            if (m_Backend->MusicEntities[sceneId].contains(id)) destroyMusic.push_back(id);
+                            if (hasMusicEntity(id)) destroyMusic.push_back(id);
                             it = fades.erase(it);
                             continue;
                         }
@@ -320,32 +815,82 @@ namespace Engivix {
         }
 
         auto& reg = scene->GetRegistry();
-        if (!m_Backend->EngineInitialized) {
-            const ma_result initResult = ma_engine_init(nullptr, &m_Backend->Engine);
-            if (initResult == MA_SUCCESS) {
-                m_Backend->EngineInitialized = true;
-                m_Backend->EngineInitFailureLogged = false;
-            } else {
-                if (!m_Backend->EngineInitFailureLogged) {
-                    ENG_CORE_ERROR("AudioMixer: Failed to initialize miniaudio output device (error {0}).", static_cast<int>(initResult));
-                    m_Backend->EngineInitFailureLogged = true;
-                }
-                auto& registry = scene->GetRegistry();
-                std::vector<uint32_t> failedMusic;
-                for (auto [entity, asc] : registry.view<AudioSourceComponent>().each()) {
-                    if (asc.IsPlaying) asc.IsPlaying = false;
-                    const uint32_t id = static_cast<uint32_t>(entity);
-                    if (m_Backend->MusicEntities[sceneId].contains(id)) failedMusic.push_back(id);
-                }
-                for (uint32_t id : failedMusic) {
-                    const entt::entity entity = static_cast<entt::entity>(id);
-                    if (registry.valid(entity)) scene->DestroyEntity(Entity(entity, scene));
-                    m_Backend->MusicEntities[sceneId].erase(id);
-                }
-                m_Backend->MusicEntities.erase(sceneId);
-                RefreshSceneMix(scene);
-                return;
+        if (!m_Backend->EnsureEngineInitialized()) {
+            auto& registry = scene->GetRegistry();
+            std::vector<uint32_t> failedMusic;
+            for (auto [entity, asc] : registry.view<AudioSourceComponent>().each()) {
+                if (asc.IsPlaying) asc.IsPlaying = false;
+                const uint32_t id = static_cast<uint32_t>(entity);
+                if (m_Backend->MusicEntities[sceneId].contains(id)) failedMusic.push_back(id);
             }
+            for (uint32_t id : failedMusic) {
+                const entt::entity entity = static_cast<entt::entity>(id);
+                if (registry.valid(entity)) scene->DestroyEntity(Entity(entity, scene));
+                m_Backend->MusicEntities[sceneId].erase(id);
+            }
+            m_Backend->MusicEntities.erase(sceneId);
+            RefreshSceneMix(scene);
+            return;
+        }
+
+        // Sync active 3D listener transform and velocity (for native miniaudio panning, attenuation & Doppler).
+        {
+            auto listenerView = reg.view<TransformComponent, AudioListenerComponent>();
+            for (auto ent : listenerView) {
+                const auto& listener = listenerView.get<AudioListenerComponent>(ent);
+                if (!listener.IsActive) continue;
+                const auto& tr = listenerView.get<TransformComponent>(ent);
+                const glm::vec3 pos = tr.Translation;
+                const glm::quat q(tr.Rotation);
+                const glm::vec3 forward = q * glm::vec3(0.0f, 0.0f, -1.0f);
+                const glm::vec3 up = q * glm::vec3(0.0f, 1.0f, 0.0f);
+                glm::vec3 vel(0.0f);
+                if (const auto* vc = reg.try_get<VelocityComponent>(ent)) {
+                    vel = vc->LinearVelocity;
+                } else {
+                    auto& lc = m_Backend->Listeners[sceneId];
+                    if (lc.HasLastPosition && dt > 0.0001f) {
+                        vel = (pos - lc.LastPosition) / dt;
+                    }
+                    lc.LastPosition = pos;
+                    lc.HasLastPosition = true;
+                }
+                ma_engine_listener_set_position(&m_Backend->Engine, 0, pos.x, pos.y, pos.z);
+                ma_engine_listener_set_direction(&m_Backend->Engine, 0, forward.x, forward.y, forward.z);
+                ma_engine_listener_set_world_up(&m_Backend->Engine, 0, up.x, up.y, up.z);
+                ma_engine_listener_set_velocity(&m_Backend->Engine, 0, vel.x, vel.y, vel.z);
+                break;
+            }
+        }
+
+        // Update pooled 2D/3D voices (zero ECS entities)
+        for (auto& slot : m_Backend->PooledVoices) {
+            if (!slot.Active || slot.SceneId != sceneId) continue;
+            if (!slot.Data.Initialized || (!slot.Paused && !slot.IsLooping && ma_sound_at_end(&slot.Data.Sound))) {
+                BackendState::ReleasePooledSlot(slot);
+                continue;
+            }
+            if (slot.HasFade && slot.Fade.Duration > 0.0001f) {
+                slot.Fade.Elapsed = std::min(slot.Fade.Duration, slot.Fade.Elapsed + dt);
+                const float t = std::clamp(slot.Fade.Elapsed / slot.Fade.Duration, 0.0f, 1.0f);
+                const float smooth = t * t * (3.0f - 2.0f * t);
+                slot.Fade.CurrentGain = slot.Fade.StartGain + (slot.Fade.TargetGain - slot.Fade.StartGain) * smooth;
+                if (t >= 1.0f) {
+                    slot.Fade.CurrentGain = slot.Fade.TargetGain;
+                    if (slot.Fade.StopOnFinish) {
+                        BackendState::ReleasePooledSlot(slot);
+                        continue;
+                    }
+                    if (slot.Fade.TargetGain >= 0.9999f) {
+                        slot.HasFade = false;
+                    } else {
+                        slot.Fade.Duration = 0.0f;
+                    }
+                }
+            }
+            const float fadeGain = slot.HasFade ? std::clamp(slot.Fade.CurrentGain, 0.0f, 1.0f) : 1.0f;
+            const float gain = slot.Paused ? 0.0f : (slot.Volume * GetEffectiveBusGain(slot.Bus) * fadeGain);
+            ma_sound_set_volume(&slot.Data.Sound, gain);
         }
 
         auto& voices = m_Backend->Voices[sceneId];
@@ -359,51 +904,51 @@ namespace Engivix {
                     BackendState::ReleaseVoice(*voiceIt->second);
                     voices.erase(voiceIt);
                 }
-                if (m_Backend->MusicEntities[sceneId].contains(id)) destroyMusic.push_back(id);
+                if (hasMusicEntity(id)) destroyMusic.push_back(id);
                 continue;
             }
 
-            std::string path = asc.SoundPath;
-            if (!FileExists(path)) path = VFS::Resolve(path);
-            if (voiceIt != voices.end() && voiceIt->second->SourcePath != asc.SoundPath) {
+            if (voiceIt != voices.end() && (voiceIt->second->SourcePath != asc.SoundPath || voiceIt->second->Is3D != asc.Is3D)) {
                 BackendState::ReleaseVoice(*voiceIt->second);
                 voices.erase(voiceIt);
                 voiceIt = voices.end();
             }
             if (voiceIt == voices.end()) {
                 auto voice = std::make_unique<BackendState::Voice>();
-                ma_result result = MA_SUCCESS;
-                if (FileExists(path)) {
-                    result = ma_sound_init_from_file(&m_Backend->Engine, path.c_str(), MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr, nullptr, &voice->Sound);
-                } else {
-                    voice->SourceData = VFS::ReadFile(asc.SoundPath);
-                    if (voice->SourceData.empty()) {
-                        result = MA_ERROR;
-                    } else {
-                        result = ma_decoder_init_memory(voice->SourceData.data(), voice->SourceData.size(), nullptr, &voice->Decoder);
-                        if (result == MA_SUCCESS) {
-                            voice->DecoderInitialized = true;
-                            result = ma_sound_init_from_data_source(&m_Backend->Engine, &voice->Decoder, MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr, &voice->Sound);
-                        }
-                    }
-                }
+                const ma_result result = m_Backend->InitVoiceFromCache(*voice, asc.SoundPath, asc.Is3D, asc.MinDistance, asc.MaxDistance);
                 if (result != MA_SUCCESS) {
                     ENG_CORE_WARN("AudioMixer: Failed to load audio source '{0}' (error {1}).", asc.SoundPath, static_cast<int>(result));
                     BackendState::ReleaseVoice(*voice);
                     asc.IsPlaying = false;
-                    if (m_Backend->MusicEntities[sceneId].contains(id)) destroyMusic.push_back(id);
+                    if (hasMusicEntity(id)) destroyMusic.push_back(id);
                     continue;
                 }
-                voice->Initialized = true;
-                voice->SourcePath = asc.SoundPath;
                 voiceIt = voices.emplace(id, std::move(voice)).first;
             }
 
             auto& voice = *voiceIt->second;
             ma_sound_set_looping(&voice.Sound, asc.IsLooping ? MA_TRUE : MA_FALSE);
-            ma_sound_set_pitch(&voice.Sound, std::max(0.01f, asc.Pitch));
+            const float safePitch = (std::isfinite(asc.Pitch) && asc.Pitch > 0.01f) ? asc.Pitch : 0.01f;
+            ma_sound_set_pitch(&voice.Sound, safePitch);
+            if (asc.Is3D) {
+                BackendState::ConfigureSpatial3D(voice.Sound, asc.MinDistance, asc.MaxDistance);
+                if (const auto* tr = reg.try_get<TransformComponent>(entity)) {
+                    const glm::vec3 pos = tr->Translation;
+                    glm::vec3 vel(0.0f);
+                    if (const auto* vc = reg.try_get<VelocityComponent>(entity)) {
+                        vel = vc->LinearVelocity;
+                    } else if (voice.HasLastPosition && dt > 0.0001f) {
+                        vel = (pos - voice.LastPosition) / dt;
+                    }
+                    voice.LastPosition = pos;
+                    voice.HasLastPosition = true;
+                    ma_sound_set_position(&voice.Sound, pos.x, pos.y, pos.z);
+                    ma_sound_set_velocity(&voice.Sound, vel.x, vel.y, vel.z);
+                }
+            }
+            // For 3D voices, let miniaudio apply native distance attenuation/panning without double-attenuating.
             const float sourceGain = asc.Is3D
-                ? std::clamp(asc.CurrentVolume, 0.0f, 1.0f)
+                ? ComputeSourceGain(scene, id, asc, 1.0f, asc.OcclusionFactor)
                 : ComputeSourceGain(scene, id, asc);
             ma_sound_set_volume(&voice.Sound, sourceGain);
             if (asc.IsPaused || asc.PausedByScene) {
@@ -412,7 +957,7 @@ namespace Engivix {
                 asc.IsPlaying = false;
                 BackendState::ReleaseVoice(voice);
                 voices.erase(id);
-                if (m_Backend->MusicEntities[sceneId].contains(id)) destroyMusic.push_back(id);
+                if (hasMusicEntity(id)) destroyMusic.push_back(id);
                 continue;
             } else if (!ma_sound_is_playing(&voice.Sound)) {
                 ma_sound_start(&voice.Sound);
@@ -430,20 +975,187 @@ namespace Engivix {
         }
         if (voices.empty()) m_Backend->Voices.erase(sceneId);
 
-        std::sort(destroyMusic.begin(), destroyMusic.end());
-        destroyMusic.erase(std::unique(destroyMusic.begin(), destroyMusic.end()), destroyMusic.end());
-        for (uint32_t id : destroyMusic) {
-            auto& transientMusic = m_Backend->MusicEntities[sceneId];
-            if (!transientMusic.erase(id)) continue;
-            const entt::entity entity = static_cast<entt::entity>(id);
-            if (reg.valid(entity)) scene->DestroyEntity(Entity(entity, scene));
+        if (!destroyMusic.empty()) {
+            std::sort(destroyMusic.begin(), destroyMusic.end());
+            destroyMusic.erase(std::unique(destroyMusic.begin(), destroyMusic.end()), destroyMusic.end());
+            auto musicMapIt = m_Backend->MusicEntities.find(sceneId);
+            if (musicMapIt != m_Backend->MusicEntities.end()) {
+                auto& transientMusic = musicMapIt->second;
+                for (uint32_t id : destroyMusic) {
+                    if (!transientMusic.erase(id)) continue;
+                    const entt::entity entity = static_cast<entt::entity>(id);
+                    if (reg.valid(entity)) scene->DestroyEntity(Entity(entity, scene));
+                }
+                if (transientMusic.empty()) m_Backend->MusicEntities.erase(musicMapIt);
+            }
         }
-        if (m_Backend->MusicEntities[sceneId].empty()) m_Backend->MusicEntities.erase(sceneId);
         RefreshSceneMix(scene);
+    }
+
+    bool AudioMixer::PauseSource(Scene* scene, uint32_t entityId) const {
+        if (!scene) return false;
+        if (auto* slot = m_Backend->FindPooledSlot(entityId)) {
+            if (slot->SceneId != scene->GetInstanceId()) return false;
+            slot->Paused = true;
+            slot->PausedByScene = false;
+            if (slot->Data.Initialized && ma_sound_is_playing(&slot->Data.Sound)) {
+                ma_sound_stop(&slot->Data.Sound);
+            }
+            return true;
+        }
+        entt::entity handle = static_cast<entt::entity>(entityId);
+        if (!scene->GetRegistry().valid(handle) || !scene->GetRegistry().all_of<AudioSourceComponent>(handle)) return false;
+        auto& asc = scene->GetRegistry().get<AudioSourceComponent>(handle);
+        if (asc.IsPlaying) {
+            asc.IsPaused = true;
+            asc.PausedByScene = false;
+            asc.CurrentVolume = 0.0f;
+        }
+        return true;
+    }
+
+    bool AudioMixer::ResumeSource(Scene* scene, uint32_t entityId) const {
+        if (!scene) return false;
+        if (auto* slot = m_Backend->FindPooledSlot(entityId)) {
+            if (slot->SceneId != scene->GetInstanceId()) return false;
+            slot->Paused = false;
+            slot->PausedByScene = false;
+            if (slot->Data.Initialized) {
+                const float fadeGain = slot->HasFade ? std::clamp(slot->Fade.CurrentGain, 0.0f, 1.0f) : 1.0f;
+                ma_sound_set_volume(&slot->Data.Sound, slot->Volume * GetEffectiveBusGain(slot->Bus) * fadeGain);
+                ma_sound_start(&slot->Data.Sound);
+            }
+            return true;
+        }
+        entt::entity handle = static_cast<entt::entity>(entityId);
+        if (!scene->GetRegistry().valid(handle) || !scene->GetRegistry().all_of<AudioSourceComponent>(handle)) return false;
+        auto& asc = scene->GetRegistry().get<AudioSourceComponent>(handle);
+        asc.IsPaused = false;
+        asc.PausedByScene = false;
+        asc.CurrentVolume = ComputeSourceGain(scene, entityId, asc);
+        return true;
+    }
+
+    bool AudioMixer::StopSource(Scene* scene, uint32_t entityId) const {
+        if (!scene) return false;
+        if (auto* slot = m_Backend->FindPooledSlot(entityId)) {
+            if (slot->SceneId != scene->GetInstanceId()) return false;
+            BackendState::ReleasePooledSlot(*slot);
+            return true;
+        }
+        entt::entity handle = static_cast<entt::entity>(entityId);
+        if (!scene->GetRegistry().valid(handle) || !scene->GetRegistry().all_of<AudioSourceComponent>(handle)) return false;
+        auto& asc = scene->GetRegistry().get<AudioSourceComponent>(handle);
+        asc.IsPlaying = false;
+        asc.IsPaused = false;
+        asc.PausedByScene = false;
+        asc.CurrentVolume = 0.0f;
+        return true;
+    }
+
+    bool AudioMixer::IsSourcePlaying(Scene* scene, uint32_t entityId) const {
+        if (!scene) return false;
+        if (auto* slot = m_Backend->FindPooledSlot(entityId)) {
+            return slot->SceneId == scene->GetInstanceId() && slot->Active && !slot->Paused;
+        }
+        entt::entity handle = static_cast<entt::entity>(entityId);
+        if (!scene->GetRegistry().valid(handle) || !scene->GetRegistry().all_of<AudioSourceComponent>(handle)) return false;
+        const auto& asc = scene->GetRegistry().get<AudioSourceComponent>(handle);
+        return asc.IsPlaying && !asc.IsPaused;
+    }
+
+    bool AudioMixer::IsSourcePaused(Scene* scene, uint32_t entityId) const {
+        if (!scene) return false;
+        if (auto* slot = m_Backend->FindPooledSlot(entityId)) {
+            return slot->SceneId == scene->GetInstanceId() && slot->Active && slot->Paused;
+        }
+        entt::entity handle = static_cast<entt::entity>(entityId);
+        if (!scene->GetRegistry().valid(handle) || !scene->GetRegistry().all_of<AudioSourceComponent>(handle)) return false;
+        return scene->GetRegistry().get<AudioSourceComponent>(handle).IsPaused;
+    }
+
+    float AudioMixer::GetSourceVolume(Scene* scene, uint32_t entityId) const {
+        if (!scene) return 0.0f;
+        if (auto* slot = m_Backend->FindPooledSlot(entityId)) {
+            return (slot->SceneId == scene->GetInstanceId() && slot->Active) ? slot->Volume : 0.0f;
+        }
+        entt::entity handle = static_cast<entt::entity>(entityId);
+        if (!scene->GetRegistry().valid(handle) || !scene->GetRegistry().all_of<AudioSourceComponent>(handle)) return 0.0f;
+        return scene->GetRegistry().get<AudioSourceComponent>(handle).Volume;
+    }
+
+    float AudioMixer::GetSourceCurrentVolume(Scene* scene, uint32_t entityId) const {
+        if (!scene) return 0.0f;
+        if (auto* slot = m_Backend->FindPooledSlot(entityId)) {
+            if (slot->SceneId != scene->GetInstanceId() || !slot->Active || slot->Paused) return 0.0f;
+            const float fadeGain = slot->HasFade ? std::clamp(slot->Fade.CurrentGain, 0.0f, 1.0f) : 1.0f;
+            return slot->Volume * GetEffectiveBusGain(slot->Bus) * fadeGain;
+        }
+        entt::entity handle = static_cast<entt::entity>(entityId);
+        if (!scene->GetRegistry().valid(handle) || !scene->GetRegistry().all_of<AudioSourceComponent>(handle)) return 0.0f;
+        return scene->GetRegistry().get<AudioSourceComponent>(handle).CurrentVolume;
+    }
+
+    AudioBus AudioMixer::GetSourceBus(Scene* scene, uint32_t entityId) const {
+        if (!scene) return AudioBus::SFX;
+        if (auto* slot = m_Backend->FindPooledSlot(entityId)) {
+            return (slot->SceneId == scene->GetInstanceId() && slot->Active) ? slot->Bus : AudioBus::SFX;
+        }
+        entt::entity handle = static_cast<entt::entity>(entityId);
+        if (!scene->GetRegistry().valid(handle) || !scene->GetRegistry().all_of<AudioSourceComponent>(handle)) return AudioBus::SFX;
+        return scene->GetRegistry().get<AudioSourceComponent>(handle).Bus;
+    }
+
+    void AudioMixer::SetScenePaused(Scene* scene, bool paused) const {
+        if (!scene) return;
+        const uint64_t sceneId = scene->GetInstanceId();
+        for (auto& slot : m_Backend->PooledVoices) {
+            if (!slot.Active || slot.SceneId != sceneId) continue;
+            if (paused) {
+                if (!slot.Paused) {
+                    slot.Paused = true;
+                    slot.PausedByScene = true;
+                    if (slot.Data.Initialized && ma_sound_is_playing(&slot.Data.Sound)) {
+                        ma_sound_stop(&slot.Data.Sound);
+                    }
+                }
+            } else if (slot.PausedByScene) {
+                slot.PausedByScene = false;
+                slot.Paused = false;
+                if (slot.Data.Initialized) {
+                    const float fadeGain = slot.HasFade ? std::clamp(slot.Fade.CurrentGain, 0.0f, 1.0f) : 1.0f;
+                    ma_sound_set_volume(&slot.Data.Sound, slot.Volume * GetEffectiveBusGain(slot.Bus) * fadeGain);
+                    ma_sound_start(&slot.Data.Sound);
+                }
+            }
+        }
+        scene->GetRegistry().view<AudioSourceComponent>().each([this, paused](auto entity, auto& asc) {
+            (void)entity;
+            if (paused) {
+                if (asc.IsPlaying && !asc.IsPaused) {
+                    asc.IsPaused = true;
+                    asc.PausedByScene = true;
+                    asc.CurrentVolume = 0.0f;
+                }
+            } else if (asc.PausedByScene) {
+                asc.PausedByScene = false;
+                asc.IsPaused = false;
+                asc.CurrentVolume = ComputeSourceGain(asc);
+            }
+        });
     }
 
     bool AudioMixer::SetSourceVolume(Scene* scene, uint32_t entityId, float volume) const {
         if (!scene) return false;
+        if (auto* slot = m_Backend->FindPooledSlot(entityId)) {
+            if (slot->SceneId != scene->GetInstanceId()) return false;
+            slot->Volume = std::clamp(volume, 0.0f, 1.0f);
+            if (slot->Data.Initialized && !slot->Paused) {
+                const float fadeGain = slot->HasFade ? std::clamp(slot->Fade.CurrentGain, 0.0f, 1.0f) : 1.0f;
+                ma_sound_set_volume(&slot->Data.Sound, slot->Volume * GetEffectiveBusGain(slot->Bus) * fadeGain);
+            }
+            return true;
+        }
         entt::entity handle = static_cast<entt::entity>(entityId);
         if (!scene->GetRegistry().valid(handle) || !scene->GetRegistry().all_of<AudioSourceComponent>(handle)) {
             return false;
@@ -454,8 +1166,42 @@ namespace Engivix {
         return true;
     }
 
+    bool AudioMixer::SetSourcePitch(Scene* scene, uint32_t entityId, float pitch) const {
+        if (!scene) return false;
+        const float safePitch = (std::isfinite(pitch) && pitch > 0.01f) ? std::clamp(pitch, 0.1f, 4.0f) : 1.0f;
+        if (auto* slot = m_Backend->FindPooledSlot(entityId)) {
+            if (slot->SceneId != scene->GetInstanceId()) return false;
+            if (slot->Data.Initialized) {
+                ma_sound_set_pitch(&slot->Data.Sound, safePitch);
+                return true;
+            }
+            return false;
+        }
+        entt::entity handle = static_cast<entt::entity>(entityId);
+        if (!scene->GetRegistry().valid(handle) || !scene->GetRegistry().all_of<AudioSourceComponent>(handle)) {
+            return false;
+        }
+        auto& asc = scene->GetRegistry().get<AudioSourceComponent>(handle);
+        asc.Pitch = safePitch;
+        if (auto sIt = m_Backend->Voices.find(scene->GetInstanceId()); sIt != m_Backend->Voices.end()) {
+            if (auto vIt = sIt->second.find(entityId); vIt != sIt->second.end() && vIt->second && vIt->second->Initialized) {
+                ma_sound_set_pitch(&vIt->second->Sound, safePitch);
+            }
+        }
+        return true;
+    }
+
     bool AudioMixer::SetSourceBus(Scene* scene, uint32_t entityId, AudioBus bus) const {
         if (!scene) return false;
+        if (auto* slot = m_Backend->FindPooledSlot(entityId)) {
+            if (slot->SceneId != scene->GetInstanceId()) return false;
+            slot->Bus = bus;
+            if (slot->Data.Initialized && !slot->Paused) {
+                const float fadeGain = slot->HasFade ? std::clamp(slot->Fade.CurrentGain, 0.0f, 1.0f) : 1.0f;
+                ma_sound_set_volume(&slot->Data.Sound, slot->Volume * GetEffectiveBusGain(slot->Bus) * fadeGain);
+            }
+            return true;
+        }
         entt::entity handle = static_cast<entt::entity>(entityId);
         if (!scene->GetRegistry().valid(handle) || !scene->GetRegistry().all_of<AudioSourceComponent>(handle)) {
             return false;
@@ -468,6 +1214,16 @@ namespace Engivix {
 
     void AudioMixer::PauseBus(Scene* scene, AudioBus bus) const {
         if (!scene) return;
+        const uint64_t sceneId = scene->GetInstanceId();
+        for (auto& slot : m_Backend->PooledVoices) {
+            if (slot.Active && slot.SceneId == sceneId && (bus == AudioBus::Master || slot.Bus == bus) && !slot.Paused) {
+                slot.Paused = true;
+                slot.PausedByScene = false;
+                if (slot.Data.Initialized && ma_sound_is_playing(&slot.Data.Sound)) {
+                    ma_sound_stop(&slot.Data.Sound);
+                }
+            }
+        }
         scene->GetRegistry().view<AudioSourceComponent>().each([bus](auto entity, auto& asc) {
             (void)entity;
             if ((bus == AudioBus::Master || asc.Bus == bus) && asc.IsPlaying && !asc.IsPaused) {
@@ -480,6 +1236,18 @@ namespace Engivix {
 
     void AudioMixer::ResumeBus(Scene* scene, AudioBus bus) const {
         if (!scene) return;
+        const uint64_t sceneId = scene->GetInstanceId();
+        for (auto& slot : m_Backend->PooledVoices) {
+            if (slot.Active && slot.SceneId == sceneId && (bus == AudioBus::Master || slot.Bus == bus) && slot.Paused) {
+                slot.Paused = false;
+                slot.PausedByScene = false;
+                if (slot.Data.Initialized) {
+                    const float fadeGain = slot.HasFade ? std::clamp(slot.Fade.CurrentGain, 0.0f, 1.0f) : 1.0f;
+                    ma_sound_set_volume(&slot.Data.Sound, slot.Volume * GetEffectiveBusGain(slot.Bus) * fadeGain);
+                    ma_sound_start(&slot.Data.Sound);
+                }
+            }
+        }
         scene->GetRegistry().view<AudioSourceComponent>().each([this, bus](auto entity, auto& asc) {
             (void)entity;
             if ((bus == AudioBus::Master || asc.Bus == bus) && asc.IsPlaying && asc.IsPaused) {
@@ -492,6 +1260,12 @@ namespace Engivix {
 
     void AudioMixer::StopBus(Scene* scene, AudioBus bus) const {
         if (!scene) return;
+        const uint64_t sceneId = scene->GetInstanceId();
+        for (auto& slot : m_Backend->PooledVoices) {
+            if (slot.Active && slot.SceneId == sceneId && (bus == AudioBus::Master || slot.Bus == bus)) {
+                BackendState::ReleasePooledSlot(slot);
+            }
+        }
         scene->GetRegistry().view<AudioSourceComponent>().each([bus](auto entity, auto& asc) {
             (void)entity;
             if (bus == AudioBus::Master || asc.Bus == bus) {

@@ -191,24 +191,26 @@ void RuntimeApp::SyncSceneOverlays(const std::shared_ptr<Scene>& scene)
     }
 
     const auto& msgs = scene->GetScreenMessages();
-    bool messagesChanged = (m_MsgOverlay->getChildren().size() != msgs.size());
-    while (m_MsgOverlay->getChildren().size() > msgs.size())
+    auto children = m_MsgOverlay->getChildren();
+    bool messagesChanged = (children.size() != msgs.size());
+    while (children.size() > msgs.size())
     {
-        auto children = m_MsgOverlay->getChildren();
         m_MsgOverlay->removeChild(children.back());
+        children.pop_back();
     }
 
-    auto children = m_MsgOverlay->getChildren();
     for (size_t i = 0; i < msgs.size(); ++i)
     {
         if (i < children.size())
         {
-            auto textBlock = static_pointer_cast<STextBlock>(children[i]);
-            if (textBlock->getText() != msgs[i].Text || textBlock->getColor() != msgs[i].Color)
+            if (auto* textBlock = dynamic_cast<STextBlock*>(children[i].get()))
             {
-                textBlock->text(msgs[i].Text);
-                textBlock->color(msgs[i].Color);
-                messagesChanged = true;
+                if (textBlock->getText() != msgs[i].Text || textBlock->getColor() != msgs[i].Color)
+                {
+                    textBlock->text(msgs[i].Text);
+                    textBlock->color(msgs[i].Color);
+                    messagesChanged = true;
+                }
             }
         }
         else
@@ -232,6 +234,14 @@ void RuntimeApp::OnUpdate(float deltaTime)
     auto activeScene = GetSceneManager().GetActiveScene();
     if (activeScene != m_LastSyncedScene)
     {
+        if (m_UiOverlay && m_UiOverlay->getContentWidget())
+        {
+            m_UiOverlay->setContent(nullptr);
+        }
+        if (m_MsgOverlay)
+        {
+            m_MsgOverlay->clearSlots();
+        }
         if (m_SceneRenderer)
         {
             m_SceneRenderer->ResetTemporalHistory();

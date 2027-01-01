@@ -120,10 +120,14 @@ float4 taaPS(FullscreenVSOutput input) : SV_Target
         worldPos.xyz /= max(worldPos.w, 1e-6f);
         float4 prevClip = mul(float4(worldPos.xyz, 1.0f), g_PrevViewProj);
         float2 prevUV = (prevClip.xy / max(prevClip.w, 1e-6f)) * float2(0.5f, -0.5f) + 0.5f;
-        velocity = (uv - float2(g_CameraJitter.x, -g_CameraJitter.y)) - prevUV;
+        // Both g_CurrentInvViewProj and g_PrevViewProj are unjittered, so historyUV = uv - velocity = prevUV
+        // without injecting the Halton jitter cycle into the history buffer (eliminates looping shake).
+        velocity = uv - prevUV;
     }
 
-    float4 currentSample = g_CurrentColorTexture.SampleLevel(g_PointSampler, uv, 0);
+    // Re-center the jittered current color sample to the unjittered pixel center so stationary geometry stays rock-solid.
+    float2 unjitteredCurrentUV = clamp(uv + float2(g_CameraJitter.x, -g_CameraJitter.y), float2(0.0f, 0.0f), float2(1.0f, 1.0f));
+    float4 currentSample = g_CurrentColorTexture.SampleLevel(g_LinearSampler, unjitteredCurrentUV, 0);
     float3 currentTonemapped = Tonemap(currentSample.rgb);
 
     // 2. Compute 3x3 Neighborhood Statistics (Mean, Variance, Min, Max)

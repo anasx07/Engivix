@@ -2,12 +2,16 @@
 #include "EngivixUI/Runtime/Core/Base/SPanel.h"
 #include "EngivixUI/Runtime/Core/Base/SCompoundWidget.h"
 #include "EngivixUI/Runtime/Core/Utilities/UILogger.h"
+#include <cmath>
 
 namespace Engivix::UI {
 
 void YogaSolver::solve(Ref<SWidget> root, float availableWidth, float availableHeight) {
     if (!root || !root->getYogaNode()) return;
-    if (availableWidth <= 0.0f || availableHeight <= 0.0f) return;
+    if (!std::isfinite(availableWidth) || !std::isfinite(availableHeight) ||
+        availableWidth <= 0.0f || availableHeight <= 0.0f) {
+        return;
+    }
 
     // 1. Build/Sync the Yoga Tree (Incremental - only sync changed subtrees)
     buildYogaTree(root);
@@ -16,9 +20,10 @@ void YogaSolver::solve(Ref<SWidget> root, float availableWidth, float availableH
     // TECHNICAL NOTE: Current screen size is in physical pixels.
     // However, fonts and measurement work in logical units.
     // We convert everything to logical space for Yoga to calculate.
-    float scale = root->getGeometry().scale();
-    float logicalW = (scale > 0.0f) ? (availableWidth / scale) : availableWidth;
-    float logicalH = (scale > 0.0f) ? (availableHeight / scale) : availableHeight;
+    float rawScale = root->getGeometry().scale();
+    float scale = (std::isfinite(rawScale) && rawScale > 0.0f) ? rawScale : 1.0f;
+    float logicalW = availableWidth / scale;
+    float logicalH = availableHeight / scale;
 
     // Explicitly set the root node's size to match the available space if it is a true root without parent,
     // or if its parent does not participate in Yoga layout (e.g. SGraphPanel / SCanvas).
