@@ -14,8 +14,12 @@ function getLocalDevOrigins(): string[] {
   return Array.from(origins);
 }
 
+const isGithubActions = process.env.GITHUB_ACTIONS === "true";
+
 const nextConfig: NextConfig = {
   output: "export",
+  basePath: isGithubActions ? "/Engivix" : "",
+  assetPrefix: isGithubActions ? "/Engivix/" : "",
   allowedDevOrigins: getLocalDevOrigins(),
   images: {
     unoptimized: true,
