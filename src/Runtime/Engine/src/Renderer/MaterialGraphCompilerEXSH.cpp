@@ -1,0 +1,1021 @@
+#include "Engivix/Renderer/MaterialGraph.h"
+#include "MaterialGraphCompilerInternal.h"
+#include "Engivix/Core/GraphNodeRegistry.h"
+#include "Engivix/Core/Log.h"
+#include "EngivixUI/Editor/GraphNodes/Core/Graph.h"
+#include "EngivixUI/Editor/GraphNodes/Core/GraphNode.h"
+#include "EngivixUI/Editor/GraphNodes/Core/GraphPin.h"
+#include "EngivixUI/Editor/GraphNodes/Core/GraphLink.h"
+#include "EngivixUI/Editor/GraphNodes/Core/Types/GraphTypes.h"
+#include <algorithm>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <unordered_set>
+
+namespace Engivix {
+
+using PT = Engivix::UI::PinType;
+using namespace MaterialGraphInternal;
+
+std::string MaterialGraphCompiler::CompileToEXSH(Ref<Engivix::UI::Graph> graph) {
+    if (!graph) return "";
+    std::lock_guard<std::recursive_mutex> lock(graph->getMutex());
+
+    std::string sig = GenerateGraphSignature(graph);
+    if (sig == m_CachedSignatureEXSH) {
+        return m_CachedEXSH;
+    }
+
+    bool isDeferred = true;
+    if (m_Material) {
+        if (m_Material->Properties.BlendMode == EBlendMode::Translucent ||
+            m_Material->Properties.BlendMode == EBlendMode::Additive ||
+            m_Material->Properties.BlendMode == EBlendMode::Modulate) {
+            isDeferred = false;
+        }
+    }
+
+    std::string materialGLSL = CompileToGLSL(graph);
+    bool compilationFailed = materialGLSL.empty() || materialGLSL.find("void ComputeMaterial()") == std::string::npos;
+    if (compilationFailed) {
+        ENG_CORE_ERROR("MaterialGraph compilation failed, using magenta fallback material. Error:\n{0}", materialGLSL);
+
+        std::stringstream fallbackExsh;
+        fallbackExsh << "#type common\n";
+        fallbackExsh << "#include \"ColorUtils.exsh\"\n";
+        fallbackExsh << "#include \"Random.exsh\"\n\n";
+
+        fallbackExsh << "#type vertex\n";
+        fallbackExsh << "layout(location = 0) in vec3 a_Position;\n";
+        fallbackExsh << "layout(location = 1) in vec3 a_Normal;\n";
+        fallbackExsh << "layout(location = 2) in vec2 a_TexCoord;\n";
+        fallbackExsh << "layout(location = 3) in vec3 a_Tangent;\n";
+        fallbackExsh << "layout(location = 4) in vec3 a_Bitangent;\n";
+        fallbackExsh << "layout(location = 5) in mat4 a_InstanceTransform;\n";
+        fallbackExsh << "layout(location = 9) in int a_InstanceEntityID;\n";
+        fallbackExsh << "layout(location = 10) in mat4 a_InstancePrevTransform;\n";
+        fallbackExsh << "layout(location = 14) in ivec4 a_BoneIDs;\n";
+        fallbackExsh << "layout(location = 15) in vec4 a_BoneWeights;\n\n";
+        fallbackExsh << "#define MAX_BONES 100\n";
+        fallbackExsh << "uniform mat4 u_BoneMatrices[MAX_BONES];\n";
+        fallbackExsh << "uniform int u_IsAnimated;\n";
+        fallbackExsh << "uniform int u_ShadowPass;\n";
+        fallbackExsh << "uniform mat4 u_LightSpaceMatrix;\n";
+        fallbackExsh << "uniform float u_Time;\n";
+        fallbackExsh << "uniform float u_PrevTime;\n\n";
+        fallbackExsh << "layout(std140) uniform CameraBlock {\n";
+        fallbackExsh << "    mat4 u_ViewProjection;\n";
+        fallbackExsh << "    mat4 u_View;\n";
+        fallbackExsh << "    mat4 u_Projection;\n";
+        fallbackExsh << "    mat4 u_InvViewProjection;\n";
+        fallbackExsh << "    mat4 u_PrevViewProjection;\n";
+        fallbackExsh << "    mat4 u_UnjitteredViewProjection;\n";
+        fallbackExsh << "    mat4 u_PrevUnjitteredViewProjection;\n";
+        fallbackExsh << "    vec4 CameraPosBlock;\n";
+        fallbackExsh << "};\n\n";
+        fallbackExsh << "out vec3 v_WorldPos;\n";
+        fallbackExsh << "out vec3 v_Normal;\n";
+        fallbackExsh << "out vec2 v_TexCoord;\n";
+        fallbackExsh << "out mat3 v_TBN;\n";
+        fallbackExsh << "flat out int v_EntityID;\n";
+        fallbackExsh << "out vec4 v_CurrentClipPos;\n";
+        fallbackExsh << "out vec4 v_PrevClipPos;\n";
+        fallbackExsh << "out float v_ViewDepth;\n\n";
+        fallbackExsh << "vec3 ComputeVertexOffsetWithTime(float curTime) {\n";
+        fallbackExsh << "    return vec3(0.0);\n";
+        fallbackExsh << "}\n\n";
+        fallbackExsh << "vec3 ComputeVertexOffset() {\n";
+        fallbackExsh << "    return ComputeVertexOffsetWithTime(u_Time);\n";
+        fallbackExsh << "}\n\n";
+        fallbackExsh << "vec3 ComputePrevVertexOffset() {\n";
+        fallbackExsh << "    return ComputeVertexOffsetWithTime(u_PrevTime);\n";
+        fallbackExsh << "}\n\n";
+        fallbackExsh << "void main() {\n";
+        fallbackExsh << "    vec4 localPos = vec4(a_Position, 1.0);\n";
+        fallbackExsh << "    if (u_IsAnimated == 1) {\n";
+        fallbackExsh << "        mat4 boneTransform = mat4(0.0);\n";
+        fallbackExsh << "        float totalWeight = a_BoneWeights.x + a_BoneWeights.y + a_BoneWeights.z + a_BoneWeights.w;\n";
+        fallbackExsh << "        if (totalWeight > 0.0) {\n";
+        fallbackExsh << "            for (int i = 0; i < 4; ++i) {\n";
+        fallbackExsh << "                int boneID = a_BoneIDs[i];\n";
+        fallbackExsh << "                float weight = a_BoneWeights[i];\n";
+        fallbackExsh << "                if (boneID >= 0 && boneID < MAX_BONES && weight > 0.0) boneTransform += u_BoneMatrices[boneID] * weight;\n";
+        fallbackExsh << "            }\n";
+        fallbackExsh << "            localPos = boneTransform * vec4(a_Position, 1.0);\n";
+        fallbackExsh << "        }\n";
+        fallbackExsh << "    }\n";
+        fallbackExsh << "    vec4 worldPos = a_InstanceTransform * localPos;\n";
+        fallbackExsh << "    vec4 prevWorldPos = a_InstancePrevTransform * localPos;\n";
+        fallbackExsh << "    mat3 normalMatrix = mat3(transpose(inverse(a_InstanceTransform)));\n";
+        fallbackExsh << "    vec3 N_in = normalize(vec3(normalMatrix * a_Normal));\n";
+        fallbackExsh << "    vec3 T = normalize(vec3(normalMatrix * a_Tangent));\n";
+        fallbackExsh << "    T = normalize(T - dot(T, N_in) * N_in);\n";
+        fallbackExsh << "    vec3 B_mesh = vec3(normalMatrix * a_Bitangent);\n";
+        fallbackExsh << "    float handedness = (dot(cross(N_in, T), B_mesh) < 0.0) ? -1.0 : 1.0;\n";
+        fallbackExsh << "    vec3 B = cross(N_in, T) * handedness;\n";
+        fallbackExsh << "    v_TBN = mat3(T, B, N_in);\n";
+        fallbackExsh << "    v_Normal = N_in;\n";
+        fallbackExsh << "    v_TexCoord = a_TexCoord;\n";
+        fallbackExsh << "    v_EntityID = a_InstanceEntityID;\n";
+        fallbackExsh << "    vec3 mat_WorldPositionOffset = ComputeVertexOffset();\n";
+        fallbackExsh << "    vec3 mat_PrevWorldPositionOffset = ComputePrevVertexOffset();\n";
+        fallbackExsh << "    worldPos.xyz += mat_WorldPositionOffset;\n";
+        fallbackExsh << "    prevWorldPos.xyz += mat_PrevWorldPositionOffset;\n";
+        fallbackExsh << "    v_WorldPos = worldPos.xyz;\n";
+        fallbackExsh << "    if (u_ShadowPass == 1) {\n";
+        fallbackExsh << "        gl_Position = u_LightSpaceMatrix * worldPos;\n";
+        fallbackExsh << "    } else {\n";
+        fallbackExsh << "        gl_Position = u_ViewProjection * worldPos;\n";
+        fallbackExsh << "    }\n";
+        fallbackExsh << "    v_CurrentClipPos = u_UnjitteredViewProjection * worldPos;\n";
+        fallbackExsh << "    v_PrevClipPos = u_PrevUnjitteredViewProjection * prevWorldPos;\n";
+        fallbackExsh << "    vec4 viewPos = u_View * worldPos;\n";
+        fallbackExsh << "    v_ViewDepth = -viewPos.z;\n";
+        fallbackExsh << "}\n\n";
+
+        fallbackExsh << "#type fragment\n";
+        fallbackExsh << "in vec3 v_WorldPos;\n";
+        fallbackExsh << "in vec3 v_Normal;\n";
+        fallbackExsh << "in vec2 v_TexCoord;\n";
+        fallbackExsh << "in mat3 v_TBN;\n";
+        fallbackExsh << "flat in int v_EntityID;\n";
+        fallbackExsh << "in vec4 v_CurrentClipPos;\n";
+        fallbackExsh << "in vec4 v_PrevClipPos;\n";
+        fallbackExsh << "in float v_ViewDepth;\n\n";
+
+        fallbackExsh << "vec3 mat_BaseColor;\n";
+        fallbackExsh << "float mat_Opacity;\n\n";
+        fallbackExsh << "void ComputeMaterial() {\n";
+        fallbackExsh << "    mat_BaseColor = vec3(1.0, 0.0, 1.0); // Neon magenta fallback\n";
+        fallbackExsh << "    mat_Opacity = 1.0;\n";
+        fallbackExsh << "}\n\n";
+
+        if (isDeferred) {
+            fallbackExsh << "uniform int u_TwoSided;\n";
+            fallbackExsh << "uniform int u_TonemapOutput;\n\n";
+            fallbackExsh << "vec2 OctWrap(vec2 v) {\n";
+            fallbackExsh << "    return (vec2(1.0) - abs(v.yx)) * (step(vec2(0.0), v) * 2.0 - vec2(1.0));\n";
+            fallbackExsh << "}\n";
+            fallbackExsh << "vec2 EncodeNormalOctahedron(vec3 n) {\n";
+            fallbackExsh << "    n /= (abs(n.x) + abs(n.y) + abs(n.z));\n";
+            fallbackExsh << "    vec2 oct = (n.z >= 0.0) ? n.xy : OctWrap(n.xy);\n";
+            fallbackExsh << "    return oct * 0.5 + 0.5;\n";
+            fallbackExsh << "}\n\n";
+            fallbackExsh << "layout(location = 0) out vec4 GBufferA;\n";
+            fallbackExsh << "#define FragColor GBufferA\n";
+            fallbackExsh << "layout(location = 1) out vec4 GBufferB;\n";
+            fallbackExsh << "layout(location = 2) out int o_EntityID;\n";
+            fallbackExsh << "layout(location = 3) out vec2 GBufferD;\n";
+            fallbackExsh << "layout(location = 4) out vec4 GBufferE;\n";
+            fallbackExsh << "layout(location = 5) out vec4 GBufferF;\n\n";
+            fallbackExsh << "void main() {\n";
+            fallbackExsh << "    ComputeMaterial();\n";
+            fallbackExsh << "    if (u_TonemapOutput == 1) {\n";
+            fallbackExsh << "        GBufferA = vec4(LinearToSrgb(mat_BaseColor), 1.0);\n";
+            fallbackExsh << "        return;\n";
+            fallbackExsh << "    }\n";
+            fallbackExsh << "    vec3 N = normalize(v_Normal);\n";
+            fallbackExsh << "    if (u_TwoSided == 1 && !gl_FrontFacing) N = -N;\n";
+            fallbackExsh << "    GBufferA = vec4(mat_BaseColor, 0.0);\n";
+            fallbackExsh << "    GBufferB = vec4(EncodeNormalOctahedron(N), 0.5, 1.0);\n";
+            fallbackExsh << "    o_EntityID = v_EntityID;\n";
+            fallbackExsh << "    GBufferD = vec2(0.0);\n";
+            fallbackExsh << "    GBufferE = vec4(0.0, 0.5);\n";
+            fallbackExsh << "    GBufferF = vec4(0.0);\n";
+            fallbackExsh << "}\n";
+        } else {
+            fallbackExsh << "uniform int u_TwoSided;\n";
+            fallbackExsh << "uniform int u_TonemapOutput;\n\n";
+            fallbackExsh << "layout(location = 0) out vec4 FragColor;\n";
+            fallbackExsh << "layout(location = 1) out int o_EntityID;\n\n";
+            fallbackExsh << "void main() {\n";
+            fallbackExsh << "    ComputeMaterial();\n";
+            fallbackExsh << "    vec3 c = (u_TonemapOutput == 1) ? LinearToSrgb(ACESFilm(mat_BaseColor)) : mat_BaseColor;\n";
+            fallbackExsh << "    FragColor = vec4(c, mat_Opacity);\n";
+            fallbackExsh << "    o_EntityID = v_EntityID;\n";
+            fallbackExsh << "}\n";
+        }
+
+        m_CachedSignatureEXSH = sig;
+        m_CachedEXSH = fallbackExsh.str();
+        return m_CachedEXSH;
+    }
+
+    std::stringstream exsh;
+
+    exsh << "#type common\n";
+    exsh << "#include \"ColorUtils.exsh\"\n";
+    exsh << "#include \"Random.exsh\"\n\n";
+
+    // Static switch parameter permutation defines
+    for (const auto& node : graph->getNodes()) {
+        if (node && node->nodeType == "StaticSwitchParameter" && !node->title.empty()) {
+            bool cond = EvaluateStaticSwitchCondition(node.get());
+            std::string defName = SanitizeName(node->title);
+            std::transform(defName.begin(), defName.end(), defName.begin(), ::toupper);
+            exsh << "#define STATIC_SWITCH_" << defName << " " << (cond ? "1" : "0") << "\n";
+        }
+    }
+    exsh << "\n";
+
+    exsh << "struct DirLight {\n";
+    exsh << "    vec4 Direction;\n";
+    exsh << "    vec4 Color;\n";
+    exsh << "};\n\n";
+
+    exsh << "struct PointLight {\n";
+    exsh << "    vec4 Position;\n";
+    exsh << "    vec4 Color;\n";
+    exsh << "    vec4 Parameters;\n";
+    exsh << "};\n\n";
+
+    exsh << "layout(std140) uniform CameraBlock {\n";
+    exsh << "    mat4 u_ViewProjection;\n";
+    exsh << "    mat4 u_View;\n";
+    exsh << "    mat4 u_Projection;\n";
+    exsh << "    mat4 u_InvViewProjection;\n";
+    exsh << "    mat4 u_PrevViewProjection;\n";
+    exsh << "    mat4 u_UnjitteredViewProjection;\n";
+    exsh << "    mat4 u_PrevUnjitteredViewProjection;\n";
+    exsh << "    vec4 CameraPosBlock;\n";
+    exsh << "};\n";
+    exsh << "#define u_CameraPos CameraPosBlock.xyz\n\n";
+
+    exsh << "layout(std140) uniform LightBlock {\n";
+    exsh << "    DirLight u_DirLights[4];\n";
+    exsh << "    PointLight u_PointLights[16];\n";
+    exsh << "    mat4 u_LightSpaceMatrix;\n";
+    exsh << "    mat4 u_LightSpaceMatrices[4];\n";
+    exsh << "    vec4 CascadeSplitsBlock;\n";
+    exsh << "    vec4 CascadeRadiiBlock;\n";
+    exsh << "    vec4 CascadeZFarBlock;\n";
+    exsh << "    int u_DirLightCount;\n";
+    exsh << "    int u_PointLightCount;\n";
+    exsh << "    int u_ShadowEnabled;\n";
+    exsh << "    int u_CascadeCount;\n";
+    exsh << "    int u_ShadowPCFSamples;\n";
+    exsh << "    float u_ShadowBias;\n";
+    exsh << "};\n";
+    exsh << "#define u_CascadeSplits CascadeSplitsBlock\n";
+    exsh << "#define u_CascadeRadii CascadeRadiiBlock\n";
+    exsh << "#define u_CascadeZFar CascadeZFarBlock\n\n";
+
+    exsh << "layout(std140) uniform SkyBlock {\n";
+    exsh << "    vec4 RayleighScatteringBlock;\n";
+    exsh << "    vec4 MieParametersBlock;\n";
+    exsh << "    vec4 AtmosphereRadiusBlock;\n";
+    exsh << "    vec4 SkyTintBlock;\n";
+    exsh << "    vec4 HorizonTintBlock;\n";
+    exsh << "    vec4 CloudsColorAndSpeedBlock;\n";
+    exsh << "    int u_UseReflectionProbe;\n";
+    exsh << "    int u_IBLEnabled;\n";
+    exsh << "};\n";
+    exsh << "#define u_RayleighScattering RayleighScatteringBlock.xyz\n";
+    exsh << "#define u_RayleighScaleHeight RayleighScatteringBlock.w\n";
+    exsh << "#define u_MieScattering MieParametersBlock.x\n";
+    exsh << "#define u_MieScaleHeight MieParametersBlock.y\n";
+    exsh << "#define u_MieDirectionalG MieParametersBlock.z\n";
+    exsh << "#define u_PlanetRadius AtmosphereRadiusBlock.x\n";
+    exsh << "#define u_AtmosphereRadius AtmosphereRadiusBlock.y\n";
+    exsh << "#define u_SunIntensity AtmosphereRadiusBlock.z\n";
+    exsh << "#define u_IBLIntensity AtmosphereRadiusBlock.w\n\n";
+
+    exsh << "#type vertex\n";
+    exsh << "layout(location = 0) in vec3 a_Position;\n";
+    exsh << "layout(location = 1) in vec3 a_Normal;\n";
+    exsh << "layout(location = 2) in vec2 a_TexCoord;\n";
+    exsh << "layout(location = 3) in vec3 a_Tangent;\n";
+    exsh << "layout(location = 4) in vec3 a_Bitangent;\n";
+    exsh << "layout(location = 5) in mat4 a_InstanceTransform;\n";
+    exsh << "layout(location = 9) in int a_InstanceEntityID;\n";
+    exsh << "layout(location = 10) in mat4 a_InstancePrevTransform;\n";
+    exsh << "layout(location = 14) in ivec4 a_BoneIDs;\n";
+    exsh << "layout(location = 15) in vec4 a_BoneWeights;\n\n";
+    exsh << "#define MAX_BONES 100\n";
+    exsh << "uniform mat4 u_BoneMatrices[MAX_BONES];\n";
+    exsh << "uniform int u_IsAnimated;\n";
+    exsh << "uniform int u_ShadowPass;\n\n";
+    exsh << "out vec3 v_WorldPos;\n";
+    exsh << "out vec3 v_Normal;\n";
+    exsh << "out vec2 v_TexCoord;\n";
+    exsh << "out mat3 v_TBN;\n";
+    exsh << "flat out int v_EntityID;\n";
+    exsh << "out vec4 v_CurrentClipPos;\n";
+    exsh << "out vec4 v_PrevClipPos;\n";
+    exsh << "out float v_ViewDepth;\n";
+    if (!isDeferred) {
+        exsh << "out vec4 v_FragPosLightSpace;\n";
+    }
+    exsh << "\n";
+
+    // Setup WPO subgraph and uniforms for vertex displacement
+    Engivix::UI::GraphNode* outputNode = nullptr;
+    for (auto& node : graph->getNodes()) {
+        if (node->nodeType == "MaterialOutput") {
+            outputNode = node.get();
+            break;
+        }
+    }
+
+    auto* wpoPin = outputNode ? outputNode->findInputPin("World Position Offset") : nullptr;
+    std::unordered_set<std::string> visitedWPO;
+    std::vector<Engivix::UI::GraphNode*> orderWPO;
+    if (wpoPin && !wpoPin->links.empty()) {
+        for (auto& link : wpoPin->links) {
+            if (link->startPin && link->startPin->node) {
+                CollectNodes(link->startPin->node, visitedWPO, orderWPO);
+            }
+        }
+    }
+
+    std::unordered_set<std::string> visitedAll;
+    std::vector<Engivix::UI::GraphNode*> orderAll;
+    if (outputNode) {
+        CollectNodes(outputNode, visitedAll, orderAll);
+    }
+
+    std::stringstream vtxUniforms;
+    vtxUniforms << "uniform float u_Time;\n";
+    vtxUniforms << "uniform float u_PrevTime;\n";
+    std::unordered_set<std::string> vtxDeclared;
+    for (auto* node : orderAll) {
+        if (node->nodeType == "ScalarParameter") {
+            std::string pName = SanitizeName(node->title);
+            if (vtxDeclared.insert("S_" + pName).second) {
+                std::string defVal = GetPinDefaultValue(node->findInputPin("Default"));
+                if (defVal.empty()) defVal = "0.0";
+                vtxUniforms << "uniform float u_" << pName << " = " << defVal << ";\n";
+            }
+        } else if (node->nodeType == "VectorParameter") {
+            std::string pName = SanitizeName(node->title);
+            if (vtxDeclared.insert("V_" + pName).second) {
+                std::string defVal = GetPinDefaultValue(node->findInputPin("Default"));
+                if (defVal.empty() || defVal == "0.0") defVal = "vec3(1.0)";
+                vtxUniforms << "uniform vec3 u_" << pName << " = " << defVal << ";\n";
+            }
+        } else if (node->nodeType == "Texture2DParameter") {
+            std::string pName = SanitizeName(node->title);
+            if (vtxDeclared.insert("T_" + pName).second) {
+                vtxUniforms << "uniform sampler2D u_" << pName << ";\n";
+            }
+        }
+    }
+
+    std::stringstream vtxHelpers;
+    vtxHelpers << "float ValueNoise2D(vec2 p) {\n";
+    vtxHelpers << "    vec2 id = floor(p);\n";
+    vtxHelpers << "    vec2 f = fract(p);\n";
+    vtxHelpers << "    f = f * f * (3.0 - 2.0 * f);\n";
+    vtxHelpers << "    float bl = fract(sin(dot(id, vec2(12.9898, 78.233))) * 43758.5453123);\n";
+    vtxHelpers << "    float br = fract(sin(dot(id + vec2(1.0, 0.0), vec2(12.9898, 78.233))) * 43758.5453123);\n";
+    vtxHelpers << "    float tl = fract(sin(dot(id + vec2(0.0, 1.0), vec2(12.9898, 78.233))) * 43758.5453123);\n";
+    vtxHelpers << "    float tr = fract(sin(dot(id + vec2(1.0, 1.0), vec2(12.9898, 78.233))) * 43758.5453123);\n";
+    vtxHelpers << "    return mix(mix(bl, br, f.x), mix(tl, tr, f.x), f.y);\n";
+    vtxHelpers << "}\n";
+
+    exsh << vtxUniforms.str() << "\n";
+    exsh << vtxHelpers.str() << "\n";
+    exsh << GenerateVertexOffsetGLSL(wpoPin, orderWPO, this) << "\n";
+
+    exsh << "void main() {\n";
+    exsh << "    vec4 localPos = vec4(a_Position, 1.0);\n";
+    exsh << "    vec3 localNormal = a_Normal;\n";
+    exsh << "    vec3 localTangent = a_Tangent;\n";
+    exsh << "    vec3 localBitangent = a_Bitangent;\n\n";
+    exsh << "    if (u_IsAnimated == 1) {\n";
+    exsh << "        mat4 boneTransform = mat4(0.0);\n";
+    exsh << "        float totalWeight = a_BoneWeights.x + a_BoneWeights.y + a_BoneWeights.z + a_BoneWeights.w;\n";
+    exsh << "        if (totalWeight > 0.0) {\n";
+    exsh << "            for (int i = 0; i < 4; ++i) {\n";
+    exsh << "                int boneID = a_BoneIDs[i];\n";
+    exsh << "                float weight = a_BoneWeights[i];\n";
+    exsh << "                if (boneID >= 0 && boneID < MAX_BONES && weight > 0.0) {\n";
+    exsh << "                    boneTransform += u_BoneMatrices[boneID] * weight;\n";
+    exsh << "                }\n";
+    exsh << "            }\n";
+    exsh << "            localPos = boneTransform * vec4(a_Position, 1.0);\n";
+    exsh << "            mat3 boneNormalMat = mat3(boneTransform);\n";
+    exsh << "            localNormal = boneNormalMat * a_Normal;\n";
+    exsh << "            localTangent = boneNormalMat * a_Tangent;\n";
+    exsh << "            localBitangent = boneNormalMat * a_Bitangent;\n";
+    exsh << "        }\n";
+    exsh << "    }\n\n";
+    exsh << "    vec4 worldPos = a_InstanceTransform * localPos;\n";
+    exsh << "    vec4 prevWorldPos = a_InstancePrevTransform * localPos;\n\n";
+    exsh << "    mat3 normalMatrix = mat3(transpose(inverse(a_InstanceTransform)));\n";
+    exsh << "    vec3 N = normalize(vec3(normalMatrix * localNormal));\n";
+    exsh << "    vec3 T = normalize(vec3(normalMatrix * localTangent));\n";
+    exsh << "    T = normalize(T - dot(T, N) * N);\n";
+    exsh << "    vec3 B_mesh = vec3(normalMatrix * localBitangent);\n";
+    exsh << "    float handedness = (dot(cross(N, T), B_mesh) < 0.0) ? -1.0 : 1.0;\n";
+    exsh << "    vec3 B = cross(N, T) * handedness;\n";
+    exsh << "    v_TBN = mat3(T, B, N);\n";
+    exsh << "    v_Normal = N;\n";
+    exsh << "    v_TexCoord = a_TexCoord;\n\n";
+    exsh << "    vec3 mat_WorldPositionOffset = ComputeVertexOffset();\n";
+    exsh << "    vec3 mat_PrevWorldPositionOffset = ComputePrevVertexOffset();\n";
+    exsh << "    worldPos.xyz += mat_WorldPositionOffset;\n";
+    exsh << "    prevWorldPos.xyz += mat_PrevWorldPositionOffset;\n";
+    exsh << "    v_WorldPos = worldPos.xyz;\n\n";
+    exsh << "    if (u_ShadowPass == 1) {\n";
+    exsh << "        gl_Position = u_LightSpaceMatrix * vec4(v_WorldPos, 1.0);\n";
+    exsh << "    } else {\n";
+    exsh << "        gl_Position = u_ViewProjection * vec4(v_WorldPos, 1.0);\n";
+    exsh << "    }\n";
+    exsh << "    v_CurrentClipPos = u_UnjitteredViewProjection * vec4(v_WorldPos, 1.0);\n";
+    exsh << "    v_PrevClipPos = u_PrevUnjitteredViewProjection * vec4(prevWorldPos.xyz, 1.0);\n";
+    exsh << "    vec4 viewPos = u_View * vec4(v_WorldPos, 1.0);\n";
+    exsh << "    v_ViewDepth = -viewPos.z;\n";
+    exsh << "    v_EntityID = a_InstanceEntityID;\n";
+    if (!isDeferred) {
+        exsh << "    v_FragPosLightSpace = u_LightSpaceMatrix * vec4(v_WorldPos, 1.0);\n";
+    }
+    exsh << "}\n\n";
+
+    if (isDeferred) {
+        exsh << "#type fragment\n";
+        exsh << "vec2 OctWrap(vec2 v) {\n";
+        exsh << "    return (vec2(1.0) - abs(v.yx)) * (step(vec2(0.0), v) * 2.0 - vec2(1.0));\n";
+        exsh << "}\n";
+        exsh << "vec2 EncodeNormalOctahedron(vec3 n) {\n";
+        exsh << "    n /= (abs(n.x) + abs(n.y) + abs(n.z));\n";
+        exsh << "    vec2 oct = (n.z >= 0.0) ? n.xy : OctWrap(n.xy);\n";
+        exsh << "    return oct * 0.5 + 0.5;\n";
+        exsh << "}\n\n";
+        exsh << "layout(location = 0) out vec4 GBufferA; // albedo.rgb + metallic\n";
+        exsh << "layout(location = 1) out vec4 GBufferB; // octahedral normal.xy (16-bit) + roughness + ao\n";
+        exsh << "layout(location = 2) out int o_EntityID;\n";
+        exsh << "layout(location = 3) out vec2 GBufferD; // screen-space velocity\n";
+        exsh << "layout(location = 4) out vec4 GBufferE; // emissive.rgb + specular\n";
+        exsh << "layout(location = 5) out vec4 GBufferF; // custom data (subsurface/clearcoat) + shadingModelID\n\n";
+        exsh << "in vec3 v_WorldPos;\n";
+        exsh << "in vec3 v_Normal;\n";
+        exsh << "in vec2 v_TexCoord;\n";
+        exsh << "in mat3 v_TBN;\n";
+        exsh << "flat in int v_EntityID;\n";
+        exsh << "in vec4 v_CurrentClipPos;\n";
+        exsh << "in vec4 v_PrevClipPos;\n";
+        exsh << "in float v_ViewDepth;\n\n";
+        exsh << "uniform int u_Unlit;\n";
+        exsh << "uniform int u_BlendMode;\n";
+        exsh << "uniform float u_OpacityMaskClipValue;\n";
+        exsh << "uniform int u_TwoSided;\n";
+        exsh << "uniform int u_ShadingModel;\n";
+        exsh << "uniform int u_TonemapOutput;\n";
+        exsh << "uniform samplerCube u_ReflectionProbe;\n\n";
+        exsh << "const float PI = 3.14159265359;\n\n";
+        exsh << "#include \"AnalyticalAtmosphere.exsh\"\n\n";
+        exsh << "vec2 EnvBRDFApprox(float Roughness, float NoV) {\n";
+        exsh << "    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);\n";
+        exsh << "    const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);\n";
+        exsh << "    vec4 r = Roughness * c0 + c1;\n";
+        exsh << "    float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;\n";
+        exsh << "    return vec2(-1.04, 1.04) * a004 + r.zw;\n";
+        exsh << "}\n\n";
+        exsh << "float DistributionGGX(vec3 N, vec3 H, float a2) {\n";
+        exsh << "    float NdotH = max(dot(N, H), 0.0);\n";
+        exsh << "    float denom = (NdotH * NdotH * (a2 - 1.0) + 1.0);\n";
+        exsh << "    return a2 / max(PI * denom * denom, 1e-12);\n";
+        exsh << "}\n\n";
+        exsh << "// UE5 Smith Joint GGX Visibility (Exact Cook-Torrance): Vis = G / (4 * NoV * NoL)\n";
+        exsh << "float Vis_SmithJointApprox(float a, float NoV, float NoL) {\n";
+        exsh << "    float Vis_SmithV = NoL * (NoV * (1.0 - a) + a);\n";
+        exsh << "    float Vis_SmithL = NoV * (NoL * (1.0 - a) + a);\n";
+        exsh << "    return 0.5 / max(Vis_SmithV + Vis_SmithL, 1e-5);\n";
+        exsh << "}\n\n";
+        exsh << "vec3 fresnelSchlick(float cosTheta, vec3 F0) {\n";
+        exsh << "    float clampedCos = clamp(cosTheta, 0.0, 1.0);\n";
+        exsh << "    float p = 1.0 - clampedCos;\n";
+        exsh << "    float p2 = p * p;\n";
+        exsh << "    return F0 + (1.0 - F0) * p2 * p2 * p;\n";
+        exsh << "}\n\n";
+        exsh << "vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness) {\n";
+        exsh << "    float clampedCos = clamp(cosTheta, 0.0, 1.0);\n";
+        exsh << "    float p = 1.0 - clampedCos;\n";
+        exsh << "    float p2 = p * p;\n";
+        exsh << "    return F0 + (max(vec3(1.0 - roughness), F0) - F0) * p2 * p2 * p;\n";
+        exsh << "}\n\n";
+        exsh << materialGLSL << "\n\n";
+        exsh << "void main() {\n";
+        exsh << "    ComputeMaterial();\n";
+        exsh << "    o_EntityID = v_EntityID;\n\n";
+        exsh << "    if (u_BlendMode == 1) {\n";
+        exsh << "        float clipVal = (u_OpacityMaskClipValue > 0.0) ? u_OpacityMaskClipValue : 0.3333;\n";
+        exsh << "        if (mat_Opacity < clipVal) discard;\n";
+        exsh << "    }\n\n";
+        exsh << "    vec3 N = normalize(v_Normal);\n";
+        exsh << "    if (length(mat_Normal) > 0.01) {\n";
+        exsh << "        N = normalize(v_TBN * normalize(mat_Normal));\n";
+        exsh << "    }\n";
+        exsh << "    if (u_TwoSided == 1 && !gl_FrontFacing) {\n";
+        exsh << "        N = -N;\n";
+        exsh << "    }\n\n";
+        exsh << "    float metallic = clamp(mat_Metallic, 0.0, 1.0);\n";
+        exsh << "    float roughness = clamp(max(mat_Roughness, 0.04), 0.04, 1.0);\n";
+        exsh << "    float ao = clamp(mat_AO, 0.0, 1.0);\n";
+        exsh << "    float specular = (mat_Specular > 0.0) ? mat_Specular : 0.5;\n\n";
+        exsh << "    vec3 albedo = mat_BaseColor;\n";
+        exsh << "    vec3 emissive = mat_Emissive;\n";
+        exsh << "    if (u_TonemapOutput == 1) {\n";
+        exsh << "        if (u_Unlit == 1) {\n";
+        exsh << "            vec3 unlitCol = albedo + emissive;\n";
+        exsh << "            unlitCol = ACESFilm(unlitCol);\n";
+        exsh << "            unlitCol = LinearToSrgb(unlitCol);\n";
+        exsh << "            GBufferA = vec4(unlitCol, 1.0);\n";
+        exsh << "            return;\n";
+        exsh << "        }\n";
+        exsh << "        vec3 V = normalize(u_CameraPos - v_WorldPos);\n";
+        exsh << "        vec3 F0 = mix(vec3(0.08 * specular), albedo, metallic);\n";
+        exsh << "        float a = roughness * roughness;\n";
+        exsh << "        float a2 = a * a;\n";
+        exsh << "        float NoV = max(dot(N, V), 0.0);\n";
+        exsh << "        int sm = (u_ShadingModel > 0) ? u_ShadingModel : " << (m_Material ? (int)m_Material->Properties.ShadingModel : 0) << ";\n";
+        exsh << "        float cc = (sm == 3) ? clamp(mat_ClearCoat, 0.0, 1.0) : 0.0;\n";
+        exsh << "        float ccRough = (sm == 3) ? clamp(max(mat_ClearCoatRoughness, 0.04), 0.04, 1.0) : 0.04;\n";
+        exsh << "        float a_cc = ccRough * ccRough;\n";
+        exsh << "        float a2_cc = a_cc * a_cc;\n";
+        exsh << "        vec3 Lo = vec3(0.0);\n";
+        exsh << "        for (int i = 0; i < u_DirLightCount; i++) {\n";
+        exsh << "            vec3 lightDir = normalize(-u_DirLights[i].Direction.xyz);\n";
+        exsh << "            vec3 lightColor = u_DirLights[i].Color.rgb;\n";
+        exsh << "            float lightIntensity = u_DirLights[i].Direction.w;\n";
+        exsh << "            float specularScale = (u_DirLights[i].Color.w > 0.0) ? u_DirLights[i].Color.w : 1.0;\n";
+        exsh << "            vec3 H = normalize(V + lightDir);\n";
+        exsh << "            vec3 radiance = lightColor * lightIntensity;\n";
+        exsh << "            float NoL = max(dot(N, lightDir), 0.0);\n";
+        exsh << "            float VoH = max(dot(V, H), 0.0);\n";
+        exsh << "            float NDF = DistributionGGX(N, H, a2);\n";
+        exsh << "            float Vis = Vis_SmithJointApprox(a, NoV, NoL);\n";
+        exsh << "            vec3 F = fresnelSchlickRoughness(VoH, F0, roughness);\n";
+        exsh << "            vec3 spec = NDF * Vis * F * specularScale;\n";
+        exsh << "            vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);\n";
+        exsh << "            vec3 dirLight = (kD * albedo / PI + spec);\n";
+        exsh << "            if (sm == 3 && cc > 0.0) {\n";
+        exsh << "                float NDF_cc = DistributionGGX(N, H, a2_cc);\n";
+        exsh << "                float Vis_cc = Vis_SmithJointApprox(a_cc, NoV, NoL);\n";
+        exsh << "                vec3 F_cc = fresnelSchlickRoughness(VoH, vec3(0.04), ccRough);\n";
+        exsh << "                vec3 ccSpec = NDF_cc * Vis_cc * F_cc * cc;\n";
+        exsh << "                dirLight = dirLight * (vec3(1.0) - F_cc * cc) + ccSpec;\n";
+        exsh << "            }\n";
+        exsh << "            if (sm == 2 || sm == 4) {\n";
+        exsh << "                float backNoL = clamp(dot(-N, lightDir), 0.0, 1.0);\n";
+        exsh << "                float wrapNoL = clamp((dot(N, lightDir) + 0.3) / 1.3, 0.0, 1.0);\n";
+        exsh << "                vec3 trans = mat_SubsurfaceColor * (backNoL * 0.8 + wrapNoL * 0.2) * (1.0 - metallic);\n";
+        exsh << "                dirLight += trans / PI;\n";
+        exsh << "            }\n";
+        exsh << "            Lo += dirLight * radiance * NoL;\n";
+        exsh << "        }\n";
+        exsh << "        for (int i = 0; i < u_PointLightCount; i++) {\n";
+        exsh << "            vec3 lightPos = u_PointLights[i].Position.xyz;\n";
+        exsh << "            float lightIntensity = u_PointLights[i].Position.w;\n";
+        exsh << "            vec3 lightColor = u_PointLights[i].Color.rgb;\n";
+        exsh << "            float lightRadius = u_PointLights[i].Color.w;\n";
+        exsh << "            float lightFalloff = u_PointLights[i].Parameters.x;\n";
+        exsh << "            vec3 lightVec = lightPos - v_WorldPos;\n";
+        exsh << "            float distance = length(lightVec);\n";
+        exsh << "            vec3 L = normalize(lightVec);\n";
+        exsh << "            vec3 H = normalize(V + L);\n";
+        exsh << "            float d = max(distance, 0.01);\n";
+        exsh << "            float attenuation = 1.0 / (d * d);\n";
+        exsh << "            float attenFactor = clamp(1.0 - distance / lightRadius, 0.0, 1.0);\n";
+        exsh << "            attenuation *= pow(attenFactor, lightFalloff);\n";
+        exsh << "            vec3 radiance = lightColor * lightIntensity * attenuation;\n";
+        exsh << "            float NoL = max(dot(N, L), 0.0);\n";
+        exsh << "            float VoH = max(dot(V, H), 0.0);\n";
+        exsh << "            float NDF = DistributionGGX(N, H, a2);\n";
+        exsh << "            float Vis = Vis_SmithJointApprox(a, NoV, NoL);\n";
+        exsh << "            vec3 F = fresnelSchlickRoughness(VoH, F0, roughness);\n";
+        exsh << "            vec3 spec = NDF * Vis * F;\n";
+        exsh << "            vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);\n";
+        exsh << "            vec3 ptLight = (kD * albedo / PI + spec);\n";
+        exsh << "            if (sm == 3 && cc > 0.0) {\n";
+        exsh << "                float NDF_cc = DistributionGGX(N, H, a2_cc);\n";
+        exsh << "                float Vis_cc = Vis_SmithJointApprox(a_cc, NoV, NoL);\n";
+        exsh << "                float F_cc = fresnelSchlickRoughness(VoH, vec3(0.04), ccRough).r;\n";
+        exsh << "                vec3 ccSpec = vec3(NDF_cc * Vis_cc * F_cc * cc);\n";
+        exsh << "                ptLight = ptLight * (1.0 - F_cc * cc) + ccSpec;\n";
+        exsh << "            }\n";
+        exsh << "            if (sm == 2 || sm == 4) {\n";
+        exsh << "                float backNoL = clamp(dot(-N, L), 0.0, 1.0);\n";
+        exsh << "                float wrapNoL = clamp((dot(N, L) + 0.3) / 1.3, 0.0, 1.0);\n";
+        exsh << "                vec3 trans = mat_SubsurfaceColor * (backNoL * 0.8 + wrapNoL * 0.2) * (1.0 - metallic);\n";
+        exsh << "                ptLight += trans / PI;\n";
+        exsh << "            }\n";
+        exsh << "            Lo += ptLight * radiance * NoL;\n";
+        exsh << "        }\n";
+        exsh << "        vec3 ambient;\n";
+        exsh << "        if (u_IBLEnabled == 1) {\n";
+        exsh << "            float NdotV = max(dot(N, V), 0.0);\n";
+        exsh << "            vec3 kS = fresnelSchlick(NdotV, F0);\n";
+        exsh << "            vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic);\n";
+        exsh << "            vec3 rawIrradiance;\n";
+        exsh << "            if (u_UseReflectionProbe == 1) {\n";
+        exsh << "                rawIrradiance = textureLod(u_ReflectionProbe, N, 4.0).rgb;\n";
+        exsh << "            } else {\n";
+        exsh << "                rawIrradiance = ComputeAtmosphereColor(N);\n";
+        exsh << "            }\n";
+        exsh << "            vec3 irradiance = rawIrradiance * u_IBLIntensity;\n";
+        exsh << "            vec3 diffuseIBL = kD * irradiance * albedo;\n";
+        exsh << "            vec3 R = reflect(-V, N);\n";
+        exsh << "            vec3 rawPrefiltered;\n";
+        exsh << "            if (u_UseReflectionProbe == 1) {\n";
+        exsh << "                rawPrefiltered = textureLod(u_ReflectionProbe, R, roughness * 4.0).rgb;\n";
+        exsh << "            } else {\n";
+        exsh << "                vec3 skySpec = ComputeAtmosphereColor(R);\n";
+        exsh << "                vec3 skyDiff = ComputeAtmosphereColor(N) * 0.75;\n";
+        exsh << "                rawPrefiltered = mix(skySpec, skyDiff, roughness * roughness);\n";
+        exsh << "            }\n";
+        exsh << "            vec3 prefiltered = rawPrefiltered * u_IBLIntensity;\n";
+        exsh << "            vec2 brdf = EnvBRDFApprox(roughness, NdotV);\n";
+        exsh << "            float specOcclusion = clamp(pow(NdotV + ao, 2.0) - 1.0 + ao, 0.0, 1.0);\n";
+        exsh << "            vec3 specularIBL = prefiltered * (F0 * brdf.x + brdf.y) * specOcclusion;\n";
+        exsh << "            ambient = diffuseIBL * ao + specularIBL;\n";
+            exsh << "            if (sm == 3 && cc > 0.0) {\n";
+            exsh << "                vec3 rawPrefilteredCC = (u_UseReflectionProbe == 1) ? textureLod(u_ReflectionProbe, R, ccRough * 4.0).rgb : ComputeAtmosphereColor(R);\n";
+            exsh << "                vec3 prefilteredCC = rawPrefilteredCC * u_IBLIntensity;\n";
+            exsh << "                vec2 brdfCC = EnvBRDFApprox(ccRough, NdotV);\n";
+            exsh << "                vec3 ccSpecIBL = prefilteredCC * (vec3(0.04) * brdfCC.x + brdfCC.y) * cc;\n";
+            exsh << "                ambient = ambient * (vec3(1.0) - fresnelSchlick(NdotV, vec3(0.04)) * cc) + ccSpecIBL;\n";
+            exsh << "            }\n";
+            exsh << "            if (sm == 2 || sm == 4) {\n";
+            exsh << "                ambient += mat_SubsurfaceColor * irradiance * 0.2 * (1.0 - metallic);\n";
+            exsh << "            }\n";
+        exsh << "        } else {\n";
+        exsh << "            ambient = vec3(0.03) * albedo * ao * (1.0 - metallic);\n";
+        exsh << "            if (sm == 2 || sm == 4) {\n";
+        exsh << "                ambient += mat_SubsurfaceColor * 0.02 * (1.0 - metallic);\n";
+        exsh << "            }\n";
+        exsh << "        }\n";
+        exsh << "        vec3 finalColor = ambient + Lo + emissive;\n";
+        exsh << "        finalColor = ACESFilm(finalColor);\n";
+        exsh << "        finalColor = LinearToSrgb(finalColor);\n";
+        exsh << "        GBufferA = vec4(finalColor, 1.0);\n";
+        exsh << "        return;\n";
+        exsh << "    }\n\n";
+        exsh << "    if (u_Unlit == 1) {\n";
+        exsh << "        emissive += albedo;\n";
+        exsh << "        albedo = vec3(0.0);\n";
+        exsh << "        metallic = 0.0;\n";
+        exsh << "        roughness = 1.0;\n";
+        exsh << "        specular = 0.0;\n";
+        exsh << "    }\n\n";
+        exsh << "    GBufferA = vec4(albedo, metallic);\n";
+        exsh << "    GBufferB = vec4(EncodeNormalOctahedron(N), roughness, ao);\n\n";
+        exsh << "    vec2 currentNDC = v_CurrentClipPos.xy / max(v_CurrentClipPos.w, 0.0001);\n";
+        exsh << "    vec2 prevNDC = v_PrevClipPos.xy / max(v_PrevClipPos.w, 0.0001);\n";
+        exsh << "    vec2 currentUV = currentNDC * 0.5 + 0.5;\n";
+        exsh << "    vec2 prevUV = prevNDC * 0.5 + 0.5;\n";
+        exsh << "    GBufferD = currentUV - prevUV;\n\n";
+        exsh << "    GBufferE = vec4(emissive, specular);\n\n";
+        exsh << "    vec4 customData = vec4(0.0);\n";
+        exsh << "    int sm = (u_ShadingModel > 0) ? u_ShadingModel : " << (m_Material ? (int)m_Material->Properties.ShadingModel : 0) << ";\n";
+        exsh << "    if (sm == 2 || sm == 4) {\n";
+        exsh << "        customData = vec4(mat_SubsurfaceColor, float(sm) / 255.0);\n";
+        exsh << "    } else if (sm == 3) {\n";
+        exsh << "        customData = vec4(clamp(mat_ClearCoat, 0.0, 1.0), clamp(mat_ClearCoatRoughness, 0.04, 1.0), 0.0, float(sm) / 255.0);\n";
+        exsh << "    } else {\n";
+        exsh << "        customData = vec4(0.0, 0.0, 0.0, float(sm) / 255.0);\n";
+        exsh << "    }\n";
+        exsh << "    GBufferF = customData;\n";
+        exsh << "}\n";
+    } else {
+        exsh << "#type fragment\n";
+        exsh << "layout(location = 0) out vec4 FragColor;\n";
+        exsh << "layout(location = 1) out int o_EntityID;\n\n";
+    exsh << "in vec3 v_WorldPos;\n";
+    exsh << "in vec3 v_Normal;\n";
+    exsh << "in vec2 v_TexCoord;\n";
+    exsh << "in mat3 v_TBN;\n";
+    exsh << "in vec4 v_FragPosLightSpace;\n";
+    exsh << "in float v_ViewDepth;\n";
+    exsh << "flat in int v_EntityID;\n\n";
+    exsh << "uniform int u_Unlit;\n";
+    exsh << "uniform int u_BlendMode;\n";
+    exsh << "uniform float u_OpacityMaskClipValue;\n";
+    exsh << "uniform int u_TwoSided;\n";
+    exsh << "uniform int u_ShadingModel;\n";
+    exsh << "uniform int u_TonemapOutput;\n";
+    exsh << "uniform sampler2D u_ShadowMap0;\n";
+    exsh << "uniform sampler2D u_ShadowMap1;\n";
+    exsh << "uniform sampler2D u_ShadowMap2;\n";
+    exsh << "uniform sampler2D u_ShadowMap3;\n";
+    exsh << "uniform sampler2D u_ShadowMap;\n";
+    exsh << "uniform samplerCube u_PointShadowMaps[4];\n";
+    exsh << "uniform samplerCube u_ReflectionProbe;\n\n";
+    exsh << "float SampleCascadeDepth(int cascade, vec2 uv) {\n";
+    exsh << "    if (cascade == 0) return texture(u_ShadowMap0, uv).r;\n";
+    exsh << "    if (cascade == 1) return texture(u_ShadowMap1, uv).r;\n";
+    exsh << "    if (cascade == 2) return texture(u_ShadowMap2, uv).r;\n";
+    exsh << "    return texture(u_ShadowMap3, uv).r;\n";
+    exsh << "}\n\n";
+    exsh << "const float PI = 3.14159265359;\n\n";
+    exsh << "#include \"AnalyticalAtmosphere.exsh\"\n\n";
+    exsh << "vec2 EnvBRDFApprox(float Roughness, float NoV) {\n";
+    exsh << "    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);\n";
+    exsh << "    const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);\n";
+    exsh << "    vec4 r = Roughness * c0 + c1;\n";
+    exsh << "    float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;\n";
+    exsh << "    return vec2(-1.04, 1.04) * a004 + r.zw;\n";
+    exsh << "}\n\n";
+    exsh << "float DistributionGGX(vec3 N, vec3 H, float a2) {\n";
+    exsh << "    float NdotH = max(dot(N, H), 0.0);\n";
+    exsh << "    float denom = (NdotH * NdotH * (a2 - 1.0) + 1.0);\n";
+    exsh << "    return a2 / max(PI * denom * denom, 1e-12);\n";
+    exsh << "}\n\n";
+    exsh << "// UE5 Smith Joint GGX Visibility (Exact Cook-Torrance): Vis = G / (4 * NoV * NoL)\n";
+    exsh << "float Vis_SmithJointApprox(float a, float NoV, float NoL) {\n";
+    exsh << "    float Vis_SmithV = NoL * (NoV * (1.0 - a) + a);\n";
+    exsh << "    float Vis_SmithL = NoV * (NoL * (1.0 - a) + a);\n";
+    exsh << "    return 0.5 / max(Vis_SmithV + Vis_SmithL, 1e-5);\n";
+    exsh << "}\n\n";
+    exsh << "vec3 fresnelSchlick(float cosTheta, vec3 F0) {\n";
+    exsh << "    float clampedCos = clamp(cosTheta, 0.0, 1.0);\n";
+    exsh << "    float p = 1.0 - clampedCos;\n";
+    exsh << "    float p2 = p * p;\n";
+    exsh << "    return F0 + (1.0 - F0) * p2 * p2 * p;\n";
+    exsh << "}\n\n";
+    exsh << "vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness) {\n";
+    exsh << "    float clampedCos = clamp(cosTheta, 0.0, 1.0);\n";
+    exsh << "    float p = 1.0 - clampedCos;\n";
+    exsh << "    float p2 = p * p;\n";
+    exsh << "    return F0 + (max(vec3(1.0 - roughness), F0) - F0) * p2 * p2 * p;\n";
+    exsh << "}\n\n";
+    exsh << "float ShadowCalc(vec4 fragPosLightSpace, vec3 normal, vec3 lightDir) {\n";
+    exsh << "    vec3 projCoords = fragPosLightSpace.xyz / fragPosLightSpace.w;\n";
+    exsh << "    projCoords = projCoords * 0.5 + 0.5;\n";
+    exsh << "    if (projCoords.z > 1.0) return 0.0;\n";
+    exsh << "    float currentDepth = projCoords.z;\n";
+    exsh << "    float bias = max(u_ShadowBias * (1.0 - dot(normal, lightDir)), u_ShadowBias * 0.2);\n";
+    exsh << "    vec2 texelSize = 1.0 / vec2(textureSize(u_ShadowMap, 0));\n";
+    exsh << "    vec2 texelPos = projCoords.xy / texelSize - 0.5;\n";
+    exsh << "    vec2 fracCoord = fract(texelPos);\n";
+    exsh << "    vec2 baseCorner = floor(texelPos);\n";
+    exsh << "    vec4 rowWeightsX = vec4(1.0 - fracCoord.x, 1.0, 1.0, fracCoord.x);\n";
+    exsh << "    vec4 rowWeightsY = vec4(1.0 - fracCoord.y, 1.0, 1.0, fracCoord.y);\n";
+    exsh << "    float shadow = 0.0;\n";
+    exsh << "    for (int y = 0; y < 4; y++) {\n";
+    exsh << "        float rowShadow = 0.0;\n";
+    exsh << "        for (int x = 0; x < 4; x++) {\n";
+    exsh << "            vec2 sampleUV = (baseCorner + vec2(float(x) - 0.5, float(y) - 0.5)) * texelSize;\n";
+    exsh << "            float pcfDepth = texture(u_ShadowMap, sampleUV).r;\n";
+    exsh << "            rowShadow += ((currentDepth - bias) > pcfDepth ? 1.0 : 0.0) * rowWeightsX[x];\n";
+    exsh << "        }\n";
+    exsh << "        shadow += rowShadow * rowWeightsY[y];\n";
+    exsh << "    }\n";
+    exsh << "    shadow *= (1.0 / 9.0);\n";
+    exsh << "    return shadow * shadow;\n";
+    exsh << "}\n\n";
+    exsh << "float SampleCascadeShadow(int cascade, vec3 worldPos, vec3 N, vec3 L) {\n";
+    exsh << "    float NdotL = dot(N, L);\n";
+    exsh << "    if (NdotL <= 0.0) return 1.0;\n";
+    exsh << "    float cascadeRadius = u_CascadeRadii[cascade];\n";
+    exsh << "    float cascadeZFar = max(u_CascadeZFar[cascade], 1.0);\n";
+    exsh << "    vec2 shadowMapSize = vec2(textureSize(u_ShadowMap0, 0));\n";
+    exsh << "    vec2 ts = 1.0 / max(shadowMapSize, vec2(1.0));\n";
+    exsh << "    float worldUnitsPerTexel = (2.0 * cascadeRadius) * ts.x;\n";
+    exsh << "    float sinTheta = sqrt(clamp(1.0 - NdotL * NdotL, 0.0, 1.0));\n";
+    exsh << "    float tanTheta = clamp(sinTheta / max(NdotL, 0.05), 0.0, 4.0);\n";
+    exsh << "    vec3 normalOffsetPos = worldPos + N * (worldUnitsPerTexel * (0.75 + 1.25 * sinTheta));\n";
+    exsh << "    vec4 sampleLS = u_LightSpaceMatrices[cascade] * vec4(normalOffsetPos, 1.0);\n";
+    exsh << "    vec3 projCoords = sampleLS.xyz / sampleLS.w * 0.5 + 0.5;\n";
+    exsh << "    vec2 margin = ts * 2.5;\n";
+    exsh << "    if (projCoords.z > 0.9999 || projCoords.z < 0.0001 ||\n";
+    exsh << "        projCoords.x < margin.x || projCoords.x > (1.0 - margin.x) ||\n";
+    exsh << "        projCoords.y < margin.y || projCoords.y > (1.0 - margin.y)) {\n";
+    exsh << "        return -1.0;\n";
+    exsh << "    }\n";
+    exsh << "    float worldTexelDepth = (worldUnitsPerTexel * 2.0) / cascadeZFar;\n";
+    exsh << "    float bias = max(u_ShadowBias * (1.0 + tanTheta * 0.5), worldTexelDepth * (1.25 + tanTheta));\n";
+    exsh << "    vec2 texelPos = projCoords.xy * shadowMapSize - 0.5;\n";
+    exsh << "    vec2 fracCoord = fract(texelPos);\n";
+    exsh << "    vec2 baseCorner = floor(texelPos);\n";
+    exsh << "    vec4 rowWeightsX = vec4(1.0 - fracCoord.x, 1.0, 1.0, fracCoord.x);\n";
+    exsh << "    vec4 rowWeightsY = vec4(1.0 - fracCoord.y, 1.0, 1.0, fracCoord.y);\n";
+    exsh << "    float shadow = 0.0;\n";
+    exsh << "    for (int y = 0; y < 4; y++) {\n";
+    exsh << "        float rowShadow = 0.0;\n";
+    exsh << "        for (int x = 0; x < 4; x++) {\n";
+    exsh << "            vec2 sampleUV = (baseCorner + vec2(float(x) - 0.5, float(y) - 0.5)) * ts;\n";
+    exsh << "            float sampleDepth = SampleCascadeDepth(cascade, sampleUV);\n";
+    exsh << "            bool isOccluded = (sampleDepth > 0.00001) && (sampleDepth < 0.9999) && ((projCoords.z - bias) > sampleDepth);\n";
+    exsh << "            rowShadow += (isOccluded ? 1.0 : 0.0) * rowWeightsX[x];\n";
+    exsh << "        }\n";
+    exsh << "        shadow += rowShadow * rowWeightsY[y];\n";
+    exsh << "    }\n";
+    exsh << "    shadow *= (1.0 / 9.0);\n";
+    exsh << "    return clamp(shadow, 0.0, 1.0);\n";
+    exsh << "}\n\n";
+    exsh << "float CSMShadow(vec3 worldPos, vec3 N, vec3 L, float viewDepth) {\n";
+    exsh << "    int cascade = u_CascadeCount - 1;\n";
+    exsh << "    for (int c = 0; c < u_CascadeCount - 1; c++) {\n";
+    exsh << "        if (viewDepth <= u_CascadeSplits[c]) {\n";
+    exsh << "            cascade = c;\n";
+    exsh << "            break;\n";
+    exsh << "        }\n";
+    exsh << "    }\n";
+    exsh << "    float shadow = SampleCascadeShadow(cascade, worldPos, N, L);\n";
+    exsh << "    if (shadow < 0.0) {\n";
+    exsh << "        for (int c = cascade + 1; c < u_CascadeCount; c++) {\n";
+    exsh << "            shadow = SampleCascadeShadow(c, worldPos, N, L);\n";
+    exsh << "            if (shadow >= 0.0) {\n";
+    exsh << "                cascade = c;\n";
+    exsh << "                break;\n";
+    exsh << "            }\n";
+    exsh << "        }\n";
+    exsh << "    }\n";
+    exsh << "    if (shadow < 0.0) return 0.0;\n";
+    exsh << "    if (cascade < u_CascadeCount - 1) {\n";
+    exsh << "        float split = u_CascadeSplits[cascade];\n";
+    exsh << "        float prevSplit = (cascade == 0) ? 0.0 : u_CascadeSplits[cascade - 1];\n";
+    exsh << "        float cascadeLength = split - prevSplit;\n";
+    exsh << "        float blendBand = cascadeLength * 0.10;\n";
+    exsh << "        float blendStart = split - blendBand;\n";
+    exsh << "        if (viewDepth > blendStart) {\n";
+    exsh << "            float nextShadow = SampleCascadeShadow(cascade + 1, worldPos, N, L);\n";
+    exsh << "            if (nextShadow >= 0.0) {\n";
+    exsh << "                float blendFactor = smoothstep(blendStart, split, viewDepth);\n";
+    exsh << "                shadow = mix(shadow, nextShadow, blendFactor);\n";
+    exsh << "            }\n";
+    exsh << "        }\n";
+    exsh << "    }\n";
+    exsh << "    if (cascade == u_CascadeCount - 1) {\n";
+    exsh << "        float farSplit = u_CascadeSplits[u_CascadeCount - 1];\n";
+    exsh << "        float prevSplit = (u_CascadeCount > 1) ? u_CascadeSplits[u_CascadeCount - 2] : 0.0;\n";
+    exsh << "        float cascadeLength = farSplit - prevSplit;\n";
+    exsh << "        float farFadeStart = farSplit - cascadeLength * 0.10;\n";
+    exsh << "        float farFade = 1.0 - smoothstep(farFadeStart, farSplit, viewDepth);\n";
+    exsh << "        shadow *= farFade;\n";
+    exsh << "    }\n";
+    exsh << "    return clamp(shadow, 0.0, 1.0);\n";
+    exsh << "}\n\n";
+    exsh << "float PointShadowPCF(vec3 fragToLight, float currentDepth, float NdotL, samplerCube shadowCube, vec3 N, vec2 fragCoord) {\n";
+    exsh << "    if (currentDepth > 1.0) return 0.0;\n";
+    exsh << "    float bias = max(0.005 * (1.0 - NdotL), 0.001);\n";
+    exsh << "    float shadow = 0.0;\n";
+    exsh << "    vec3 dir = normalize(-fragToLight);\n";
+    exsh << "    vec3 T = abs(dir.y) < 0.999 ? normalize(cross(dir, vec3(0,1,0))) : normalize(cross(dir, vec3(0,0,1)));\n";
+    exsh << "    vec3 B = cross(dir, T);\n";
+    exsh << "    float noise = PseudoRandom(fragCoord);\n";
+    exsh << "    float angle = noise * PI * 2.0;\n";
+    exsh << "    float cosA = cos(angle); float sinA = sin(angle);\n";
+    exsh << "    float totalSamples = 0.0;\n";
+    exsh << "    int h = max(u_ShadowPCFSamples / 2, 1);\n";
+    exsh << "    for (int x = -h; x <= h; ++x) {\n";
+    exsh << "        for (int y = -h; y <= h; ++y) {\n";
+    exsh << "            vec2 off = vec2(float(x)*cosA - float(y)*sinA, float(x)*sinA + float(y)*cosA);\n";
+    exsh << "            vec3 sampleDir = normalize(dir + (T*off.x + B*off.y) * 0.04);\n";
+    exsh << "            float closestDepth = texture(shadowCube, sampleDir).r;\n";
+    exsh << "            shadow += (currentDepth - bias) > closestDepth ? 1.0 : 0.0;\n";
+    exsh << "            totalSamples += 1.0;\n";
+    exsh << "        }\n";
+    exsh << "    }\n";
+    exsh << "    return shadow / max(totalSamples, 1.0);\n";
+    exsh << "}\n\n";
+
+    exsh << materialGLSL << "\n";
+
+    exsh << "void main() {\n";
+    exsh << "    ComputeMaterial();\n";
+    exsh << "    o_EntityID = v_EntityID;\n";
+    exsh << "    if (u_BlendMode == 1) {\n";
+    exsh << "        float clipVal = (u_OpacityMaskClipValue > 0.0) ? u_OpacityMaskClipValue : 0.3333;\n";
+    exsh << "        if (mat_Opacity < clipVal) discard;\n";
+    exsh << "    }\n";
+    exsh << "    if (u_Unlit == 1) {\n";
+    exsh << "        vec3 unlitCol = mat_BaseColor + mat_Emissive;\n";
+    exsh << "        if (u_TonemapOutput == 1) {\n";
+    exsh << "            unlitCol = ACESFilm(unlitCol);\n";
+    exsh << "            unlitCol = LinearToSrgb(unlitCol);\n";
+    exsh << "        }\n";
+    exsh << "        FragColor = vec4(unlitCol, mat_Opacity);\n";
+    exsh << "        return;\n";
+    exsh << "    }\n";
+    exsh << "    vec3 N = normalize(v_Normal);\n";
+    exsh << "    if (length(mat_Normal) > 0.01) {\n";
+    exsh << "        N = normalize(v_TBN * normalize(mat_Normal));\n";
+    exsh << "    }\n";
+    exsh << "    if (u_TwoSided == 1 && !gl_FrontFacing) {\n";
+    exsh << "        N = -N;\n";
+    exsh << "    }\n";
+    exsh << "    float metallic = clamp(mat_Metallic, 0.0, 1.0);\n";
+    exsh << "    float roughness = clamp(max(mat_Roughness, 0.04), 0.04, 1.0);\n";
+    exsh << "    float ao = clamp(mat_AO, 0.0, 1.0);\n";
+    exsh << "    float specularScale = (mat_Specular > 0.0) ? mat_Specular : 0.5;\n";
+    exsh << "    vec3 albedo = mat_BaseColor;\n";
+    exsh << "    vec3 emissive = mat_Emissive;\n";
+    exsh << "    vec3 V = normalize(u_CameraPos - v_WorldPos);\n";
+    exsh << "    vec3 F0 = mix(vec3(0.08 * specularScale), albedo, metallic);\n";
+    exsh << "    float a = roughness * roughness;\n";
+    exsh << "    float a2 = a * a;\n";
+    exsh << "    float NoV = max(dot(N, V), 0.0);\n";
+    exsh << "    vec3 Lo = vec3(0.0);\n";
+    exsh << "    for (int i = 0; i < u_DirLightCount; i++) {\n";
+    exsh << "        vec3 lightDir = normalize(-u_DirLights[i].Direction.xyz);\n";
+    exsh << "        vec3 lightColor = u_DirLights[i].Color.rgb;\n";
+    exsh << "        float lightIntensity = u_DirLights[i].Direction.w;\n";
+    exsh << "        float dirSpecScale = (u_DirLights[i].Color.w > 0.0) ? u_DirLights[i].Color.w : 1.0;\n";
+    exsh << "        vec3 H = normalize(V + lightDir);\n";
+    exsh << "        vec3 radiance = lightColor * lightIntensity;\n";
+    exsh << "        float NoL = max(dot(N, lightDir), 0.0);\n";
+    exsh << "        float VoH = max(dot(V, H), 0.0);\n";
+    exsh << "        float NDF = DistributionGGX(N, H, a2);\n";
+    exsh << "        float Vis = Vis_SmithJointApprox(a, NoV, NoL);\n";
+    exsh << "        vec3 F = fresnelSchlickRoughness(VoH, F0, roughness);\n";
+    exsh << "        vec3 specular = NDF * Vis * F * dirSpecScale;\n";
+    exsh << "        vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);\n";
+    exsh << "        float shadow = 0.0;\n";
+    exsh << "        if (u_ShadowEnabled == 1 && i == 0 && NoL > 0.0) {\n";
+    exsh << "            if (u_CascadeCount > 0) {\n";
+    exsh << "                shadow = CSMShadow(v_WorldPos, N, lightDir, v_ViewDepth);\n";
+    exsh << "            } else {\n";
+    exsh << "                shadow = ShadowCalc(v_FragPosLightSpace, N, lightDir);\n";
+    exsh << "            }\n";
+    exsh << "        }\n";
+    exsh << "        Lo += (kD * albedo / PI + specular) * radiance * NoL * (1.0 - shadow);\n";
+    exsh << "    }\n";
+    exsh << "    for (int i = 0; i < u_PointLightCount; i++) {\n";
+    exsh << "        vec3 lightPos = u_PointLights[i].Position.xyz;\n";
+    exsh << "        float lightIntensity = u_PointLights[i].Position.w;\n";
+    exsh << "        vec3 lightColor = u_PointLights[i].Color.rgb;\n";
+    exsh << "        float lightRadius = u_PointLights[i].Color.w;\n";
+    exsh << "        float lightFalloff = u_PointLights[i].Parameters.x;\n";
+    exsh << "        int castShadows = int(u_PointLights[i].Parameters.y);\n";
+    exsh << "        int shadowMapIndex = int(u_PointLights[i].Parameters.z);\n";
+    exsh << "        vec3 lightVec = lightPos - v_WorldPos;\n";
+    exsh << "        float distance = length(lightVec);\n";
+    exsh << "        vec3 L = normalize(lightVec);\n";
+    exsh << "        vec3 H = normalize(V + L);\n";
+    exsh << "        float d = max(distance, 0.01);\n";
+    exsh << "        float attenuation = 1.0 / (d * d);\n";
+    exsh << "        float attenFactor = clamp(1.0 - distance / lightRadius, 0.0, 1.0);\n";
+    exsh << "        attenuation *= pow(attenFactor, lightFalloff);\n";
+    exsh << "        vec3 radiance = lightColor * lightIntensity * attenuation;\n";
+    exsh << "        float NoL = max(dot(N, L), 0.0);\n";
+    exsh << "        float VoH = max(dot(V, H), 0.0);\n";
+    exsh << "        float NDF = DistributionGGX(N, H, a2);\n";
+    exsh << "        float Vis = Vis_SmithJointApprox(a, NoV, NoL);\n";
+    exsh << "        vec3 F = fresnelSchlickRoughness(VoH, F0, roughness);\n";
+    exsh << "        vec3 specular = NDF * Vis * F;\n";
+    exsh << "        vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);\n";
+    exsh << "        float shadow = 0.0;\n";
+    exsh << "        if (castShadows == 1 && shadowMapIndex >= 0 && shadowMapIndex < 4 && u_ShadowPCFSamples > 0) {\n";
+    exsh << "            float currentDepth = distance / lightRadius;\n";
+    exsh << "            if (shadowMapIndex == 0) {\n";
+    exsh << "                shadow = PointShadowPCF(lightPos - v_WorldPos, currentDepth, dot(N, L), u_PointShadowMaps[0], N, gl_FragCoord.xy);\n";
+    exsh << "            } else if (shadowMapIndex == 1) {\n";
+    exsh << "                shadow = PointShadowPCF(lightPos - v_WorldPos, currentDepth, dot(N, L), u_PointShadowMaps[1], N, gl_FragCoord.xy);\n";
+    exsh << "            } else if (shadowMapIndex == 2) {\n";
+    exsh << "                shadow = PointShadowPCF(lightPos - v_WorldPos, currentDepth, dot(N, L), u_PointShadowMaps[2], N, gl_FragCoord.xy);\n";
+    exsh << "            } else if (shadowMapIndex == 3) {\n";
+    exsh << "                shadow = PointShadowPCF(lightPos - v_WorldPos, currentDepth, dot(N, L), u_PointShadowMaps[3], N, gl_FragCoord.xy);\n";
+    exsh << "            }\n";
+    exsh << "        }\n";
+    exsh << "        Lo += (kD * albedo / PI + specular) * radiance * NoL * (1.0 - shadow);\n";
+    exsh << "    }\n";
+    exsh << "    vec3 ambient;\n";
+    exsh << "    if (u_IBLEnabled == 1) {\n";
+    exsh << "        float NdotV = max(dot(N, V), 0.0);\n";
+    exsh << "        vec3 kS = fresnelSchlick(NdotV, F0);\n";
+    exsh << "        vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic);\n";
+    exsh << "        vec3 rawIrradiance;\n";
+    exsh << "        if (u_UseReflectionProbe == 1) {\n";
+    exsh << "            rawIrradiance = textureLod(u_ReflectionProbe, N, 4.0).rgb;\n";
+    exsh << "        } else {\n";
+    exsh << "            rawIrradiance = ComputeAtmosphereColor(N);\n";
+    exsh << "        }\n";
+    exsh << "        vec3 irradiance = rawIrradiance * u_IBLIntensity;\n";
+    exsh << "        vec3 diffuseIBL = kD * irradiance * albedo;\n";
+    exsh << "        vec3 R = reflect(-V, N);\n";
+    exsh << "        vec3 rawPrefiltered;\n";
+    exsh << "        if (u_UseReflectionProbe == 1) {\n";
+    exsh << "            rawPrefiltered = textureLod(u_ReflectionProbe, R, roughness * 4.0).rgb;\n";
+    exsh << "        } else {\n";
+    exsh << "            vec3 skySpec = ComputeAtmosphereColor(R);\n";
+    exsh << "            vec3 skyDiff = ComputeAtmosphereColor(N) * 0.75;\n";
+    exsh << "            rawPrefiltered = mix(skySpec, skyDiff, roughness * roughness);\n";
+    exsh << "        }\n";
+    exsh << "        vec3 prefiltered = rawPrefiltered * u_IBLIntensity;\n";
+    exsh << "        vec2 brdf = EnvBRDFApprox(roughness, NdotV);\n";
+    exsh << "        float specOcclusion = clamp(pow(NdotV + ao, 2.0) - 1.0 + ao, 0.0, 1.0);\n";
+    exsh << "        vec3 specularIBL = prefiltered * (F0 * brdf.x + brdf.y) * specOcclusion;\n";
+    exsh << "        ambient = diffuseIBL * ao + specularIBL;\n";
+    exsh << "    } else {\n";
+    exsh << "        ambient = vec3(0.03) * albedo * ao * (1.0 - metallic);\n";
+    exsh << "    }\n";
+    exsh << "    vec3 color = ambient + Lo + emissive;\n";
+    exsh << "    vec3 finalColor = color;\n";
+    exsh << "    if (u_TonemapOutput == 1) {\n";
+    exsh << "        finalColor = ACESFilm(finalColor);\n";
+    exsh << "        finalColor = LinearToSrgb(finalColor);\n";
+    exsh << "    }\n";
+    exsh << "    FragColor = vec4(finalColor, mat_Opacity);\n";
+    exsh << "}\n";
+    }
+
+    m_CachedSignatureEXSH = sig;
+    m_CachedEXSH = exsh.str();
+    return m_CachedEXSH;
+}
+
+} // namespace Engivix
