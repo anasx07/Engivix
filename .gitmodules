@@ -1,0 +1,3 @@
+[submodule "src/Runtime/Engine/src/EngivixUI"]
+	path = src/Runtime/Engine/src/EngivixUI
+	url = https://github.com/anasx07/EngivixUI.git
