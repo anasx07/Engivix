@@ -34,6 +34,15 @@ Engivix is built for **everyone** — from a complete beginner creating their fi
    - If scope or dependencies truly prevent full wiring in one turn, **explicitly label it as "Core only — NOT wired yet"** and immediately list the exact remaining hookup steps. Never imply it is active in-game when it is not.
 7. **Always Suggest Next Steps (MANDATORY)**:
    - At the end of every completed task or fix, always propose **2–4 concrete, prioritized Next Steps** (fixes needed, unhooked gaps, polish opportunities, or next roadmap items) so the user can immediately choose what to tackle next.
+8. **Ship Production-Grade First — No "Basic v1" (MANDATORY)**:
+   - **Never ship a "basic v1" that needs 3–4 follow-up polish PRs.** Build it right, complete, and visually/functionally crisp on the **first pass**.
+   - Before declaring any widget, feature, or system done, check every dimension upfront:
+     - **Computed & DPI-Safe**: Real metrics (`TextUtils`), optical centering, `scale()` propagation, and single-source-of-truth layout/hit-test — zero magic numbers.
+     - **Complete Interaction & States**: Hover, pressed, focused, disabled, empty, loading, error, keyboard shortcuts (`Esc`/`Enter`/arrows), cursor (`onCursorQuery()`), and mouse-leave/capture-lost resets.
+     - **Edge Cases & Safety**: Zero/negative sizes, long text clipping/ellipsis, high zoom (`200%`) & low zoom (`45%`), high-DPI, reentrancy, and RAII clip/layer guards (`FScopedClipRect`).
+     - **Design & Visual Parity**: Clean hierarchy, consistent Theme/Style tokens, crisp typography, and pixel-accurate alignment matching UE5 / Unity HDRP / Frostbite quality bar — no "AI-generated template" look.
+     - **Verified Before Commit**: Targeted build, filtered tests (adding one when a new invariant is introduced), and live visual check when UI/rendering changes.
+   - If a requirement is genuinely too big for one pass, **explicitly agree on a scoped slice** up front — never silently leave half-baked stubs or visual rough edges as "done".
 
 ## Build & Testing Efficiency
 
