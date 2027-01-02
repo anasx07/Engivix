@@ -255,6 +255,9 @@ endif()
 if(ENGIVIX_BUILD_TOOLS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Tools/EngivixProfiler/CMakeLists.txt")
     add_subdirectory(Tools/EngivixProfiler)
 endif()
+if(ENGIVIX_BUILD_TOOLS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Tools/EngivixNodeGraphStudio/CMakeLists.txt")
+    add_subdirectory(Tools/EngivixNodeGraphStudio)
+endif()
 
 # Export Engivix package configuration
 configure_file(
