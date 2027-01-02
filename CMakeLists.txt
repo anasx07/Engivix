@@ -252,6 +252,9 @@ option(ENGIVIX_BUILD_TOOLS "Build standalone Engivix EXUI desktop tools" ON)
 if(ENGIVIX_BUILD_TOOLS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Tools/EngivixAssetInspector/CMakeLists.txt")
     add_subdirectory(Tools/EngivixAssetInspector)
 endif()
+if(ENGIVIX_BUILD_TOOLS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Tools/EngivixProfiler/CMakeLists.txt")
+    add_subdirectory(Tools/EngivixProfiler)
+endif()
 
 # Export Engivix package configuration
 configure_file(
