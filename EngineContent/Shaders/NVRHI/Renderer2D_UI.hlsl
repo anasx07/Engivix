@@ -100,6 +100,45 @@ PSInput mainVS(VSInput input)
     return output;
 }
 
+// Analytical Gaussian error function approximation (Abramowitz & Stegun / Evan Wallace)
+// Used by Figma / Flutter / WebRender for single-pass O(1) rounded-box drop shadows.
+float4 GaussianErf(float4 x)
+{
+    float4 s = sign(x);
+    float4 a = abs(x);
+    x = 1.0f + (0.278393f + (0.230389f + 0.078108f * (a * a)) * a) * a;
+    x *= x;
+    return s - s / (x * x);
+}
+
+// Integral of a 1D Gaussian along X for a slice of the rounded box at vertical offset y
+float RoundedBoxShadowX(float x, float y, float sigma, float corner, float2 halfSize)
+{
+    float delta = min(halfSize.y - corner - abs(y), 0.0f);
+    float curved = halfSize.x - corner + sqrt(max(0.0f, corner * corner - delta * delta));
+    float2 integral = 0.5f + 0.5f * GaussianErf(float4(x - curved, x + curved, 0.0f, 0.0f) * (0.70710678f / sigma)).xy;
+    return max(0.0f, integral.y - integral.x);
+}
+
+float RoundedBoxShadow(float2 p, float2 halfSize, float corner, float sigma)
+{
+    float low = p.y - halfSize.y;
+    float high = p.y + halfSize.y;
+    float start = clamp(-3.0f * sigma, low, high);
+    float end = clamp(3.0f * sigma, low, high);
+
+    float stepY = (end - start) / 4.0f;
+    float y = start + stepY * 0.5f;
+    float value = 0.0f;
+    [unroll]
+    for (int i = 0; i < 4; ++i)
+    {
+        value += RoundedBoxShadowX(p.x, p.y - y, sigma, corner, halfSize) * exp(-0.5f * (y * y) / (sigma * sigma));
+        y += stepY;
+    }
+    return clamp(value * stepY * 0.39894228f / sigma, 0.0f, 1.0f);
+}
+
 float RoundedRectSDF(float2 p, float2 b, float4 r)
 {
     // r: x=TopLeft, y=TopRight, z=BottomRight, w=BottomLeft
@@ -169,7 +208,17 @@ float4 mainPS(PSInput input) : SV_Target
     float4 texColor = baseColor * sampledTex;
 
     // Effect Dispatch
-    if (input.effectType > 3.5f) // 4.0 = Annulus Sector SDF
+    if (input.effectType > 4.5f) // 5.0 = Analytical Gaussian Drop Shadow (SDF + erf)
+    {
+        float sigma = max(input.shadowBlur, 0.5f);
+        float2 halfSize = max(input.shadowOffset, float2(0.0f, 0.0f));
+        float corner = min(input.cornerRadii.x, min(halfSize.x, halfSize.y));
+        float alpha = RoundedBoxShadow(input.localPosition, halfSize, corner, sigma);
+        float4 resultColor = float4(input.color.rgb, input.color.a * alpha);
+        if (resultColor.a < 0.001f) discard;
+        return resultColor;
+    }
+    else if (input.effectType > 3.5f) // 4.0 = Annulus Sector SDF
     {
         float rIn = input.cornerRadii.x;
         float rOut = input.cornerRadii.y;
