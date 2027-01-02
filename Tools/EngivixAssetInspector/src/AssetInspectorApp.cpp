@@ -30,6 +30,7 @@
 #include "EngivixUI/Runtime/Widgets/Layout/SSplitter.h"
 #include "EngivixUI/Runtime/Widgets/Layout/SVerticalBox.h"
 #include "EngivixUI/Runtime/Widgets/Text/SLabel.h"
+#include "EngivixUI/Runtime/Widgets/Visual/SAsyncImage.h"
 #include "EngivixUI/Runtime/Widgets/Visual/SBadge.h"
 #include "EngivixUI/Runtime/Widgets/Visual/SStatusBar.h"
 #include "EngivixUI/Editor/Widgets/Property/SPropertyGrid.h"
@@ -177,6 +178,9 @@ namespace Engivix::Tools {
                 return;
             }
         }
+
+        // Flush progressive async texture uploads for .exmat thumbnails
+        SAsyncImage::ProcessPendingGPUUploads(2);
 
         // Live disk hot-reload polling (every 0.45s)
         if (m_HotReloadEnabled && !m_Doc.FilePath.empty()) {
@@ -770,19 +774,24 @@ namespace Engivix::Tools {
         // ── Core PBR Surface Properties ──────────────────────────────────────
         grid->addCategory("Surface PBR");
 
-        auto albedoBlock = SNew(SColorBlock).color(mat.AlbedoColor).size(48.0f, 22.0f).cornerRadius(4.0f).widget;
+        auto albedoBlock = SNew(SColorBlock).color(mat.AlbedoColor).size(64.0f, 22.0f).cornerRadius(4.0f).widget;
+        auto albedoHexLabel = Label(rgbToHex(mat.AlbedoColor, true)).color({ 0.72f, 0.76f, 0.84f, 1.0f }).widget;
+        auto albedoSwatchRow = HStack().spacing(8.0f).vCenter()
+            + hSlot().autoWidth().vCenter()[ albedoBlock ]
+            + hSlot().autoWidth().vCenter()[ albedoHexLabel ];
         auto albedoPicker = CreateRef<SColorPicker>();
         albedoPicker->color(mat.AlbedoColor)
             .size(230.0f, 165.0f)
             .showAlpha(true)
             .showHex(true)
             .showPreview(true)
-            .onColorChanged([this, albedoBlock](const glm::vec4& c) {
+            .onColorChanged([this, albedoBlock, albedoHexLabel](const glm::vec4& c) {
                 m_Doc.Material.AlbedoColor = c;
                 if (albedoBlock) albedoBlock->color(c);
+                if (albedoHexLabel) albedoHexLabel->text(rgbToHex(c, true));
                 MarkDirty(true);
             });
-        grid->addProperty("Albedo Swatch", albedoBlock);
+        grid->addProperty("Albedo Swatch", albedoSwatchRow);
         grid->addProperty("Albedo Color", albedoPicker);
 
         auto addSliderProp = [&](const std::string& label, float& target, float minV, float maxV) {
@@ -835,19 +844,24 @@ namespace Engivix::Tools {
         grid->addCategory("Emissive Glow");
         addSliderProp("Emissive Intensity", mat.EmissiveIntensity, 0.0f, 20.0f);
 
-        auto emissiveBlock = SNew(SColorBlock).color(mat.EmissiveColor).size(48.0f, 22.0f).cornerRadius(4.0f).widget;
+        auto emissiveBlock = SNew(SColorBlock).color(mat.EmissiveColor).size(64.0f, 22.0f).cornerRadius(4.0f).widget;
+        auto emissiveHexLabel = Label(rgbToHex(mat.EmissiveColor, false)).color({ 0.72f, 0.76f, 0.84f, 1.0f }).widget;
+        auto emissiveSwatchRow = HStack().spacing(8.0f).vCenter()
+            + hSlot().autoWidth().vCenter()[ emissiveBlock ]
+            + hSlot().autoWidth().vCenter()[ emissiveHexLabel ];
         auto emissivePicker = CreateRef<SColorPicker>();
         emissivePicker->color(mat.EmissiveColor)
             .size(230.0f, 145.0f)
             .showAlpha(false)
             .showHex(true)
             .showPreview(true)
-            .onColorChanged([this, emissiveBlock](const glm::vec4& c) {
+            .onColorChanged([this, emissiveBlock, emissiveHexLabel](const glm::vec4& c) {
                 m_Doc.Material.EmissiveColor = c;
                 if (emissiveBlock) emissiveBlock->color(c);
+                if (emissiveHexLabel) emissiveHexLabel->text(rgbToHex(c, false));
                 MarkDirty(true);
             });
-        grid->addProperty("Emissive Swatch", emissiveBlock);
+        grid->addProperty("Emissive Swatch", emissiveSwatchRow);
         grid->addProperty("Emissive Color", emissivePicker);
 
         // ── Expert Settings (Progressive Complexity — Hidden in Basic Mode) ──
@@ -878,6 +892,32 @@ namespace Engivix::Tools {
 
             addTexSlot("Albedo Map", mat.AlbedoMap);
             addTexSlot("Normal Map", mat.NormalMap);
+
+            // ── Texture Thumbnail Previews (SAsyncImage) ─────────────────────
+            auto makeTexPreview = [](const std::string& caption, const std::string& path) -> Ref<SWidget> {
+                auto card = VStack().spacing(4.0f);
+                auto thumb = CreateRef<SAsyncImage>();
+                thumb->size(88.0f, 88.0f)
+                    .fit()
+                    .cornerRadius(6.0f)
+                    .placeholderColor({ 0.16f, 0.17f, 0.21f, 1.0f });
+                std::error_code ec;
+                if (!path.empty() && std::filesystem::exists(path, ec)) {
+                    thumb->url(path);
+                }
+                std::string shortName = path.empty() ? "(None)" : std::filesystem::path(path).filename().string();
+                if (shortName.size() > 18) shortName = shortName.substr(0, 15) + "...";
+                card->addSlot().autoHeight()[ thumb ];
+                card->addSlot().autoHeight()[ Label(caption).bold().color({ 0.78f, 0.82f, 0.90f, 1.0f }) ];
+                card->addSlot().autoHeight()[ Label(shortName).color({ 0.55f, 0.58f, 0.66f, 1.0f }) ];
+                return card;
+            };
+
+            auto thumbRow = HStack().spacing(14.0f)
+                + hSlot().autoWidth()[ makeTexPreview("Albedo", mat.AlbedoMap) ]
+                + hSlot().autoWidth()[ makeTexPreview("Normal", mat.NormalMap) ];
+            grid->addProperty("Previews", thumbRow);
+
             addTexSlot("Roughness Map", mat.RoughnessMap);
             addTexSlot("Metallic Map", mat.MetallicMap);
             addTexSlot("AO Map", mat.AOMap);
