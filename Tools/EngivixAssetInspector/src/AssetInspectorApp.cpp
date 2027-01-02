@@ -1,9 +1,12 @@
 #include "AssetInspectorApp.h"
 
+#include <Engivix/Audio/AudioCue.h>
+#include <Engivix/Audio/AudioMixer.h>
 #include <Engivix/Core/DerivedDataCache.h>
 #include <Engivix/Core/Log.h>
 #include <Engivix/Core/VFS.h>
 #include <Engivix/Renderer/NVRHI/NVRHIDeviceManager.h>
+#include <Engivix/Scene/Scene.h>
 
 #include "EngivixUI/Runtime/Core/Declarative/SemanticAPI.h"
 #include "EngivixUI/Runtime/Renderer/UIBackend.h"
@@ -115,6 +118,9 @@ namespace Engivix::Tools {
     }
 
     AssetInspectorApp::~AssetInspectorApp() {
+        StopAudioCuePreview();
+        m_AudioPreviewScene.reset();
+
         m_RootPathInput.Reset();
         m_TreeSearchBox.Reset();
         m_AssetTree.Reset();
@@ -635,6 +641,89 @@ namespace Engivix::Tools {
         }
     }
 
+    void AssetInspectorApp::PlayCurrentAudioCue(int variantIndex) {
+        if (m_Doc.Kind != AssetKind::AudioCue) return;
+        if (!m_Doc.AudioCue.IsValid()) {
+            ShowToast("Audio cue has no sound variants to play.", 2);
+            return;
+        }
+
+        if (!m_AudioPreviewScene) {
+            m_AudioPreviewScene = std::make_shared<Engivix::Scene>();
+        }
+
+        auto resolveSoundPath = [&](const std::string& rawPath) -> std::string {
+            if (rawPath.empty()) return {};
+            std::error_code ec;
+            std::filesystem::path p(rawPath);
+            if (std::filesystem::exists(p, ec)) return p.lexically_normal().string();
+
+            if (!m_Doc.FilePath.empty()) {
+                std::filesystem::path cueDir = std::filesystem::path(m_Doc.FilePath).parent_path();
+                if (std::filesystem::exists(cueDir / p, ec)) {
+                    return (cueDir / p).lexically_normal().string();
+                }
+                if (cueDir.has_parent_path() && std::filesystem::exists(cueDir.parent_path() / p, ec)) {
+                    return (cueDir.parent_path() / p).lexically_normal().string();
+                }
+            }
+
+            if (!m_RootFolder.empty()) {
+                std::filesystem::path rootP(m_RootFolder);
+                if (std::filesystem::exists(rootP / p, ec)) {
+                    return (rootP / p).lexically_normal().string();
+                }
+                if (rootP.has_parent_path() && std::filesystem::exists(rootP.parent_path() / p, ec)) {
+                    return (rootP.parent_path() / p).lexically_normal().string();
+                }
+            }
+
+            std::string vfsResolved = Engivix::VFS::Resolve(rawPath);
+            if (!vfsResolved.empty() && std::filesystem::exists(vfsResolved, ec)) {
+                return vfsResolved;
+            }
+            return {};
+        };
+
+        Engivix::AudioCueAsset previewCue = m_Doc.AudioCue;
+        if (variantIndex >= 0 && variantIndex < static_cast<int>(m_Doc.AudioCue.Variants.size())) {
+            previewCue.Variants.clear();
+            previewCue.Variants.push_back(m_Doc.AudioCue.Variants[static_cast<size_t>(variantIndex)]);
+            previewCue.CooldownSeconds = 0.0f;
+            previewCue.AvoidLastIndex = false;
+        }
+
+        size_t resolvedCount = 0;
+        for (auto& v : previewCue.Variants) {
+            std::string resolved = resolveSoundPath(v.SoundPath);
+            if (!resolved.empty()) {
+                v.SoundPath = resolved;
+                ++resolvedCount;
+            }
+        }
+
+        if (resolvedCount == 0) {
+            ShowToast("Sound file not found on disk. Check variant SoundPath.", 3);
+            return;
+        }
+
+        const uint32_t handle = Engivix::AudioCuePlayer::Get().PlayCue2D(
+            m_AudioPreviewScene.get(), previewCue, 1.0f, m_Doc.FilePath + (variantIndex >= 0 ? ("#v" + std::to_string(variantIndex)) : ""));
+        if (handle != 0) {
+            m_LastCueVoiceHandle = handle;
+            ShowToast("Playing cue: " + previewCue.Name + (variantIndex >= 0 ? (" (Variant #" + std::to_string(variantIndex + 1) + ")") : ""), 1);
+        } else {
+            ShowToast("Could not play cue (check cooldown, max voices, or audio format).", 2);
+        }
+    }
+
+    void AssetInspectorApp::StopAudioCuePreview() {
+        if (m_AudioPreviewScene && m_LastCueVoiceHandle != 0) {
+            Engivix::AudioMixer::Get().StopSource(m_AudioPreviewScene.get(), m_LastCueVoiceHandle);
+            m_LastCueVoiceHandle = 0;
+        }
+    }
+
     void AssetInspectorApp::MarkDirty(bool refreshJson) {
         m_Doc.Dirty = true;
         if (refreshJson) {
@@ -1075,6 +1164,19 @@ namespace Engivix::Tools {
 
         grid->addCategory("Audio Cue Settings");
 
+        auto playBtn = MakePillButton("Play Cue", glm::vec4(0.16f, 0.56f, 0.34f, 1.0f), [this]() {
+            PlayCurrentAudioCue(-1);
+        });
+        auto stopBtn = MakePillButton("Stop", glm::vec4(0.55f, 0.24f, 0.24f, 1.0f), [this]() {
+            StopAudioCuePreview();
+            ShowToast("Stopped audio preview", 0);
+        });
+        auto previewRow = HStack().spacing(8.0f).vCenter()
+            + hSlot().autoWidth()[ playBtn ]
+            + hSlot().autoWidth()[ stopBtn ]
+            + hSlot().autoWidth().vCenter()[ Label("Live AudioCuePlayer::PlayCue2D preview").color({ 0.55f, 0.58f, 0.66f, 1.0f }) ];
+        grid->addProperty("Preview", previewRow);
+
         auto nameBox = SNew(SEditableText)
             .text(cue.Name)
             .onTextCommitted([this](const std::string& v) {
@@ -1201,6 +1303,10 @@ namespace Engivix::Tools {
                 });
             weightField->widthOverride(64.0f);
 
+            auto playVarBtn = MakePillButton("Play", glm::vec4(0.18f, 0.48f, 0.36f, 1.0f), [this, i]() {
+                PlayCurrentAudioCue(static_cast<int>(i));
+            });
+
             auto delBtn = MakePillButton("X", glm::vec4(0.62f, 0.20f, 0.22f, 1.0f), [this, i]() {
                 if (i < m_Doc.AudioCue.Variants.size()) {
                     m_Doc.AudioCue.Variants.erase(m_Doc.AudioCue.Variants.begin() + static_cast<ptrdiff_t>(i));
@@ -1212,6 +1318,7 @@ namespace Engivix::Tools {
             auto row = HStack().spacing(6.0f).vCenter()
                 + hSlot().fill(1.0f)[ pathBox ]
                 + hSlot().autoWidth()[ weightField ]
+                + hSlot().autoWidth()[ playVarBtn ]
                 + hSlot().autoWidth()[ delBtn ];
             grid->addProperty("Variant #" + std::to_string(i + 1), row);
         }

@@ -59,6 +59,8 @@ namespace Engivix::Tools {
         void SaveCurrentAsset();
         void ReloadCurrentAsset();
         void CreateNewAudioCueInRoot();
+        void PlayCurrentAudioCue(int variantIndex = -1);
+        void StopAudioCuePreview();
         void MarkDirty(bool refreshJson = true);
 
         // Directory scanner -> STreeView
@@ -73,6 +75,9 @@ namespace Engivix::Tools {
         bool m_ShowExpertSettings = false;
         float m_HotReloadTimer = 0.0f;
         size_t m_ScannedAssetCount = 0;
+
+        std::shared_ptr<Engivix::Scene> m_AudioPreviewScene;
+        uint32_t m_LastCueVoiceHandle = 0;
 
         int m_MaxFrames = 0;
         int m_FrameCount = 0;
