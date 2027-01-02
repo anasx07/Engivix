@@ -1,7 +1,7 @@
 #include "SEditableText.h"
 #include <algorithm>
 #include <cmath>
-#include "Engivix/Input.h"
+#include "EngivixUI/Runtime/Core/Interfaces/IUIInputProvider.h"
 #include "EngivixUI/Runtime/Text/TextUtils.h"
 #include "Input/CursorManager.h"
 #include "EngivixUI/Runtime/Theming/Theme.h"
@@ -417,7 +417,7 @@ FReply SEditableText::onKeyDown(const Geometry& myGeometry, const FKeyEvent& key
             std::string val = m_text.Get();
             if (minSel >= 0 && maxSel <= (int)val.length()) {
                 std::string selectedText = val.substr(minSel, maxSel - minSel);
-                Engivix::Input::SetClipboardText(selectedText);
+                GetUIInputProvider().SetClipboardText(selectedText);
                 deleteSelection();
             }
         }
@@ -432,7 +432,7 @@ FReply SEditableText::onKeyDown(const Geometry& myGeometry, const FKeyEvent& key
             std::string val = m_text.Get();
             if (minSel >= 0 && maxSel <= (int)val.length()) {
                 std::string selectedText = val.substr(minSel, maxSel - minSel);
-                Engivix::Input::SetClipboardText(selectedText);
+                GetUIInputProvider().SetClipboardText(selectedText);
             }
         }
         return FReply::Handled();
@@ -440,7 +440,7 @@ FReply SEditableText::onKeyDown(const Geometry& myGeometry, const FKeyEvent& key
 
     // Paste (Ctrl+V)
     if (key == EKeys::V && HasMod(mods, EInputMods::Control)) {
-        std::string clipboardText = Engivix::Input::GetClipboardText();
+        std::string clipboardText = GetUIInputProvider().GetClipboardText();
         if (!clipboardText.empty()) {
             if (hasSelection()) {
                 deleteSelection();

@@ -81,6 +81,8 @@ namespace {
         std::string GetGamepadName(int slot) const override { return Input::GetGamepadName(slot); }
         std::vector<KeyCode> GetActionKeys(const std::string& actionName) const override { return Input::GetActionKeys(actionName); }
         std::vector<int> GetActionGamepadButtons(const std::string& actionName) const override { return Input::GetActionGamepadButtons(actionName); }
+        std::string GetClipboardText() const override { return Input::GetClipboardText(); }
+        void SetClipboardText(const std::string& text) override { Input::SetClipboardText(text); }
     };
 
     EngivixInputAdapter& GetEngivixInputAdapter() {

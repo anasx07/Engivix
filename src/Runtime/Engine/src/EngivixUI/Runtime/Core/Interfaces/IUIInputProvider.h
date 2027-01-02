@@ -22,6 +22,10 @@ namespace Engivix::UI {
         virtual std::string GetGamepadName(int slot) const = 0;
         virtual std::vector<KeyCode> GetActionKeys(const std::string& actionName) const = 0;
         virtual std::vector<int> GetActionGamepadButtons(const std::string& actionName) const = 0;
+
+        // Clipboard helpers (optional; defaults to empty no-op for headless/minimal hosts).
+        virtual std::string GetClipboardText() const { return {}; }
+        virtual void SetClipboardText(const std::string&) {}
     };
 
     // Install a custom host input provider (nullptr restores the default NullUIInputProvider).
