@@ -50,6 +50,13 @@ When verifying changes, scope builds and tests strictly to the module or area yo
 
 3. **Packaging Safety**:
    - Before running `EngivixProjectTool.exe package`, verify that the target runtime executable (e.g., `RollingSphereGame.exe`) is not currently running so file copy/locking checks do not fail late.
+
+4. **`EngivixUI` (`EXUI`) Submodule Rule (MANDATORY)**:
+   - After any change inside `src/Runtime/Engine/src/EngivixUI/`:
+     1. Build & run the filtered UI tests (`--gtest_filter="*EngivixUITests*:*SPopup*:*UIAnimationState*"`) — never push broken WIP to protected `main`.
+     2. **Commit & push inside `EngivixUI` first** (`origin/main`).
+     3. **Bump the submodule pointer in `Engivix`** and commit/push `origin/main`.
+     4. **Sync the standalone mirror** (`git -C d:\DEV\Games\Cpp\EngivixUI pull --ff-only origin main`).
 We have Pix CLI for Debug
 
 ## Vertical Slice Stress-Test Methodology
