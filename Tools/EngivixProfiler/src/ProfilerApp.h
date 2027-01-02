@@ -59,6 +59,7 @@ namespace Engivix::Tools {
 
         // Charts & Table
         Engivix::Ref<Engivix::UI::SDrawCanvas> m_FrameChart;
+        Engivix::Ref<Engivix::UI::SLabel> m_ChartScaleLabel;
         Engivix::Ref<Engivix::UI::SDrawCanvas> m_PassChart;
         Engivix::Ref<Engivix::UI::SDataTable> m_PassTable;
 

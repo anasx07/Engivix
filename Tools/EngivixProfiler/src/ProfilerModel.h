@@ -52,6 +52,7 @@ namespace Engivix::Tools {
         float BudgetTargetMs = 16.67f;
         float SmoothingAlpha = 0.14f;
         float ChartYMaxMs = 24.0f;
+        bool AutoScaleY = true;
 
         // Read-only telemetry accessors
         float GetCurrentFPS() const { return m_CurrentFPS; }

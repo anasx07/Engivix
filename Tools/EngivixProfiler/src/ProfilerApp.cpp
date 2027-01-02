@@ -92,6 +92,7 @@ namespace Engivix::Tools {
         m_KpiDraws.Reset();
         m_BudgetBadge.Reset();
         m_FrameChart.Reset();
+        m_ChartScaleLabel.Reset();
         m_PassChart.Reset();
         m_PassTable.Reset();
         m_VramBar.Reset();
@@ -280,6 +281,8 @@ namespace Engivix::Tools {
         m_PassChart = CreateRef<SDrawCanvas>();
         m_PassChart->size(780.0f, 70.0f);
 
+        m_ChartScaleLabel = Label("Y-Axis: Auto (0–24 ms)  |  Frame (Blue)  |  GPU (Amber)  |  60 FPS = 16.67ms  |  120 FPS = 8.33ms").color({ 0.58f, 0.62f, 0.70f, 1.0f }).widget;
+
         auto frameChartCard = CreateRef<SBorder>();
         frameChartCard->color(glm::vec4(0.095f, 0.10f, 0.12f, 1.0f))
             .borderColor(glm::vec4(0.20f, 0.22f, 0.27f, 1.0f))
@@ -291,7 +294,7 @@ namespace Engivix::Tools {
             + vSlot().autoHeight()[
                 HStack().spacing(12.0f).vCenter()
                 + hSlot().fill(1.0f)[ Label("FRAME & GPU TIME HISTORY (ms)").bold().color(palette.OnSurface) ]
-                + hSlot().autoWidth()[ Label("Frame (Blue)  |  GPU (Amber)  |  60 FPS = 16.67ms  |  120 FPS = 8.33ms").color({ 0.58f, 0.62f, 0.70f, 1.0f }) ]
+                + hSlot().autoWidth()[ m_ChartScaleLabel ]
             ]
             + vSlot().autoHeight()[ m_FrameChart ]
             + vSlot().autoHeight()[ Label("STACKED GPU PASS BREAKDOWN").bold().color(palette.OnSurfaceVariant) ]
@@ -394,11 +397,20 @@ namespace Engivix::Tools {
                 m_Model.SmoothingAlpha = v;
             });
 
+        auto autoScaleCheck = CreateRef<SCheckbox>();
+        autoScaleCheck->label("Auto-Fit Y-Axis Scale")
+            .isChecked(m_Model.AutoScaleY)
+            .onCheckStateChanged([this](bool v) {
+                m_Model.AutoScaleY = v;
+                RefreshCharts();
+            });
+
         m_ExpertContainer = VStack().spacing(6.0f);
         m_ExpertContainer->addSlot().autoHeight()[ Label("EXPERT PROFILER TUNING").bold().color({ 0.45f, 0.75f, 1.0f, 1.0f }) ];
+        m_ExpertContainer->addSlot().autoHeight()[ autoScaleCheck ];
         m_ExpertContainer->addSlot().autoHeight()[ Label("Budget Target (ms)").color(palette.OnSurfaceVariant) ];
         m_ExpertContainer->addSlot().autoHeight()[ budgetSlider ];
-        m_ExpertContainer->addSlot().autoHeight()[ Label("Chart Y-Max (ms)").color(palette.OnSurfaceVariant) ];
+        m_ExpertContainer->addSlot().autoHeight()[ Label("Manual Chart Y-Max (ms)").color(palette.OnSurfaceVariant) ];
         m_ExpertContainer->addSlot().autoHeight()[ yMaxSlider ];
         m_ExpertContainer->addSlot().autoHeight()[ Label("EMA Smoothing").color(palette.OnSurfaceVariant) ];
         m_ExpertContainer->addSlot().autoHeight()[ smoothSlider ];
@@ -449,7 +461,28 @@ namespace Engivix::Tools {
         if (m_FrameChart) {
             const float W = std::max(200.0f, m_FrameChart->getAllottedGeometry().size().x > 10.0f ? m_FrameChart->getAllottedGeometry().size().x : 780.0f);
             const float H = 185.0f;
-            const float yMax = std::max(8.0f, m_Model.ChartYMaxMs);
+
+            const auto& fHist = m_Model.GetFrameHistory();
+            const auto& gHist = m_Model.GetGpuHistory();
+
+            float yMax = std::max(8.0f, m_Model.ChartYMaxMs);
+            if (m_Model.AutoScaleY) {
+                float observedMax = std::max(18.0f, m_Model.BudgetTargetMs * 1.1f);
+                for (float v : fHist) observedMax = std::max(observedMax, v);
+                for (float v : gHist) observedMax = std::max(observedMax, v);
+                // Add 18% headroom and snap ceiling cleanly up to a multiple of 4 ms
+                const float padded = observedMax * 1.18f;
+                yMax = std::ceil(padded / 4.0f) * 4.0f;
+                yMax = std::max(20.0f, yMax);
+            }
+
+            if (m_ChartScaleLabel) {
+                std::string mode = m_Model.AutoScaleY ? "Auto" : "Fixed";
+                m_ChartScaleLabel->text(
+                    "Y: " + mode + " (0–" + Fmt(yMax, 0) + " ms)  |  Frame (Blue)  |  GPU (Amber)  |  60 FPS = 16.67ms  |  120 FPS = 8.33ms"
+                );
+            }
+
             auto* c = m_FrameChart->begin();
 
             // Background
@@ -472,8 +505,6 @@ namespace Engivix::Tools {
             drawBudget(16.67f, { 0.96f, 0.68f, 0.20f, 0.75f });
             drawBudget(m_Model.BudgetTargetMs, { 0.95f, 0.35f, 0.35f, 0.55f });
 
-            const auto& fHist = m_Model.GetFrameHistory();
-            const auto& gHist = m_Model.GetGpuHistory();
             auto drawSeries = [&](const std::deque<float>& hist, const glm::vec4& col, float lw) {
                 if (hist.size() < 2) return;
                 c->strokeStyle(col)->lineWidth(lw);
