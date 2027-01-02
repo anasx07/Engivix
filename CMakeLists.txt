@@ -248,6 +248,11 @@ add_subdirectory(src/Runtime)
 add_subdirectory(src/Editor)
 add_subdirectory(src/Programs)
 
+option(ENGIVIX_BUILD_TOOLS "Build standalone Engivix EXUI desktop tools" ON)
+if(ENGIVIX_BUILD_TOOLS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Tools/EngivixAssetInspector/CMakeLists.txt")
+    add_subdirectory(Tools/EngivixAssetInspector)
+endif()
+
 # Export Engivix package configuration
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EngivixConfig.cmake"
