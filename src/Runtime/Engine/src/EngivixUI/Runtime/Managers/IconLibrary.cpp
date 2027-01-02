@@ -1,7 +1,7 @@
 #include "EngivixUI/Runtime/Managers/IconLibrary.h"
 #include "EngivixUI/Runtime/Core/Utilities/UILogger.h"
 #include "EngivixUI/Runtime/Managers/FontManager.h"
-#include "Engivix/Core/VFS.h"
+#include "EngivixUI/Runtime/Core/Interfaces/IUIFileSystem.h"
 #include <nlohmann/json.hpp>
 #include <fstream>
 
@@ -82,7 +82,7 @@ bool IconLibrary::init(const std::vector<int>& sizes) {
 
     std::string rootDir;
     for (const auto& dir : searchDirs) {
-        std::string resolved = VFS::Resolve(dir);
+        std::string resolved = GetUIFileSystem().Resolve(dir);
         if (!resolved.empty() && fs::exists(resolved)) {
             rootDir = fs::absolute(resolved).lexically_normal().string();
             UILogger::info("IconLibrary: Found icons at: " + rootDir);
@@ -144,7 +144,7 @@ bool IconLibrary::init(const std::vector<int>& sizes) {
         if (!rootDir.empty()) {
             candidateCacheDirs.push_back(fs::path(rootDir).parent_path() / "cache" / "icons");
         }
-        std::string resolvedCache = VFS::Resolve("cache/icons");
+        std::string resolvedCache = GetUIFileSystem().Resolve("cache/icons");
         if (!resolvedCache.empty()) {
             candidateCacheDirs.push_back(resolvedCache);
         }
@@ -324,12 +324,12 @@ bool IconLibrary::loadAndRasterize(const std::string& path, int size, std::vecto
         }
     }
 
-    // Read asset via VFS
-    auto buffer = VFS::ReadFile(path);
+    // Read asset via IUIFileSystem (Engivix::VFS in Engine, StdUIFileSystem standalone)
+    auto buffer = GetUIFileSystem().ReadFile(path);
     if (buffer.empty()) {
-        std::string resolved = VFS::Resolve(path);
+        std::string resolved = GetUIFileSystem().Resolve(path);
         if (resolved != path) {
-            buffer = VFS::ReadFile(resolved);
+            buffer = GetUIFileSystem().ReadFile(resolved);
         }
     }
 

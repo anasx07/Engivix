@@ -1,6 +1,6 @@
 #include "EngivixUI/Runtime/Input/InputGlyphManager.h"
 #include "EngivixUI/Runtime/Core/Utilities/UILogger.h"
-#include "Engivix/Input.h"
+#include "EngivixUI/Runtime/Core/Interfaces/IUIInputProvider.h"
 #include <algorithm>
 #include <cctype>
 
@@ -91,9 +91,10 @@ void FInputGlyphManager::Tick(float deltaTime) {
     }
 
     if (m_bForcedDevice) return;
-    if (!Input::IsApplicationFocused()) return;
+    IUIInputProvider& input = GetUIInputProvider();
+    if (!input.IsApplicationFocused()) return;
 
-    const bool bKbmActive = Input::HasKeyboardMouseActivity();
+    const bool bKbmActive = input.HasKeyboardMouseActivity();
     bool bGamepadActive = false;
     int activeSlot = -1;
     std::string switchReason;
@@ -104,7 +105,7 @@ void FInputGlyphManager::Tick(float deltaTime) {
 
     for (int gp = 0; gp < kMaxSlots; ++gp) {
         auto& tracker = m_GamepadTrackers[gp];
-        if (!Input::IsGamepadConnected(gp)) {
+        if (!input.IsGamepadConnected(gp)) {
             tracker.Initialized = false;
             tracker.ActiveStreak = 0;
             continue;
@@ -112,12 +113,12 @@ void FInputGlyphManager::Tick(float deltaTime) {
 
         std::array<bool, static_cast<size_t>(GamepadButton::Count)> curButtons{};
         for (int b = 0; b < kNumButtons; ++b) {
-            curButtons[b] = Input::IsGamepadButtonPressed(gp, b);
+            curButtons[b] = input.IsGamepadButtonPressed(gp, b);
         }
 
         std::array<float, static_cast<size_t>(GamepadAxis::Count)> curAxes{};
         for (int a = 0; a < kNumAxes; ++a) {
-            curAxes[a] = Input::GetGamepadAxis(gp, a);
+            curAxes[a] = input.GetGamepadAxis(gp, a);
         }
 
         // Capture initial resting state on first connection so idle triggers (0.0f on some drivers),
@@ -193,15 +194,15 @@ void FInputGlyphManager::Tick(float deltaTime) {
         if (settled && tracker.ActiveStreak >= GamepadActivityTracker::REQUIRED_ACTIVE_STREAK && activeSlot == -1) {
             activeSlot = gp;
             bGamepadActive = true;
-            switchReason = "slot=" + std::to_string(gp) + " " + slotReason + " name='" + Input::GetGamepadName(gp) + "'";
+            switchReason = "slot=" + std::to_string(gp) + " " + slotReason + " name='" + input.GetGamepadName(gp) + "'";
         }
     }
 
     if (bGamepadActive && !bKbmActive) {
-        if (!switchReason.empty() && m_ActiveDevice != DetectDeviceFromGamepadName(Input::GetGamepadName(activeSlot))) {
+        if (!switchReason.empty() && m_ActiveDevice != DetectDeviceFromGamepadName(input.GetGamepadName(activeSlot))) {
             UILogger::info("[InputGlyph] Gamepad activity detected ({})", switchReason);
         }
-        NotifyGamepadInput(activeSlot, Input::GetGamepadName(activeSlot));
+        NotifyGamepadInput(activeSlot, input.GetGamepadName(activeSlot));
     } else if (bKbmActive && !bGamepadActive) {
         NotifyKeyboardMouseInput();
     }
@@ -310,9 +311,10 @@ FGlyphVisual FInputGlyphManager::GetGlyphForAction(const std::string& actionName
 }
 
 FGlyphVisual FInputGlyphManager::GetGlyphForAction(const std::string& actionName, EInputDeviceType device) const {
-    // 1. Dynamic lookup from Engivix::Input runtime ActionMappings (takes precedence over static defaults)
+    // 1. Dynamic lookup from host IUIInputProvider runtime ActionMappings (takes precedence over static defaults)
+    IUIInputProvider& input = GetUIInputProvider();
     KeyCode dynKey = KeyCode::Unknown;
-    for (KeyCode k : Input::GetActionKeys(actionName)) {
+    for (KeyCode k : input.GetActionKeys(actionName)) {
         if (k != KeyCode::Unknown) {
             dynKey = k;
             break;
@@ -320,7 +322,7 @@ FGlyphVisual FInputGlyphManager::GetGlyphForAction(const std::string& actionName
     }
 
     GamepadButton dynBtn = GamepadButton::Count;
-    for (int rawBtn : Input::GetActionGamepadButtons(actionName)) {
+    for (int rawBtn : input.GetActionGamepadButtons(actionName)) {
         if (rawBtn >= 0 && rawBtn < static_cast<int>(GamepadButton::Count)) {
             dynBtn = static_cast<GamepadButton>(rawBtn);
             break;

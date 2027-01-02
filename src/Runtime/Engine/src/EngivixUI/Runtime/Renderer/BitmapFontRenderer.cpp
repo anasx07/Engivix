@@ -1,6 +1,6 @@
 #include "BitmapFontRenderer.h"
 #include "Engivix/Core/Log.h"
-#include "Engivix/Core/VFS.h"
+#include "EngivixUI/Runtime/Core/Interfaces/IUIFileSystem.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -30,7 +30,7 @@ namespace Engivix::UI {
         };
 
         for (const auto& candidate : searchPaths) {
-            auto buffer = VFS::ReadFile(candidate);
+            auto buffer = GetUIFileSystem().ReadFile(candidate);
             if (!buffer.empty()) {
                 ENG_CORE_INFO("[FontSearch] FOUND via VFS: '{}'", candidate);
                 return candidate;
@@ -60,7 +60,7 @@ namespace Engivix::UI {
         }
 
         if (!fontPath.empty()) {
-            auto fontData = VFS::ReadFile(fontPath);
+            auto fontData = GetUIFileSystem().ReadFile(fontPath);
             if (!fontData.empty()) {
                 loadFromTTF(fontData.data(), (int)fontData.size(), DEFAULT_FONT_SIZE);
                 return;
@@ -174,7 +174,7 @@ namespace Engivix::UI {
     }
 
     bool BitmapFontRenderer::load(const std::string& path, float fontSize) {
-        auto fontData = VFS::ReadFile(path);
+        auto fontData = GetUIFileSystem().ReadFile(path);
         if (fontData.empty()) return false;
 
         // Clean up old texture

@@ -29,7 +29,11 @@
 #include "Engivix/Core/WindowManager.h"
 #include "Engivix/Core/EventBus.h"
 #include "Engivix/Core/Service.h"
+#include "Engivix/Core/TaskScheduler.h"
+#include "Engivix/Core/VFS.h"
 #include "Engivix/Application.h"
+#include "EngivixUI/Runtime/Core/Interfaces/IUIFileSystem.h"
+#include "EngivixUI/Runtime/Core/Interfaces/IUIInputProvider.h"
 #include "EngivixUI/Runtime/Input/CursorManager.h"
 #include "EngivixUI/Runtime/Core/Base/SWidget.h"
 #include "Managers/PopupManager.h"
@@ -47,6 +51,43 @@
 
 
 namespace Engivix::UI {
+
+namespace {
+    class EngivixVFSAdapter final : public IUIFileSystem {
+    public:
+        std::vector<uint8_t> ReadFile(const std::string& path) const override {
+            return VFS::ReadFile(path);
+        }
+        std::string Resolve(const std::string& path) const override {
+            return VFS::Resolve(path);
+        }
+        std::string GetProjectRoot() const override {
+            return VFS::GetActiveProjectRoot();
+        }
+    };
+
+    EngivixVFSAdapter& GetEngivixVFSAdapter() {
+        static EngivixVFSAdapter s_Adapter;
+        return s_Adapter;
+    }
+
+    class EngivixInputAdapter final : public IUIInputProvider {
+    public:
+        bool IsApplicationFocused() const override { return Input::IsApplicationFocused(); }
+        bool HasKeyboardMouseActivity() const override { return Input::HasKeyboardMouseActivity(); }
+        bool IsGamepadConnected(int slot) const override { return Input::IsGamepadConnected(slot); }
+        bool IsGamepadButtonPressed(int slot, int button) const override { return Input::IsGamepadButtonPressed(slot, button); }
+        float GetGamepadAxis(int slot, int axis) const override { return Input::GetGamepadAxis(slot, axis); }
+        std::string GetGamepadName(int slot) const override { return Input::GetGamepadName(slot); }
+        std::vector<KeyCode> GetActionKeys(const std::string& actionName) const override { return Input::GetActionKeys(actionName); }
+        std::vector<int> GetActionGamepadButtons(const std::string& actionName) const override { return Input::GetActionGamepadButtons(actionName); }
+    };
+
+    EngivixInputAdapter& GetEngivixInputAdapter() {
+        static EngivixInputAdapter s_Adapter;
+        return s_Adapter;
+    }
+}
 
 
 
@@ -80,6 +121,13 @@ bool UIBackend::init() {
     UILogger::setMinLevel(UILogLevel::Info); // Enable verbose logging
     UILogger::info("UIBackend::init - EngivixUI System Initializing...");
     
+    // Install Engivix::VFS, TaskScheduler, and Engivix::Input adapters so EngivixUI_Core stays decoupled
+    SetUIFileSystem(&GetEngivixVFSAdapter());
+    SetUIInputProvider(&GetEngivixInputAdapter());
+    SetUIAsyncDispatcher([](std::function<void()> task) {
+        TaskScheduler::Get().Enqueue(std::move(task));
+    });
+
     // Wire up the base application singleton for the rest of the UI framework
     UIApplication::setInstance(this);
 

@@ -51,11 +51,10 @@ target_include_directories(EngivixUI_Core PUBLIC
     ${yogacore_SOURCE_DIR}
 )
 
-# Standard dependencies for Core - now including Engivix.Platform and Engivix.VFS
+# Standard dependencies for Core (decoupled from Engivix.VFS and Engivix::Input via interfaces)
 target_link_libraries(EngivixUI_Core
     PUBLIC
         Engivix.Platform
-        Engivix.VFS
         glfw
         glm::glm
         nlohmann_json::nlohmann_json

@@ -1,9 +1,8 @@
 #include "SAsyncImage.h"
 #include "EngivixUI/Runtime/Core/Context/UIApplication.h"
 #include "EngivixUI/Runtime/Core/Utilities/UILogger.h"
-#include "Engivix/Core/TaskScheduler.h"
+#include "EngivixUI/Runtime/Core/Interfaces/IUIFileSystem.h"
 #include "stb_image.h"
-#include "Engivix/Core/VFS.h"
 #include <filesystem>
 #include <iostream>
 #include <vector>
@@ -244,14 +243,14 @@ void SAsyncImage::loadAsync(const std::string& path) {
     std::weak_ptr<std::atomic<bool>> weakAlive = m_alive;
     std::shared_ptr<std::mutex> mutex = m_mutex;
 
-    TaskScheduler::Get().Enqueue([this, path, weakAlive, mutex]() {
+    DispatchUIAsyncTask([this, path, weakAlive, mutex]() {
         auto alive = weakAlive.lock();
         if (!alive || !*alive) return;
 
         std::string resolvedPath = path;
         std::error_code ec;
         if (!std::filesystem::exists(resolvedPath, ec)) {
-            std::string root = Engivix::VFS::GetActiveProjectRoot();
+            std::string root = GetUIFileSystem().GetProjectRoot();
             if (!root.empty()) {
                 auto p = std::filesystem::path(root) / path;
                 if (std::filesystem::exists(p, ec)) {
@@ -260,7 +259,7 @@ void SAsyncImage::loadAsync(const std::string& path) {
             }
         }
         if (!std::filesystem::exists(resolvedPath, ec)) {
-            std::string vfsPath = Engivix::VFS::Resolve(path);
+            std::string vfsPath = GetUIFileSystem().Resolve(path);
             if (!vfsPath.empty() && std::filesystem::exists(vfsPath, ec)) {
                 resolvedPath = vfsPath;
             }

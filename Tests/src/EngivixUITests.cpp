@@ -26,6 +26,7 @@
 #include "EngivixUI/Runtime/Managers/PopupManager.h"
 #include "EngivixUI/Runtime/Input/InputRouter.h"
 #include "EngivixUI/Runtime/Input/InputGlyphManager.h"
+#include "EngivixUI/Runtime/Core/Interfaces/IUIInputProvider.h"
 #include "Engivix/Input.h"
 #include "EngivixUI/Runtime/Renderer/EngineUIRenderer.h"
 #include "EngivixUI/Runtime/Widgets/Input/SVectorInput.h"
@@ -675,12 +676,23 @@ namespace Engivix {
     }
 
     TEST(EngivixUITests, InputGlyph_IgnoresIdleTriggersAndDrift_SwitchesOnRealInput) {
-        struct ScopedHeadless {
+        struct ScopedHeadless : IUIInputProvider {
+            bool IsApplicationFocused() const override { return Input::IsApplicationFocused(); }
+            bool HasKeyboardMouseActivity() const override { return Input::HasKeyboardMouseActivity(); }
+            bool IsGamepadConnected(int slot) const override { return Input::IsGamepadConnected(slot); }
+            bool IsGamepadButtonPressed(int slot, int button) const override { return Input::IsGamepadButtonPressed(slot, button); }
+            float GetGamepadAxis(int slot, int axis) const override { return Input::GetGamepadAxis(slot, axis); }
+            std::string GetGamepadName(int slot) const override { return Input::GetGamepadName(slot); }
+            std::vector<KeyCode> GetActionKeys(const std::string& actionName) const override { return Input::GetActionKeys(actionName); }
+            std::vector<int> GetActionGamepadButtons(const std::string& actionName) const override { return Input::GetActionGamepadButtons(actionName); }
+
             ScopedHeadless() {
                 Input::SetHeadlessMode(true);
+                SetUIInputProvider(this);
                 FInputGlyphManager::Get().ResetAutoDetection();
             }
-            ~ScopedHeadless() {
+            ~ScopedHeadless() override {
+                SetUIInputProvider(nullptr);
                 FInputGlyphManager::Get().ResetAutoDetection();
                 Input::SetHeadlessMode(false);
             }
@@ -758,12 +770,23 @@ namespace Engivix {
     }
 
     TEST(EngivixUITests, InputGlyph_DynamicActionMappingLookupOverridesDefaultsAndSupportsCustomActions) {
-        struct ScopedHeadless {
+        struct ScopedHeadless : IUIInputProvider {
+            bool IsApplicationFocused() const override { return Input::IsApplicationFocused(); }
+            bool HasKeyboardMouseActivity() const override { return Input::HasKeyboardMouseActivity(); }
+            bool IsGamepadConnected(int slot) const override { return Input::IsGamepadConnected(slot); }
+            bool IsGamepadButtonPressed(int slot, int button) const override { return Input::IsGamepadButtonPressed(slot, button); }
+            float GetGamepadAxis(int slot, int axis) const override { return Input::GetGamepadAxis(slot, axis); }
+            std::string GetGamepadName(int slot) const override { return Input::GetGamepadName(slot); }
+            std::vector<KeyCode> GetActionKeys(const std::string& actionName) const override { return Input::GetActionKeys(actionName); }
+            std::vector<int> GetActionGamepadButtons(const std::string& actionName) const override { return Input::GetActionGamepadButtons(actionName); }
+
             ScopedHeadless() {
                 Input::SetHeadlessMode(true);
+                SetUIInputProvider(this);
                 FInputGlyphManager::Get().ResetAutoDetection();
             }
-            ~ScopedHeadless() {
+            ~ScopedHeadless() override {
+                SetUIInputProvider(nullptr);
                 Input::ClearActionMapping("Jump");
                 Input::ClearActionMapping("TurboBoost");
                 FInputGlyphManager::Get().ResetAutoDetection();
