@@ -19,6 +19,7 @@
 #include "EngivixUI/Runtime/Widgets/Menu/SMenuItem.h"
 #include "EngivixUI/Runtime/Widgets/Layout/STabView.h"
 #include "EngivixUI/Runtime/Widgets/Layout/SScrollBar.h"
+#include "EngivixUI/Runtime/Widgets/Input/SSliderField.h"
 #include "EngivixUI/Runtime/Widgets/Window/SModalDialog.h"
 #include "EngivixUI/Runtime/Animation/Animation.h"
 #include <cmath>
@@ -875,6 +876,36 @@ namespace Engivix {
         EXPECT_FLOAT_EQ(lastV, 400.0f);
         vBar->onMouseButtonUp(vBar->getGeometry(), FMouseEvent(EKeys::LeftMouseButton, { 395.0f, 195.0f }));
         EXPECT_FALSE(vBar->isDragging());
+    }
+
+    TEST(EngivixUITests, SSliderField_SyncsSliderAndNumberFieldWithClamping) {
+        int notifyCount = 0;
+        float lastVal = -1.0f;
+        auto field = CreateRef<SSliderField>();
+        field->minValue(0.0f).maxValue(10.0f).value(2.5f)
+            .onValueChanged([&](float v) {
+                ++notifyCount;
+                lastVal = v;
+            });
+
+        EXPECT_FLOAT_EQ(field->getValue(), 2.5f);
+        EXPECT_FLOAT_EQ(field->getSlider()->getValue(), 2.5f);
+        EXPECT_FLOAT_EQ(field->getNumberField()->getValue(), 2.5f);
+        EXPECT_EQ(notifyCount, 0);
+
+        // Committing via SNumberField syncs back to SSlider and notifies once
+        field->getNumberField()->commitValue(7.25f);
+        EXPECT_FLOAT_EQ(field->getValue(), 7.25f);
+        EXPECT_FLOAT_EQ(field->getSlider()->getValue(), 7.25f);
+        EXPECT_FLOAT_EQ(lastVal, 7.25f);
+        EXPECT_EQ(notifyCount, 1);
+
+        // Out-of-range values clamp cleanly to [min, max]
+        field->getNumberField()->commitValue(99.0f);
+        EXPECT_FLOAT_EQ(field->getValue(), 10.0f);
+        EXPECT_FLOAT_EQ(field->getSlider()->getValue(), 10.0f);
+        EXPECT_FLOAT_EQ(field->getNumberField()->getValue(), 10.0f);
+        EXPECT_EQ(notifyCount, 2);
     }
 
 }

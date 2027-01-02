@@ -23,6 +23,7 @@
 #include "EngivixUI/Runtime/Widgets/Input/SNumberField.h"
 #include "EngivixUI/Runtime/Widgets/Input/SSearchBox.h"
 #include "EngivixUI/Runtime/Widgets/Input/SSlider.h"
+#include "EngivixUI/Runtime/Widgets/Input/SSliderField.h"
 #include "EngivixUI/Runtime/Widgets/Layout/SBorder.h"
 #include "EngivixUI/Runtime/Widgets/Layout/SBox.h"
 #include "EngivixUI/Runtime/Widgets/Layout/SDivider.h"
@@ -884,27 +885,13 @@ namespace Engivix::Tools {
         grid->addProperty("Albedo Color", albedoPicker);
 
         auto addSliderProp = [&](const std::string& label, float& target, float minV, float maxV) {
-            auto numField = CreateRef<SNumberField>();
-            numField->value(target).min(minV).max(maxV);
-            numField->widthOverride(76.0f);
-            auto slider = CreateRef<SSlider>();
-            slider->minValue(minV).maxValue(maxV).value(target);
-
-            slider->onValueChanged([this, &target, numField](float v) {
-                target = v;
-                if (numField) numField->previewValue(v);
-                MarkDirty(true);
-            });
-            numField->onValueCommitted([this, &target, slider](float v) {
-                target = v;
-                if (slider) slider->value(v);
-                MarkDirty(true);
-            });
-
-            auto row = HStack().spacing(8.0f).vCenter()
-                + hSlot().fill(1.0f).vCenter()[ slider ]
-                + hSlot().autoWidth().vCenter()[ numField ];
-            grid->addProperty(label, row);
+            auto field = CreateRef<SSliderField>();
+            field->minValue(minV).maxValue(maxV).value(target)
+                .onValueChanged([this, &target](float v) {
+                    target = v;
+                    MarkDirty(true);
+                });
+            grid->addProperty(label, field);
         };
 
         addSliderProp("Roughness", mat.Roughness, 0.0f, 1.0f);
@@ -1221,25 +1208,13 @@ namespace Engivix::Tools {
         grid->addProperty("Audio Bus", busCombo);
 
         auto addSliderProp = [&](const std::string& label, float& target, float minV, float maxV) {
-            auto numField = CreateRef<SNumberField>();
-            numField->value(target).min(minV).max(maxV);
-            numField->widthOverride(76.0f);
-            auto slider = CreateRef<SSlider>();
-            slider->minValue(minV).maxValue(maxV).value(target);
-            slider->onValueChanged([this, &target, numField](float v) {
-                target = v;
-                if (numField) numField->previewValue(v);
-                MarkDirty(true);
-            });
-            numField->onValueCommitted([this, &target, slider](float v) {
-                target = v;
-                if (slider) slider->value(v);
-                MarkDirty(true);
-            });
-            auto row = HStack().spacing(8.0f).vCenter()
-                + hSlot().fill(1.0f).vCenter()[ slider ]
-                + hSlot().autoWidth().vCenter()[ numField ];
-            grid->addProperty(label, row);
+            auto field = CreateRef<SSliderField>();
+            field->minValue(minV).maxValue(maxV).value(target)
+                .onValueChanged([this, &target](float v) {
+                    target = v;
+                    MarkDirty(true);
+                });
+            grid->addProperty(label, field);
         };
 
         addSliderProp("Volume Min", cue.VolumeMin, 0.0f, 2.0f);
