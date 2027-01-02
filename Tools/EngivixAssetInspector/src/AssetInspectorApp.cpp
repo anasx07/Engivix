@@ -83,17 +83,7 @@ namespace Engivix::Tools {
         }
 
         Ref<SButton> MakePillButton(const std::string& label, const glm::vec4& bg, std::function<void()> onClick) {
-            auto btn = SNew(SButton)
-                .text(label)
-                .padding(8.0f, 4.0f)
-                .cornerRadius(4.0f)
-                .onClicked(std::move(onClick))
-                .widget;
-            btn->color(bg);
-            btn->normal().color(bg);
-            btn->hovered().color(bg + glm::vec4(0.08f, 0.08f, 0.10f, 0.0f));
-            btn->clicked().color(bg - glm::vec4(0.04f, 0.04f, 0.04f, 0.0f));
-            return btn;
+            return SNew(SButton).text(label).pill(bg).onClicked(std::move(onClick)).widget;
         }
     }
 
