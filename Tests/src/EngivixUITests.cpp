@@ -908,4 +908,87 @@ namespace Engivix {
         EXPECT_EQ(notifyCount, 2);
     }
 
+    TEST(EngivixUITests, EventModifiersAndPaintContextMake) {
+        FMouseEvent mouseEv;
+        EXPECT_FALSE(mouseEv.hasShift());
+        EXPECT_FALSE(mouseEv.hasCtrl());
+        EXPECT_FALSE(mouseEv.hasAlt());
+        EXPECT_FALSE(mouseEv.hasSuper());
+
+        mouseEv.setShift(true);
+        mouseEv.setCtrl(true);
+        EXPECT_TRUE(mouseEv.hasShift());
+        EXPECT_TRUE(mouseEv.hasCtrl());
+        EXPECT_FALSE(mouseEv.hasAlt());
+        mouseEv.setShift(false);
+        EXPECT_FALSE(mouseEv.hasShift());
+        EXPECT_TRUE(mouseEv.hasCtrl());
+
+        FScrollEvent scrollEv;
+        scrollEv.setAlt(true);
+        scrollEv.setSuper(true);
+        EXPECT_TRUE(scrollEv.hasAlt());
+        EXPECT_TRUE(scrollEv.hasSuper());
+        scrollEv.setAlt(false);
+        EXPECT_FALSE(scrollEv.hasAlt());
+
+        FKeyEvent keyEv;
+        keyEv.setCtrl(true);
+        keyEv.setShift(true);
+        EXPECT_TRUE(keyEv.hasCtrl());
+        EXPECT_TRUE(keyEv.hasShift());
+        keyEv.setCtrl(false);
+        EXPECT_FALSE(keyEv.hasCtrl());
+
+        struct NullUIRenderer : public IUIRenderer {
+            float dpi = 1.5f;
+            glm::vec2 vp{1920.0f, 1080.0f};
+            void beginFrame(const glm::mat4&) override {}
+            void endFrame() override {}
+            void shutdown() override {}
+            void setGlobalAlpha(float) override {}
+            void setRenderLayer(RenderLayer) override {}
+            void setViewport(float w, float h) override { vp = {w, h}; }
+            glm::vec2 getViewportSize() const override { return vp; }
+            void setClearColor(const glm::vec4&) override {}
+            int getDrawCallCount() const override { return 0; }
+            RenderLayer getRenderLayer() const override { return RenderLayer::Content; }
+            void setDPIScale(float s) override { dpi = s; }
+            float getDPIScale() const override { return dpi; }
+            void clearTextureCache() override {}
+            void DrawTree(const Ref<SWidget>&, const Geometry&) override {}
+            void beginViewportRenderPass(const glm::vec4&) override {}
+            void endViewportRenderPass() override {}
+            void InvalidateRegion(const glm::vec4&) override {}
+            void ClearDirtyRegions() override {}
+            void drawRect(const glm::vec4&, const glm::vec4&) override {}
+            void drawGradientRect(const glm::vec4&, const glm::vec4&, const glm::vec4&, EGradientType, const glm::vec4&) override {}
+            void drawRotatedRect(const glm::vec2&, const glm::vec2&, float, const glm::vec4&, float) override {}
+            void drawRoundedRect(const glm::vec4&, const glm::vec4&, float, int) override {}
+            void drawRoundedRectStroke(const glm::vec4&, const glm::vec4&, float, float, int) override {}
+            void drawTexturedRoundedRect(const glm::vec4&, const glm::vec4&, TextureHandle, const glm::vec4&, float, int) override {}
+            void drawTexturedRect(const glm::vec4&, const glm::vec4&, TextureHandle, const glm::vec4&, bool) override {}
+            void drawSDFText(const glm::vec4&, const glm::vec4&, TextureHandle, const glm::vec4&, const FTextEffectsBase&) override {}
+            void drawAnnulusSector(const glm::vec2&, float, float, float, float, const glm::vec4&, int) override {}
+            void drawTriangle(const glm::vec2&, const glm::vec2&, const glm::vec2&, const glm::vec4&) override {}
+            void drawIcon(const glm::vec4&, const std::string&, const glm::vec4&) override {}
+            void drawBlurredRect(const glm::vec4&, const glm::vec4&, float, float) override {}
+            void drawShape(const glm::vec4&, const CornerSpec&, const glm::vec4&) override {}
+            void drawTexturedShape(const glm::vec4&, const glm::vec4&, TextureHandle, const CornerSpec&, const glm::vec4&) override {}
+            void drawShapeOutline(const glm::vec4&, const CornerSpec&, const glm::vec4&, float, int) override {}
+            void drawAdvancedRect(const glm::vec4&, const FAdvancedRectEffects&) override {}
+            void pushClipRect(const glm::vec4&) override {}
+            void pushClipShape(const glm::vec4&, const CornerSpec&) override {}
+            void popClipRect() override {}
+            glm::vec4 getCurrentClipRect() const override { return {-1, -1, -1, -1}; }
+            void resetClipping() override {}
+        };
+        NullUIRenderer renderer;
+        Geometry geo;
+        PaintContext ctx = PaintContext::make(renderer, geo);
+        EXPECT_FLOAT_EQ(ctx.dpiScale, 1.5f);
+        EXPECT_FLOAT_EQ(ctx.viewportSize.x, 1920.0f);
+        EXPECT_FLOAT_EQ(ctx.viewportSize.y, 1080.0f);
+    }
+
 }
