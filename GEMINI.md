@@ -6,8 +6,14 @@ Engivix is built for **everyone** — from a complete beginner creating their fi
 
 1. **Basic vs. Advanced (`Show Expert Settings`) Everywhere**:
    - Every core system and component must ship with **clean, safe defaults + 1-click Presets** in **Basic** mode (zero clutter for beginners), while exposing **full physically-based / studio-grade tuning** under **Advanced (`Show Expert Settings`)** (never lock out power users!).
-2. **Data-Driven, Never Hardcoded**:
+2. **Data-Driven & Computed, Never Hardcoded (MANDATORY)**:
    - Never hardcode gameplay, physics, vehicle, camera, or rendering tuning constants inside C++ scripts when they should live on a **reflected `ENG_COMPONENT`** (visible & editable in Edit Mode and serialized in `.exlvl`) or a **reusable Data Asset** (e.g., per-car configs, character profiles, weapon/material presets).
+   - **Compute Over Hardcode in UI (`EngivixUI` / `EXUI`)**:
+     - **Text Metrics**: Never estimate text size (`length() * 8.0f`, `space = 4.0f`) or mix raw `IFontRenderer` metrics with 14px-normalized `TextUtils::drawText(...)`. Always compute via `TextUtils::measureTextWidth`, `TextUtils::getLineHeight`, `TextUtils::getAscent`, `TextUtils::getDescent`, and check `TextUtils::hasFontRenderer(...)` instead of comparing magic fallback floats (`height == 16.0f`).
+     - **Optical Centering**: Never nudge baselines with magic offsets (`- 2.0f`, `+ 1.0f`, `ascent * 0.77f`, `ascent * 0.72f`, `- 5.0f`). Always use `TextUtils::getCenteredTextY(...)` / `TextUtils::getCenteredTextPos(...)` (built on `measureVisualBounds`).
+     - **DPI & Zoom Scaling**: Always derive `scale = (rawScale > 0.0f) ? rawScale : 1.0f` from geometry and scale padding, corners, borders, strokes, shadows, hit-radii, and text (`extraScale`) inside `onPaint`, `onArrangeChildren`, and hit-testing.
+     - **Single Source of Truth for Layout & Hit-Test**: Never duplicate button widths, compass offsets, tab metrics, or Bezier wire math between `onPaint` and input/hit-test — compute a shared layout struct/helper (e.g., `computeTransportLayout`, `computeCompassLayout`, `computeWireBezier`, `getTabMetrics`) and read actual widget dimensions (`getDesiredSize()`, `getAllottedGeometry().size()`, `m_scrollBar->getThickness()`).
+     - **Framework Contracts**: Always use `{x, y, w, h}` for `drawRect` / `drawRoundedRect` (never `{x1, y1, x2, y2}`), radians for `drawRotatedRect`, RAII `FScopedClipRect` (never manual `pushClipRect`/`popClipRect`), and declarative `onCursorQuery()` (never manual `setCursor`/`requestCursor` mutations).
 3. **AI-First Closed Loop**:
    - Every major subsystem should be inspectable, configurable, and testable via `EngivixProjectTool` / `EngivixMCP` and Lua/Blueprint APIs so even someone who has never built a game can build, iterate, and ship games with AI assistance.
 4. **Engine-First, Real-User-First (We Build an Engine, Not Just One Game)**:
