@@ -18,6 +18,7 @@ namespace Engivix::UI {
     class SEditableText;
     class SCodeEditor;
     class SStatusBar;
+    class SToastHost;
     class SBadge;
     class SLabel;
     class SButton;
@@ -99,7 +100,7 @@ namespace Engivix::Tools {
         Engivix::Ref<Engivix::UI::SCodeEditor> m_JsonEditor;
         Engivix::Ref<Engivix::UI::SLabel> m_JsonStatusLabel;
         Engivix::Ref<Engivix::UI::SStatusBar> m_StatusBar;
-        Engivix::Ref<Engivix::UI::SVerticalBox> m_ToastContainer;
+        Engivix::Ref<Engivix::UI::SToastHost> m_ToastContainer;
     };
 
 } // namespace Engivix::Tools

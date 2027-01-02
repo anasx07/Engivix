@@ -431,7 +431,8 @@ namespace Engivix::Tools {
             .centerText("LIVE")
             .rightText("Space Pause  |  R Reset Peaks  |  Ctrl+E Export CSV");
 
-        m_ToastContainer = VStack().spacing(6.0f);
+        m_ToastContainer = CreateRef<SToastHost>();
+        m_ToastContainer->maxVisible(3).defaultDuration(3.0f);
 
         auto mainCol = VStack().spacing(0.0f)
             + vSlot().autoHeight()[ toolbar ]
@@ -603,23 +604,10 @@ namespace Engivix::Tools {
 
     void ProfilerApp::ShowToast(const std::string& message, int toastType) {
         if (!m_ToastContainer) return;
-        auto children = m_ToastContainer->getChildren();
-        while (children.size() >= 3) {
-            m_ToastContainer->removeChild(children.front());
-            children.erase(children.begin());
-        }
-        EToastType tt = (toastType == 1) ? EToastType::Success :
-                        (toastType == 2) ? EToastType::Warning :
-                        (toastType == 3) ? EToastType::Error : EToastType::Info;
-        auto toast = CreateRef<SToast>();
-        WeakRef<SToast> weakToast = toast;
-        toast->message(message).type(tt).duration(3.0f).onExpired([this, weakToast]() {
-            if (auto strong = weakToast.lock(); strong && m_ToastContainer) {
-                m_ToastContainer->removeChild(strong);
-            }
-        });
-        toast->construct();
-        m_ToastContainer->addSlot().autoHeight()[ toast ];
+        const EToastType tt = (toastType == 1) ? EToastType::Success :
+                              (toastType == 2) ? EToastType::Warning :
+                              (toastType == 3) ? EToastType::Error : EToastType::Info;
+        m_ToastContainer->show(message, tt);
     }
 
 } // namespace Engivix::Tools

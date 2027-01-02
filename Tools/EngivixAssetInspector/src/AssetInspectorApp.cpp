@@ -404,7 +404,8 @@ namespace Engivix::Tools {
             .rightText("Ctrl+S Save  |  Ctrl+R Reload  |  F5 Refresh  |  Drop files/folders");
 
         // ── Toast Notification Overlay ───────────────────────────────────────
-        m_ToastContainer = VStack().spacing(6.0f);
+        m_ToastContainer = CreateRef<SToastHost>();
+        m_ToastContainer->maxVisible(3).defaultDuration(3.2f);
 
         auto mainLayout = VStack().spacing(0.0f)
             + vSlot().autoHeight()[ toolbar ]
@@ -777,30 +778,10 @@ namespace Engivix::Tools {
 
     void AssetInspectorApp::ShowToast(const std::string& message, int toastType) {
         if (!m_ToastContainer) return;
-
-        // Keep max 3 visible toasts
-        auto children = m_ToastContainer->getChildren();
-        while (children.size() >= 3) {
-            m_ToastContainer->removeChild(children.front());
-            children.erase(children.begin());
-        }
-
-        EToastType tt = EToastType::Info;
-        if (toastType == 1) tt = EToastType::Success;
-        else if (toastType == 2) tt = EToastType::Warning;
-        else if (toastType == 3) tt = EToastType::Error;
-
-        auto toast = CreateRef<SToast>();
-        WeakRef<SToast> weakToast = toast;
-        toast->message(message).type(tt).duration(3.2f).onExpired([this, weakToast]() {
-            if (auto strong = weakToast.lock()) {
-                if (m_ToastContainer) {
-                    m_ToastContainer->removeChild(strong);
-                }
-            }
-        });
-        toast->construct();
-        m_ToastContainer->addSlot().autoHeight()[ toast ];
+        const EToastType tt = (toastType == 1) ? EToastType::Success :
+                              (toastType == 2) ? EToastType::Warning :
+                              (toastType == 3) ? EToastType::Error : EToastType::Info;
+        m_ToastContainer->show(message, tt);
     }
 
     void AssetInspectorApp::RebuildInspectorPane() {

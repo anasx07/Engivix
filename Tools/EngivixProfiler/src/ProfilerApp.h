@@ -12,6 +12,7 @@ namespace Engivix::UI {
     class SDataTable;
     class SProgressBar;
     class SStatusBar;
+    class SToastHost;
     class SVerticalBox;
 }
 
@@ -77,7 +78,7 @@ namespace Engivix::Tools {
         // Expert panel container
         Engivix::Ref<Engivix::UI::SVerticalBox> m_ExpertContainer;
         Engivix::Ref<Engivix::UI::SStatusBar> m_StatusBar;
-        Engivix::Ref<Engivix::UI::SVerticalBox> m_ToastContainer;
+        Engivix::Ref<Engivix::UI::SToastHost> m_ToastContainer;
     };
 
 } // namespace Engivix::Tools
