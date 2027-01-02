@@ -7,12 +7,14 @@ on:
       - '**.md'
       - 'docs/**'
       - 'gh-pages/**'
+      - '.github/workflows/pages.yml'
   pull_request:
     branches: [ main ]
     paths-ignore:
       - '**.md'
       - 'docs/**'
       - 'gh-pages/**'
+      - '.github/workflows/pages.yml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
