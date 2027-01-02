@@ -18,6 +18,7 @@
 #include "EngivixUI/Runtime/Widgets/Menu/SMenu.h"
 #include "EngivixUI/Runtime/Widgets/Menu/SMenuItem.h"
 #include "EngivixUI/Runtime/Widgets/Layout/STabView.h"
+#include "EngivixUI/Runtime/Widgets/Layout/SScrollBar.h"
 #include "EngivixUI/Runtime/Widgets/Window/SModalDialog.h"
 #include "EngivixUI/Runtime/Animation/Animation.h"
 #include <cmath>
@@ -826,6 +827,54 @@ namespace Engivix {
 
         glyphWidget->OverrideDevice(EInputDeviceType::PlayStation);
         EXPECT_EQ(glyphWidget->GetCurrentVisual().Label, "R1");
+    }
+
+    TEST(EngivixUITests, SScrollBar_OrientationDragClickAndCursorQuery) {
+        // Horizontal scrollbar
+        float lastH = -1.0f;
+        auto hBar = CreateRef<SScrollBar>(EScrollBarOrientation::Horizontal);
+        hBar->onUserScrolled([&](float v) { lastH = v; });
+        hBar->setTrackRect({ 40.0f, 190.0f, 200.0f, 10.0f });
+        hBar->setState(600.0f, 200.0f, 0.0f);
+
+        EXPECT_TRUE(hBar->isNeeded());
+        EXPECT_FLOAT_EQ(hBar->getMaxScroll(), 400.0f);
+        EXPECT_EQ(hBar->onCursorQuery(), ECursorType::None);
+
+        // Hover returns Arrow cursor (never IBeam)
+        hBar->onMouseEnter(hBar->getGeometry(), FMouseEvent(EKeys::LeftMouseButton, { 100.0f, 195.0f }));
+        EXPECT_EQ(hBar->onCursorQuery(), ECursorType::Arrow);
+
+        // Click on far end of track jumps scroll offset toward maxScroll
+        auto replyDown = hBar->onMouseButtonDown(hBar->getGeometry(), FMouseEvent(EKeys::LeftMouseButton, { 235.0f, 195.0f }));
+        EXPECT_TRUE(replyDown.isHandled);
+        EXPECT_TRUE(hBar->isDragging());
+        EXPECT_NEAR(lastH, 400.0f, 1.0f);
+
+        // Dragging past left edge clamps cleanly to 0
+        hBar->onMouseMove(hBar->getGeometry(), FMouseEvent(EKeys::LeftMouseButton, { -50.0f, 195.0f }));
+        EXPECT_FLOAT_EQ(hBar->getScrollOffset(), 0.0f);
+        hBar->onMouseButtonUp(hBar->getGeometry(), FMouseEvent(EKeys::LeftMouseButton, { -50.0f, 195.0f }));
+        EXPECT_FALSE(hBar->isDragging());
+
+        // Vertical scrollbar hidden when content fits viewport
+        auto vBar = CreateRef<SScrollBar>(EScrollBarOrientation::Vertical);
+        vBar->setTrackRect({ 390.0f, 0.0f, 10.0f, 200.0f });
+        vBar->setState(150.0f, 200.0f, 0.0f);
+        EXPECT_FALSE(vBar->isNeeded());
+        EXPECT_FLOAT_EQ(vBar->getMaxScroll(), 0.0f);
+
+        // Vertical scrollbar drag works when content overflows
+        float lastV = -1.0f;
+        vBar->onUserScrolled([&](float v) { lastV = v; });
+        vBar->setState(600.0f, 200.0f, 0.0f);
+        EXPECT_TRUE(vBar->isNeeded());
+        auto vThumb = vBar->computeThumbRect();
+        vBar->onMouseButtonDown(vBar->getGeometry(), FMouseEvent(EKeys::LeftMouseButton, { 395.0f, vThumb.y + 4.0f }));
+        vBar->onMouseMove(vBar->getGeometry(), FMouseEvent(EKeys::LeftMouseButton, { 395.0f, vThumb.y + 4.0f + 500.0f }));
+        EXPECT_FLOAT_EQ(lastV, 400.0f);
+        vBar->onMouseButtonUp(vBar->getGeometry(), FMouseEvent(EKeys::LeftMouseButton, { 395.0f, 195.0f }));
+        EXPECT_FALSE(vBar->isDragging());
     }
 
 }
