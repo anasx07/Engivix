@@ -328,7 +328,8 @@ namespace Engivix::Tools {
         m_RamLabel = Label("799 / 8192 MB").color(palette.OnSurfaceVariant).widget;
 
         m_ShadowCircular = CreateRef<SProgressBar>();
-        m_ShadowCircular->type(EProgressBarType::Circular).thickness(8.0f).widthOverride(86.0f).heightOverride(86.0f);
+        m_ShadowCircular->type(EProgressBarType::Circular).thickness(8.0f).widthOverride(64.0f).heightOverride(64.0f);
+        auto shadowRingBox = Box().w(64.0f).h(64.0f).content(m_ShadowCircular);
         m_ShadowBar = CreateRef<SProgressBar>();
         m_ShadowBar->type(EProgressBarType::Linear).heightOverride(10.0f);
         m_ShadowLabel = Label("432 / 1024 cells").color(palette.OnSurfaceVariant).widget;
@@ -364,7 +365,7 @@ namespace Engivix::Tools {
             + vSlot().autoHeight()[ Label("SHADOW ATLAS (4096×4096 D32)").bold().color(palette.OnSurface) ]
             + vSlot().autoHeight()[
                 HStack().spacing(12.0f).vCenter()
-                + hSlot().autoWidth().vCenter()[ m_ShadowCircular ]
+                + hSlot().autoWidth().vCenter()[ shadowRingBox ]
                 + hSlot().fill(1.0f).vCenter()[
                     VStack().spacing(6.0f)
                     + vSlot().autoHeight()[ m_ShadowBar ]
