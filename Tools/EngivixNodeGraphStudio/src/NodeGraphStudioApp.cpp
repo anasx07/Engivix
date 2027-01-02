@@ -375,9 +375,7 @@ namespace Engivix::Tools {
     void NodeGraphStudioApp::RefreshInspector() {
         if (!m_InspectorTitle || !m_InspectorMeta || !m_InspectorPins || !m_GraphPanel) return;
 
-        for (auto& child : m_InspectorPins->getChildren()) {
-            m_InspectorPins->removeChild(child);
-        }
+        m_InspectorPins->clearChildren();
         const auto& selected = m_GraphPanel->getSelectedNodes();
         if (selected.empty() || !selected.front() || !selected.front()->getNode()) {
             m_InspectorTitle->text("No node selected");
