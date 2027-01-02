@@ -428,15 +428,7 @@ namespace Engivix::Tools {
             if (m_ToastHost) m_ToastHost->error("Export failed: " + outPath);
             return;
         }
-        nlohmann::json doc;
-        doc["nodes"] = nlohmann::json::array();
-        for (const auto& n : m_Graph->getNodes()) doc["nodes"].push_back(n->toJson());
-        doc["links"] = nlohmann::json::array();
-        for (const auto& l : m_Graph->getLinks()) {
-            if (!l || !l->startPin || !l->endPin) continue;
-            doc["links"].push_back({ {"id", l->id}, {"start", l->startPin->id}, {"end", l->endPin->id} });
-        }
-        out << doc.dump(2);
+        out << m_Graph->toJson().dump(2);
         if (m_ToastHost) m_ToastHost->success("Saved " + outPath);
     }
 
