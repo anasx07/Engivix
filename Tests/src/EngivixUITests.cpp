@@ -8,6 +8,9 @@
 #include "EngivixUI/Runtime/Data/Event.h"
 #include "EngivixUI/Runtime/Core/Declarative/Declarative.h"
 #include "EngivixUI/Runtime/Widgets/Data/SGridView.h"
+#include "EngivixUI/Runtime/Widgets/Data/SVirtualizedList.h"
+#include "EngivixUI/Runtime/Widgets/Data/SVirtualList.h"
+#include "EngivixUI/Runtime/Widgets/Data/STimeline.h"
 #include "EngivixUI/Runtime/Widgets/Dialog/SFormDialog.h"
 #include "EngivixUI/Runtime/Widgets/Layout/SDivider.h"
 #include "EngivixUI/Runtime/Widgets/Buttons/SButton.h"
@@ -989,6 +992,22 @@ namespace Engivix {
         EXPECT_FLOAT_EQ(ctx.dpiScale, 1.5f);
         EXPECT_FLOAT_EQ(ctx.viewportSize.x, 1920.0f);
         EXPECT_FLOAT_EQ(ctx.viewportSize.y, 1080.0f);
+    }
+
+    TEST(EngivixUITests, DataWidgets_CompileAndBasicLayout) {
+        std::vector<int> items = { 1, 2, 3, 4, 5 };
+
+        auto vlist = CreateRef<SVirtualizedList<int>>();
+        vlist->setData(&items);
+        EXPECT_EQ(vlist->getItemCount(), 5u);
+
+        auto pooled = CreateRef<SVirtualList<int>>();
+        pooled->data(items);
+        pooled->itemHeight(28.0f);
+        pooled->refresh();
+
+        auto timeline = CreateRef<STimeline>();
+        EXPECT_NE(timeline, nullptr);
     }
 
 }
